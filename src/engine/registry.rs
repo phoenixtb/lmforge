@@ -84,6 +84,11 @@ pub struct EngineConfig {
     pub brew_tap_url: Option<String>, // optional GitHub URL for 3rd-party taps
     #[serde(default)]
     pub brew_formula: Option<String>,
+    /// Line written to `brew install`'s stdin, for formulas that ask a question during install and abort
+    /// unattended installs without an answer (oMLX ≥ 0.8). Set per engine so LMForge never answers prompts
+    /// it hasn't reviewed.
+    #[serde(default)]
+    pub brew_install_answer: Option<String>,
     #[serde(default)]
     pub pip_fallback: Option<String>,
     #[serde(default)]
@@ -539,6 +544,20 @@ fn os_family_to_str(family: crate::hardware::probe::OsFamily) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn omlx_answers_its_install_prompt_and_no_other_engine_does() {
+        let registry = EngineRegistry::load(None).unwrap();
+        let omlx = registry.get("omlx").unwrap();
+        assert_eq!(omlx.brew_install_answer.as_deref(), Some("y"));
+        for engine in registry.engines.iter().filter(|e| e.id != "omlx") {
+            assert_eq!(
+                engine.brew_install_answer, None,
+                "{} must not auto-answer",
+                engine.id
+            );
+        }
+    }
 
     fn apple_silicon() -> HardwareProfile {
         HardwareProfile {

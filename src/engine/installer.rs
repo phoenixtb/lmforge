@@ -340,6 +340,29 @@ fn first_dotted_version(s: &str) -> Option<String> {
     None
 }
 
+/// Run `cmd` to completion, capturing stdout/stderr. With `answer`, the line is written to the child's stdin
+/// and stdin is then closed; without it, stdin is closed from the start (same as `Command::output`).
+async fn output_with_answer(
+    mut cmd: tokio::process::Command,
+    answer: Option<&str>,
+) -> std::io::Result<std::process::Output> {
+    use tokio::io::AsyncWriteExt;
+
+    let Some(answer) = answer else {
+        return cmd.output().await;
+    };
+    let mut child = cmd
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(format!("{answer}\n").as_bytes()).await?;
+        // Dropping stdin closes it, so a second prompt sees EOF instead of hanging.
+    }
+    child.wait_with_output().await
+}
+
 /// Install via Homebrew (primary method for oMLX on macOS).
 /// Never silently falls back to pip — instead prints clear instructions
 /// so the user can choose their preferred Python management method.
@@ -461,11 +484,12 @@ async fn install_via_brew(
 
     // ── 3. Install the formula ────────────────────────────────────────────────
     println!("  ⚙ Installing {} via Homebrew...", brew_formula);
-    let output = tokio::process::Command::new("brew")
+    let mut install_cmd = tokio::process::Command::new("brew");
+    install_cmd
         .args(["install", brew_formula])
         .env("HOMEBREW_NO_AUTO_UPDATE", "1")
-        .env("HOMEBREW_NO_ENV_HINTS", "1")
-        .output()
+        .env("HOMEBREW_NO_ENV_HINTS", "1");
+    let output = output_with_answer(install_cmd, engine.brew_install_answer.as_deref())
         .await
         .context("Failed to run 'brew install'")?;
 
@@ -1945,6 +1969,31 @@ async fn download_with_sha256(url: &str, dest: &std::path::Path, expected_hex: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── Answering an installer prompt on stdin ───────────────────────────────
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn output_with_answer_feeds_one_line_then_closes_stdin() {
+        let mut cmd = tokio::process::Command::new("/bin/sh");
+        // First read gets the answer; the second sees EOF (read fails) instead of hanging.
+        cmd.args([
+            "-c",
+            r#"read a; echo "got:$a"; if read b; then echo "second:$b"; else echo eof; fi"#,
+        ]);
+        let out = output_with_answer(cmd, Some("y")).await.unwrap();
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "got:y\neof\n");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn output_without_answer_gives_the_child_a_closed_stdin() {
+        let mut cmd = tokio::process::Command::new("/bin/sh");
+        cmd.args(["-c", r#"if read a; then echo "read:$a"; else echo eof; fi"#]);
+        let out = output_with_answer(cmd, None).await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "eof\n");
+    }
 
     // ── Windows CUDA variant matrix ──────────────────────────────────────────
     // sm_120 (RTX 50) = cc major 12; sm_100 (B200) = cc major 10; both need the
