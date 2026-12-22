@@ -199,10 +199,7 @@ impl ModelIndex {
             {
                 return true;
             }
-            if m.path.ends_with(&format!("/{}", id)) {
-                return true;
-            }
-            false
+            m.path.ends_with(&format!("/{}", id))
         })
     }
 

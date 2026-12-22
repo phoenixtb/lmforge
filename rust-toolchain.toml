@@ -1,0 +1,4 @@
+[toolchain]
+# Pinned so local and CI lint with the same compiler; upgrades are their own change (docs/versions.md).
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

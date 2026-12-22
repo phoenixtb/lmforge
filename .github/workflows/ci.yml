@@ -18,9 +18,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - name: Install Rust toolchain pinned in rust-toolchain.toml
+        run: rustup toolchain install --no-self-update && rustc --version
 
       - uses: actions/cache@v5
         with:
@@ -89,12 +88,13 @@ jobs:
         # ubuntu-latest tracks GitHub's default (currently 24.04; will
         # become 26.04 when available — keep it so breakage is caught early).
         # Add ubuntu-26.04 to this list once GitHub Actions offers the image.
-        os: [ubuntu-24.04, ubuntu-latest, macos-14, windows-latest]
+        os: [ubuntu-24.04, ubuntu-latest, macos-15, windows-latest]
 
     steps:
       - uses: actions/checkout@v6
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust toolchain pinned in rust-toolchain.toml
+        run: rustup toolchain install --no-self-update && rustc --version
 
       - uses: actions/cache@v5
         with:
