@@ -16,8 +16,8 @@
 # removed through a container (no sudo needed).
 #
 # Usage:
-#   scripts/llamacpp-cuda/cleanup.sh              # keep-tag = engines.toml pin
-#   scripts/llamacpp-cuda/cleanup.sh --keep-tag b9861
+#   scripts/llamacpp-cuda/cleanup.sh              # keep = bundle id of the engines.toml pin
+#   scripts/llamacpp-cuda/cleanup.sh --keep-tag b9861r2   # a bundle id (bundle-id.sh)
 #   scripts/llamacpp-cuda/cleanup.sh --all        # remove tarballs of ALL tags too
 set -euo pipefail
 
@@ -45,6 +45,8 @@ if [[ -z "$KEEP_TAG" && "$DELETE_ALL" -eq 0 ]]; then
     }
   ' "$ROOT/data/engines.toml")"
   [[ -n "$KEEP_TAG" ]] || { echo "✗ could not deduce keep-tag from data/engines.toml — pass --keep-tag or --all" >&2; exit 1; }
+  # Tarballs are named by bundle id (b9861r2), not the bare tag.
+  KEEP_TAG="$("$ROOT/scripts/llamacpp-cuda/bundle-id.sh" "$KEEP_TAG")"
 fi
 
 # Collect deletion targets.

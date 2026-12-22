@@ -6,7 +6,10 @@
 #   - scripts/llamacpp-cuda/config.env with R2 credentials + CDN base
 #
 # Usage:
-#   scripts/llamacpp-cuda/publish-r2.sh dist/llamacpp/lmforge-llamacpp-b9351-cuda12-linux-x64.tar.gz
+#   scripts/llamacpp-cuda/publish-r2.sh dist/llamacpp/lmforge-llamacpp-b9861r2-cuda12-linux-x64.tar.gz
+#
+# Refuses to replace an existing object: released lmforge binaries pin each
+# object's sha256, so a rebuild publishes under a new bundle id (bundle-id.sh).
 #   scripts/llamacpp-cuda/publish-r2.sh dist/llamacpp/*.tar.gz
 set -euo pipefail
 
@@ -62,12 +65,24 @@ fi
 for tarball in "$@"; do
   [[ -f "$tarball" ]] || { echo "missing: $tarball" >&2; exit 1; }
   base="$(basename "$tarball" .tar.gz)"
-  if [[ ! "$base" =~ ^lmforge-llamacpp-([^-]+)-(cuda12|cuda13)-linux-x64$ ]]; then
+  if [[ ! "$base" =~ ^lmforge-llamacpp-(b[0-9]+(r[0-9]+)?)-(cuda12|cuda13)-linux-x64$ ]]; then
     echo "unexpected tarball name: $base" >&2
     exit 2
   fi
-  tag="${BASH_REMATCH[1]}"
-  object_key="llamacpp/${tag}/${base}.tar.gz"
+  bundle_id="${BASH_REMATCH[1]}"
+  object_key="llamacpp/${bundle_id}/${base}.tar.gz"
+  expected="$("$ROOT/scripts/llamacpp-cuda/bundle-id.sh" "${bundle_id%r*}")"
+  if [[ "$bundle_id" != "$expected" ]]; then
+    echo "$base is bundle $bundle_id, but variants.conf builds $expected: stale tarball?" >&2
+    exit 2
+  fi
+
+  if aws s3api head-object --bucket "$R2_BUCKET" --key "$object_key" \
+      --endpoint-url "$R2_ENDPOINT" >/dev/null 2>&1; then
+    echo "refusing to overwrite s3://${R2_BUCKET}/${object_key}: released binaries pin its sha256." >&2
+    echo "Bump bundle_revision in scripts/llamacpp-cuda/variants.conf and rebuild." >&2
+    exit 1
+  fi
 
   echo ""
   echo "Uploading $(basename "$tarball") → s3://${R2_BUCKET}/${object_key}"
@@ -92,4 +107,4 @@ done
 "$ROOT/scripts/llamacpp-cuda/update-manifest.sh" "$@"
 echo ""
 echo "Smoke-test download (after CDN is live):"
-echo "  curl -fsSL -o /dev/null -w '%{http_code}\\n' \"${LMFORGE_ENGINE_CDN_BASE%/}/llamacpp/${tag}/$(basename "$1")\""
+echo "  curl -fsSL -o /dev/null -w '%{http_code}\\n' \"${LMFORGE_ENGINE_CDN_BASE%/}/llamacpp/${bundle_id}/$(basename "$1")\""
