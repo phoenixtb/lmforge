@@ -87,6 +87,8 @@ export CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-5G}"
 mkdir -p "$CCACHE_DIR"
 
 # ── Compile ──────────────────────────────────────────────────────────────────
+# The toolset's enable script exists only inside the Rocky 8 build image.
+# shellcheck disable=SC1091
 source /opt/rh/gcc-toolset-12/enable
 ccache -z || true
 
@@ -179,18 +181,22 @@ resolve_from_build() {
   done
   return 1
 }
-for sys_so in libgomp.so.1; do
+bundled_system_libs=(libgomp.so.1)
+for sys_so in "${bundled_system_libs[@]}"; do
   src="$(resolve_from_build "$sys_so")" \
     || { echo "no build object resolves ${sys_so}; update the bundle list" >&2; exit 1; }
   echo "Bundling ${sys_so} (from $src)"
   cp -L "$src" "$out/lib/${sys_so}"
 done
 
+# '$ORIGIN' is a literal for the dynamic loader, not a shell variable.
 for bin in llama-server llama-cli llama-bench llama-quantize; do
+  # shellcheck disable=SC2016
   patchelf --set-rpath '$ORIGIN/lib' "$out/$bin"
 done
 for so in "$out"/lib/*.so "$out"/lib/*.so.*; do
   [ -f "$so" ] || continue
+  # shellcheck disable=SC2016
   patchelf --set-rpath '$ORIGIN' "$so" 2>/dev/null || true
 done
 

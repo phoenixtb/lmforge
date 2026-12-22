@@ -107,4 +107,4 @@ done
 "$ROOT/scripts/llamacpp-cuda/update-manifest.sh" "$@"
 echo ""
 echo "Smoke-test download (after CDN is live):"
-echo "  curl -fsSL -o /dev/null -w '%{http_code}\\n' \"${LMFORGE_ENGINE_CDN_BASE%/}/llamacpp/${bundle_id}/$(basename "$1")\""
+printf '  curl -fsSL -o /dev/null -w %%{http_code} "%s"\n' "${LMFORGE_ENGINE_CDN_BASE%/}/llamacpp/${bundle_id}/$(basename "$1")"
