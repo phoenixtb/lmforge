@@ -3,7 +3,7 @@
 | Audience | Start here |
 |----------|------------|
 | **Users** | Root [`README.md`](../README.md) |
-| **Contributors** | [Dev guide](./dev/DEV_GUIDE.md) → platform [install](./dev/) → [Accepted ADRs](#architecture-accepted) |
+| **Contributors** | [Mental model](./dev/MENTAL-MODEL.md) → [Dev guide](./dev/DEV_GUIDE.md) → platform [install](./dev/) → [Accepted ADRs](#architecture-accepted) |
 | **Maintainers** | [Release](./dev/RELEASE.md) · [engineering/](./engineering/) (CDN, engine review) |
 | **Historical** | [archive/](./archive/) (stale; not linked as current) |
 
@@ -15,11 +15,14 @@ Proposed ADRs live under [`architecture/proposals/`](./architecture/proposals/) 
 
 | Doc | Purpose |
 |-----|---------|
+| [MENTAL-MODEL.md](./dev/MENTAL-MODEL.md) | Maintainer wiki: system map, decisions index, gotchas, changelog |
 | [DEV_GUIDE.md](./dev/DEV_GUIDE.md) | Mother scripts (`lmforge.sh` / `lmforge.ps1`), E2E tiers, env vars |
 | [INSTALL_LINUX.md](./dev/INSTALL_LINUX.md) | Linux + NVIDIA dev setup |
 | [INSTALL_MACOS.md](./dev/INSTALL_MACOS.md) | Apple Silicon dev setup |
 | [INSTALL_WINDOWS.md](./dev/INSTALL_WINDOWS.md) | Native Windows + WSL2 |
 | [RELEASE.md](./dev/RELEASE.md) | Tag → draft → publish (maintainer) |
+
+Pinned versions: [versions.md](./versions.md).
 
 ---
 
