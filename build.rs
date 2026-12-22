@@ -133,10 +133,23 @@ fn compile_gpu_probe() {
     let bin_name = format!("lmforge-gpu-probe-{arch}-apple-darwin");
     let out_path = format!("{out_dir}/{bin_name}");
 
+    // swiftc ignores MACOSX_DEPLOYMENT_TARGET and defaults to the build host's OS, so the probe would require
+    // whatever macOS the build machine runs. Pass an explicit -target from the same env var rustc honours
+    // (release builds set it), else the probe's own floor: macOS 12, where `kIOMainPortDefault` appeared.
+    println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
+    let min_macos = std::env::var("MACOSX_DEPLOYMENT_TARGET")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "12.0".to_string());
+    let swift_arch = if arch == "aarch64" { "arm64" } else { "x86_64" };
+    let swift_target = format!("{swift_arch}-apple-macos{min_macos}");
+
     std::fs::create_dir_all(&out_dir).ok();
 
     let status = Command::new("swiftc")
         .args([
+            "-target",
+            &swift_target,
             "-O",
             "-o",
             &out_path,
