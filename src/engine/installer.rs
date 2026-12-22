@@ -340,8 +340,13 @@ fn first_dotted_version(s: &str) -> Option<String> {
     None
 }
 
-/// Run `cmd` to completion, capturing stdout/stderr. With `answer`, the line is written to the child's stdin
-/// and stdin is then closed; without it, stdin is closed from the start (same as `Command::output`).
+/// Run `cmd` to completion, capturing stdout/stderr. With `answer`, the line is offered on the child's stdin
+/// for every read until the child exits (like `yes <answer> |`); without it, stdin is closed from the start
+/// (same as `Command::output`).
+///
+/// Why repeat instead of writing once: `brew install` runs several sandboxed steps (dependency
+/// `post_install` hooks, then the formula's build), and Homebrew copies its stdin into each step's
+/// pseudo-terminal. A single line is swallowed by the first step, so the formula's own prompt sees EOF.
 async fn output_with_answer(
     mut cmd: tokio::process::Command,
     answer: Option<&str>,
@@ -349,18 +354,28 @@ async fn output_with_answer(
     use tokio::io::AsyncWriteExt;
 
     let Some(answer) = answer else {
-        return cmd.output().await;
+        // tokio's `output()` inherits stdin (unlike std's), so close it explicitly.
+        return cmd.stdin(std::process::Stdio::null()).output().await;
     };
     let mut child = cmd
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(format!("{answer}\n").as_bytes()).await?;
-        // Dropping stdin closes it, so a second prompt sees EOF instead of hanging.
+    let line = format!("{answer}\n").into_bytes();
+    let feeder = child.stdin.take().map(|mut stdin| {
+        tokio::spawn(async move {
+            // Ends on the first write error, i.e. once the child has exited and the pipe is closed.
+            while stdin.write_all(&line).await.is_ok() && stdin.flush().await.is_ok() {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        })
+    });
+    let output = child.wait_with_output().await;
+    if let Some(feeder) = feeder {
+        feeder.abort();
     }
-    child.wait_with_output().await
+    output
 }
 
 /// Install via Homebrew (primary method for oMLX on macOS).
@@ -1974,16 +1989,22 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn output_with_answer_feeds_one_line_then_closes_stdin() {
+    async fn output_with_answer_answers_every_read_until_the_child_exits() {
+        // Two separate reads, as when one brew step swallows input before the formula's prompt: both get "y".
         let mut cmd = tokio::process::Command::new("/bin/sh");
-        // First read gets the answer; the second sees EOF (read fails) instead of hanging.
-        cmd.args([
-            "-c",
-            r#"read a; echo "got:$a"; if read b; then echo "second:$b"; else echo eof; fi"#,
-        ]);
+        cmd.args(["-c", r#"read a; read b; echo "$a$b""#]);
         let out = output_with_answer(cmd, Some("y")).await.unwrap();
         assert!(out.status.success());
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "got:y\neof\n");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "yy\n");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn output_with_answer_returns_when_the_child_exits_without_reading() {
+        let mut cmd = tokio::process::Command::new("/bin/sh");
+        cmd.args(["-c", "exit 3"]);
+        let out = output_with_answer(cmd, Some("y")).await.unwrap();
+        assert_eq!(out.status.code(), Some(3));
     }
 
     #[cfg(unix)]
