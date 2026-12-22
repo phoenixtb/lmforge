@@ -152,10 +152,13 @@ lmforge/
 | Trap | Why | What to do |
 |---|---|---|
 | `lmforge --data-dir X init` rewrites the **real** `~/.lmforge/config.toml` | the bootstrap config path is fixed at `~/.lmforge/config.toml` regardless of `--data-dir` (`bootstrap_config_path` in `src/config/mod.rs`), and `init --data-dir` pins `data_dir` into it | isolate dev and test instances with `LMFORGE_CONFIG` or `--config` as well as `--data-dir` |
+| A new Rust release turns `main` red with no code change | new clippy lints fire on code that used to pass; CI used to install the latest stable | the compiler is pinned in `rust-toolchain.toml`; upgrade it deliberately and fix new lints in the same change |
+| `swiftc` ignores `MACOSX_DEPLOYMENT_TARGET` | it targets the build host's OS unless given `-target`, so the GPU probe silently required the build machine's macOS | `build.rs` derives `-target` from the variable (default 12.0, the probe's API floor); check with `vtool -show-build` |
 | Republishing an engine tarball under the same name breaks existing installs | sha256 pins are compiled into each released binary (`data/engines/llamacpp/variants-manifest.json`, `SHA256SUMS`) | publish fixed artifacts under a new name; never overwrite a published object |
 
 ## 11. Changelog
 
 | Date | PR | Change |
 |---|---|---|
-| 2026-12-22 | PR-00 | Mental model created (§1, §2, §8, §11); `docs/versions.md` records current pins |
+| 2026-12-22 | PR-00a | CI repaired: Rust pinned to 1.100.1, macOS jobs on `macos-15` with minimum macOS 14, GPU probe built with an explicit target |
+| 2026-12-22 | PR-00 | Mental model created (§1, §2, §8, §9, §11); `docs/versions.md` records current pins |

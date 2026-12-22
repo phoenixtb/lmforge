@@ -10,9 +10,10 @@ updates this file in the same commit. The lockfiles are authoritative for everyt
 
 | Tool | Version | Source |
 |---|---|---|
-| Rust | `stable` channel, not pinned; CI installs latest stable (`dtolnay/rust-toolchain@stable`) | `.github/workflows/*.yml` |
+| Rust | 1.100.1 (with rustfmt, clippy); every workflow installs it from the toolchain file | `rust-toolchain.toml` |
 | Rust edition | 2024 (daemon), 2021 (`ui/src-tauri`) | `Cargo.toml`, `ui/src-tauri/Cargo.toml` |
 | Node.js | 20 (release builds) | `.github/workflows/release.yml` |
+| macOS minimum (release binaries) | 14.0 (`MACOSX_DEPLOYMENT_TARGET`; `build.rs` passes it to `swiftc` as `-target`) | `.github/workflows/release.yml` |
 | npm | lockfile v3 | `ui/package-lock.json` |
 
 ## Daemon (root crate)
