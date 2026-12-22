@@ -4,7 +4,7 @@ What a developer or agent joining today reads to understand the repository and i
 material lives in the [README](../../README.md); runtime diagrams live in
 [ARCHITECTURE.md](../architecture/ARCHITECTURE.md). This file links to both and does not repeat them.
 
-Sections 3–7 and 10 are added by the first change that touches each area.
+Sections 3, 5, 6 and 10 are added by the first change that touches each area.
 
 ## 1. Start here
 
@@ -123,14 +123,95 @@ lmforge/
 └── .github/workflows/       ci, e2e, release, build-llamacpp-cuda
 ```
 
+## 4. Flows
+
+### Install a llama.cpp engine and catch missing host libraries
+
+**Trigger.** `lmforge init` on Linux, or `lmforge engine install llamacpp [--variant …]`. NVIDIA hosts above the
+driver floor get an LMForge-built CUDA bundle from R2; others get upstream's portable `vulkan`/`cpu` build. The
+CUDA bundle is self-contained apart from glibc, libstdc++, libgcc_s and the driver's `libcuda.so.1`
+([ADR-004](../architecture/ADR-004-cuda-variant-pipeline.md)); upstream builds are not, so missing host libraries
+are detected rather than prevented.
+
+```mermaid
+sequenceDiagram
+    participant U as lmforge init / engine install
+    participant I as engine::installer
+    participant R2 as R2 CDN
+    participant S as engine::shared_libs
+    participant P as engine::process_pool
+    participant E as llama-server
+    U->>I: install_variant(cuda12) or portable build
+    I->>I: VERSION tag + bundle_revision match manifest?
+    alt current
+        I-->>U: skip download
+    else stale or absent
+        I->>R2: GET <bundle id>/…tar.gz (sha256 pinned)
+        I->>I: extract to engines/llamacpp/variants/<id>/
+    end
+    I->>S: missing_shared_libs(dir) (ldd)
+    S-->>U: ⚠ library + distro package, if any
+    Note over P,E: first request for a model
+    P->>E: spawn (LD_LIBRARY_PATH=<variant>/lib)
+    E-->>P: exit 127 + loader error on stderr
+    P->>P: wait for stderr tee, read tail, early_exit_error
+    P-->>U: 503 "shared library X is missing … Fix: sudo apt install …" (user_error)
+```
+
+1. `install_variant` skips the download only when the installed `VERSION` has the manifest's `llamacpp_tag` **and**
+   `bundle_revision` (absent = 1). A rebuilt bundle (`b9861r2`) is therefore fetched once by existing installs.
+2. After any llama.cpp install, `warn_missing_shared_libs` runs `ldd` on the `llama-*` executables and every
+   `*.so*` in the engine dir and its `lib/`, with the bundled `lib/` on `LD_LIBRARY_PATH` as at spawn. The
+   install still succeeds; the warning names the package.
+3. At load time an engine that exits before its health check is classified by `early_exit_error`: exit 127 plus
+   the loader's `error while loading shared libraries` line becomes `EngineLoadError::MissingSharedLibrary`
+   (`user_error`, no spec-off retry, no broken-pair record); any other exit carries the last stderr line
+   (`transient`).
+
+| File | Role |
+|---|---|
+| `src/engine/installer.rs` | `install_variant`, `current_install_tag`, `warn_missing_shared_libs` |
+| `src/engine/variant.rs` | embedded `variants-manifest.json`, `bundle_revision` |
+| `src/engine/shared_libs.rs` | `ldd` scan, loader-line and `ldd` parsers, distro package hints |
+| `src/engine/process_pool.rs` | `wait_slot_health`, `early_exit_error`, spec-off retry gate |
+| `src/engine/manager.rs` | `LoadErrorSeverity::for_health_failure` |
+| `src/cli/doctor.rs` | `shared_libs` line for the active engine dir |
+| `scripts/llamacpp-cuda/build-variant.sh` | builds a bundle in Rocky 8, bundles `libgomp.so.1`, runs the gate |
+| `scripts/llamacpp-cuda/check-bundle-deps.sh` | allowlist gate over every `NEEDED` entry (`readelf`) |
+| `scripts/llamacpp-cuda/bundle-id.sh` | `<tag>` or `<tag>r<N>` from `variants.conf` |
+
+| When things go wrong | Where it shows | Fix |
+|---|---|---|
+| Host lacks a library an upstream build needs | install warning; `lmforge doctor` → `shared_libs`; load error naming the package | install the named package |
+| A new bundle needs a library outside the allowlist | `check-bundle-deps.sh` fails the build, naming object and library | bundle it in `build-variant.sh`, or extend the allowlist in an ADR-004 amendment |
+| Rebuild published under an existing key | `publish-r2.sh` / workflow refuse | bump `bundle_revision` in `variants.conf` |
+| `ldd` missing or wedged | doctor prints `not checked (…)`; installer logs a warning | none needed for loading; the check is advisory |
+
+**Demo.** In a disposable `docker run --rm --gpus all ubuntu:26.04` container (no `libgomp1`): install, pull,
+chat. Then delete `variants/cuda12/lib/libgomp.so.1` and run `lmforge doctor`, which lists
+`libgomp.so.1 … fix: sudo apt install libgomp1`.
+
+## 7. What proves what
+
+| Claim | Proof |
+|---|---|
+| A CUDA bundle cannot ship with an unbundled, non-allowlisted dependency | `scripts/llamacpp-cuda/test-check-bundle-deps.sh` (CI lint job); `check-bundle-deps.sh` runs in every bundle build |
+| Existing installs fetch a rebuilt bundle exactly once | `install_short_circuits_only_when_tag_and_revision_match` |
+| An engine killed by the loader reports the missing library and its package as `user_error` | `health_wait_reports_missing_library_when_engine_exits_127`, `early_exit_with_loader_error_is_a_typed_missing_library` |
+| A loader line left in the appended log by an earlier run does not misclassify a later failure | `loader_line_from_an_earlier_run_does_not_classify_a_non_127_exit` |
+| A missing library never triggers the spec-off retry or a broken-pair record | `spec_off_retry_only_for_an_untyped_early_crash_with_spec_on` |
+| Other early exits carry the engine's last stderr line | `health_wait_reports_last_stderr_line_when_engine_exits_early` |
+| The install-time and doctor scan finds libraries the loader cannot resolve | `scan_flags_a_library_the_loader_cannot_find` (Linux) |
+| Load-failure responses stay valid JSON whatever stderr contains | `load_error_body_stays_valid_json_when_the_message_quotes_stderr` |
+
 ## 8. Decisions index
 
 | Decision | Record |
 |---|---|
 | Engines are tiered default / opt-in / experimental; only `default` is auto-selected | [ADR-001](../architecture/ADR-001-engine-tiers.md) |
 | `/lf/engines` contract and the UI tier switcher | [ADR-002](../architecture/ADR-002-engines-endpoint.md) |
-| Engine failures surface through `last_errors` / `stderr_tail` | [ADR-003](../architecture/ADR-003-last-errors-surface.md) |
-| Linux NVIDIA uses LMForge-built CUDA tarballs with bundled runtime libs and `$ORIGIN` RUNPATH | [ADR-004](../architecture/ADR-004-cuda-variant-pipeline.md) |
+| Engine failures surface through `last_errors` / `stderr_tail`; a missing shared library is a typed `user_error` | [ADR-003](../architecture/ADR-003-last-errors-surface.md) |
+| Linux NVIDIA uses LMForge-built CUDA tarballs, self-contained apart from glibc, libstdc++, libgcc_s and `libcuda`; published objects are immutable and rebuilds get a new bundle id | [ADR-004](../architecture/ADR-004-cuda-variant-pipeline.md) |
 | Speculative decoding is MTP-first | [ADR-005](../architecture/ADR-005-speculative-decoding.md) |
 | Residency: SharedServer (oMLX) vs ProcessPool (llama.cpp) | [ADR-006](../architecture/ADR-006-engine-residency.md) |
 | Thinking is a two-call budgeted pipeline | [ADR-007](../architecture/ADR-007-thinking-pipeline.md) |
@@ -140,7 +221,6 @@ lmforge/
 
 **Open decisions**
 
-- CUDA bundle self-containment: allowed host libraries beyond `libcuda.so.1` (amendment to ADR-004).
 - Linux user service starts at boot (systemd linger) on every install.
 - Authorization tiers: inference vs management routes; browser `Origin`/`Host` checks.
 - Desktop and browser UI connecting to remote daemons; where API keys are held.
@@ -155,12 +235,14 @@ lmforge/
 | A new Rust release turns `main` red with no code change | new clippy lints fire on code that used to pass; CI used to install the latest stable | the compiler is pinned in `rust-toolchain.toml`; upgrade it deliberately and fix new lints in the same change |
 | `swiftc` ignores `MACOSX_DEPLOYMENT_TARGET` | it targets the build host's OS unless given `-target`, so the GPU probe silently required the build machine's macOS | `build.rs` derives `-target` from the variable (default 12.0, the probe's API floor); check with `vtool -show-build` |
 | A Homebrew formula prompt aborts `lmforge init` on macOS | `brew install` runs with a closed stdin, and oMLX ≥ 0.8 asks whether to skip its custom kernels | answer reviewed prompts per engine with `brew_install_answer` in `data/engines.toml`; never answer blindly |
-| Republishing an engine tarball under the same name breaks existing installs | sha256 pins are compiled into each released binary (`data/engines/llamacpp/variants-manifest.json`, `SHA256SUMS`) | publish fixed artifacts under a new name; never overwrite a published object |
+| Republishing an engine tarball under the same name breaks existing installs | sha256 pins are compiled into each released binary (`data/engines/llamacpp/variants-manifest.json`, `SHA256SUMS`) | bump `bundle_revision` in `scripts/llamacpp-cuda/variants.conf` (publishes as `<tag>rN`); `publish-r2.sh` and the CUDA workflow refuse to overwrite a key |
+| `ldd` in the build container says a bundle is complete when it is not | it resolves against the container's own system libraries; `libgomp.so.1` passed that way and was missing on Ubuntu server images | gate on `NEEDED` entries with `check-bundle-deps.sh` (readelf + allowlist), never on `ldd` in the builder |
 
 ## 11. Changelog
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-22 | PR-01 | CUDA bundles `b9861r2` ship `libgomp` and pass an allowlist gate; missing host libraries are reported at install, in `doctor` and as a typed load error |
 | 2026-12-22 | PR-00b | oMLX ≥ 0.8 installs unattended again (`brew_install_answer = "y"` keeps the generic kernels) |
 | 2026-12-22 | PR-00a | CI repaired: Rust pinned to 1.100.1, macOS jobs on `macos-15` with minimum macOS 14, GPU probe built with an explicit target |
 | 2026-12-22 | PR-00 | Mental model created (§1, §2, §8, §9, §11); `docs/versions.md` records current pins |
