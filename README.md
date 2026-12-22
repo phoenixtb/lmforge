@@ -1655,7 +1655,7 @@ lmforge/
 └── .github/workflows/ # CI (ci.yml) and release (release.yml) pipelines
 ```
 
-Docs index: [`docs/README.md`](docs/README.md).
+Docs index: [`docs/README.md`](docs/README.md). Maintainers start with the mental model: [`docs/dev/MENTAL-MODEL.md`](docs/dev/MENTAL-MODEL.md).
 
 ### Opening Issues
 

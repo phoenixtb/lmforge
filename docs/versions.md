@@ -1,0 +1,71 @@
+# Pinned versions
+
+The versions LMForge builds and tests against, recorded at v0.3.0. Upgrading any of them is its own change that
+updates this file in the same commit. The lockfiles are authoritative for everything not listed here:
+`Cargo.lock` (root workspace: daemon + `ui/src-tauri`) and `ui/package-lock.json`.
+
+"Requirement" is what the manifest allows; "Resolved" is what the lockfile pins.
+
+## Toolchains
+
+| Tool | Version | Source |
+|---|---|---|
+| Rust | `stable` channel, not pinned; CI installs latest stable (`dtolnay/rust-toolchain@stable`) | `.github/workflows/*.yml` |
+| Rust edition | 2024 (daemon), 2021 (`ui/src-tauri`) | `Cargo.toml`, `ui/src-tauri/Cargo.toml` |
+| Node.js | 20 (release builds) | `.github/workflows/release.yml` |
+| npm | lockfile v3 | `ui/package-lock.json` |
+
+## Daemon (root crate)
+
+| Library | Requirement | Resolved | Role |
+|---|---|---|---|
+| tokio | 1.50 | 1.50.0 | async runtime |
+| axum | 0.8 | 0.8.8 | HTTP server |
+| tower / tower-http | 0.5 / 0.6 | 0.5.3 / 0.6.8 | middleware (CORS, static `/ui`) |
+| reqwest | 0.13 | 0.13.2 | outbound HTTP (downloads, engine proxy) |
+| serde / serde_json | 1.0 / 1.0 | 1.0.228 / 1.0.149 | serialisation |
+| toml | 1.1 | 1.1.0 | `config.toml`, `engines.toml` |
+| clap | 4.6 | 4.6.0 | CLI |
+| tracing / tracing-subscriber | 0.1 / 0.3 | 0.1.43 / 0.3.23 | structured logs |
+| metrics / metrics-exporter-prometheus | 0.24 / 0.18 | 0.24.5 / 0.18.3 | `/metrics` |
+| sysinfo | 0.38 | 0.38.4 | hardware probe |
+| nix | 0.30 | 0.30.1 | Unix signals and process control |
+| ipnetwork | 0.20 | 0.20.0 | `trusted_networks` CIDRs |
+| wiremock (dev) | 0.6 | 0.6.5 | HTTP stubs in tests |
+| tempfile (dev) | 3.19 | 3.19.1 | test fixtures |
+
+## Desktop UI (`ui/`)
+
+| Library | Requirement | Resolved | Role |
+|---|---|---|---|
+| svelte | ^5.0.0 | 5.55.1 | UI framework (runes) |
+| @sveltejs/kit | ^2.9.0 | 2.55.0 | app framework (SPA via `adapter-static` 3.0.10) |
+| vite | ^6.0.3 | 6.4.1 | bundler / dev server |
+| typescript | ~5.6.2 | 5.6.3 | type checking |
+| svelte-check | ^4.0.0 | 4.4.5 | Svelte type checks |
+| vitest | ^3.2.6 | 3.2.6 | unit tests (with `@testing-library/svelte` 5.3.1, jsdom 29.1.1) |
+| @tauri-apps/api | ^2 | 2.10.1 | Tauri JS bridge |
+| @tauri-apps/cli | ^2.11.2 | 2.11.2 | Tauri build |
+| tauri (crate) | 2 | 2.10.3 | desktop shell (`tauri-build` 2.5.6) |
+| tauri plugins | 2 | dialog 2.7.0, opener 2.5.3, os 2.3.2 | crate and JS package versions match |
+| reqwest (in `src-tauri`) | 0.12 | 0.12.28 | shell → daemon polling |
+
+## Engines
+
+| Engine | Version | Source |
+|---|---|---|
+| llama.cpp (upstream builds: macOS, Windows, Linux cpu/vulkan) | b9861 | `data/engines.toml` (`release_url`), `data/engines/llamacpp/SHA256SUMS` |
+| llama.cpp (LMForge CUDA bundles `cuda12`/`cuda13`) | b9861 | `data/engines/llamacpp/variants-manifest.json` |
+| oMLX | 0.7.0 (min 0.4.4) | `data/engines.toml` |
+| SGLang | 0.5.10.post1 | `data/engines.toml` |
+| vLLM | 0.21.0 | `data/engines.toml` |
+| TabbyAPI / exllamav3 | 0.0.37 (git HEAD of TabbyAPI) | `data/engines.toml` |
+
+## CUDA bundle toolchain
+
+| Variant | CUDA toolkit | Build image | GPU archs | Min driver |
+|---|---|---|---|---|
+| cuda12 | 12.8.1 | `nvidia/cuda:12.8.1-devel-rockylinux8` | 86, 89, 90, 120 (+120 PTX) | 570.26 |
+| cuda13 | 13.1.0 | `nvidia/cuda:13.1.0-devel-rockylinux8` | 86, 89, 90, 100, 120 (+120 PTX) | 590.44.01 |
+
+Source: `scripts/llamacpp-cuda/variants.conf`.
