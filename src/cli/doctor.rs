@@ -24,6 +24,7 @@ pub async fn run(config: &LmForgeConfig) -> Result<()> {
     print_live_vram_probe_check(&profile);
     println!();
     print_engine_state(&profile, &data_dir, active, &variant_state);
+    print_shared_libs(&data_dir, active).await;
     print_active_engine_gate(&profile, &data_dir);
     println!();
     print_runtime_hints(&profile, active);
@@ -344,6 +345,33 @@ fn print_runtime_hints(profile: &HardwareProfile, active: LlamaVariant) {
             min = variant::CUDA12_DRIVER_MIN.1,
             patch = variant::CUDA12_DRIVER_MIN.2,
         );
+    }
+}
+
+/// Host libraries the active llama.cpp build needs but the loader cannot find
+/// (Linux). The engine directory is the one the spawn path resolves: the
+/// active variant's tree, else the legacy flat `<data_dir>/engines/`.
+async fn print_shared_libs(data_dir: &std::path::Path, active: LlamaVariant) {
+    use crate::engine::shared_libs;
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let variant_dir = crate::engine::installer::variant_install_dir(data_dir, active);
+    let dir = if variant_dir.join("llama-server").is_file() {
+        variant_dir
+    } else {
+        data_dir.join("engines")
+    };
+    match shared_libs::missing_shared_libs(&dir).await {
+        Ok(missing) if missing.is_empty() => println!("  shared_libs       : all resolved"),
+        Ok(missing) => {
+            println!("  shared_libs       : {} missing", missing.len());
+            let os_release = shared_libs::host_os_release();
+            for line in shared_libs::describe(&missing, os_release.as_deref()) {
+                println!("    ✗ {line}");
+            }
+        }
+        Err(e) => println!("  shared_libs       : not checked ({e})"),
     }
 }
 

@@ -467,16 +467,17 @@ impl EngineAdapter for LlamacppAdapter {
         // big mid-lifetime speed-up). Only meaningful on GPU variants.
         let gpu_variant = !matches!(active_variant, crate::engine::variant::LlamaVariant::Cpu);
         let throughput = crate::engine::throughput::ThroughputObserver::new(model_id, gpu_variant);
+        let mut stderr_drained = None;
         if let Some(stderr) = child.stderr.take() {
             let observer_clone = observer.clone();
             let model_id_owned = model_id.to_string();
-            tokio::spawn(stderr_tee_task(
+            stderr_drained = Some(tokio::spawn(stderr_tee_task(
                 stderr,
                 stderr_file,
                 observer_clone,
                 throughput,
                 model_id_owned,
-            ));
+            )));
         } else {
             // Should be unreachable given Stdio::piped() above, but if a
             // future tokio change ever returns None, fall through gracefully:
@@ -493,6 +494,7 @@ impl EngineAdapter for LlamacppAdapter {
             model_id: model_id.to_string(),
             spec_observer: Some(observer),
             spec_mode,
+            stderr_drained,
         })
     }
 
@@ -534,7 +536,7 @@ impl EngineAdapter for LlamacppAdapter {
 /// Lifecycle: spawned at engine start, terminates naturally when the
 /// child closes its stderr pipe (process exit or SIGKILL). Errors are
 /// swallowed-with-warn — telemetry must never bring down the spawn path.
-async fn stderr_tee_task(
+pub(crate) async fn stderr_tee_task(
     stderr: tokio::process::ChildStderr,
     sink_file: std::fs::File,
     observer: crate::engine::spec_observer::SpecObserver,

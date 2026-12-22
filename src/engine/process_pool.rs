@@ -383,8 +383,14 @@ impl ProcessPoolResidency {
     /// Wait for health check of a dynamically assigned port.
     ///
     /// Polls the engine's `/health` endpoint at 1s intervals AND polls the
-    /// child process for early exit.
-    async fn wait_slot_health(&self, port: u16, child: &mut tokio::process::Child) -> Result<()> {
+    /// child process for early exit. An early exit is classified from the
+    /// engine's stderr log by [`early_exit_error`].
+    async fn wait_slot_health(
+        &self,
+        model_id: &str,
+        port: u16,
+        engine: &mut crate::engine::adapter::ActiveEngine,
+    ) -> Result<()> {
         let health_url = format!("http://127.0.0.1:{}{}", port, self.config.health_endpoint);
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(3))
@@ -397,13 +403,20 @@ impl ProcessPoolResidency {
             .unwrap_or(180);
         let budget = std::time::Duration::from_secs(budget_secs);
         loop {
-            if let Ok(Some(status)) = child.try_wait() {
-                bail!(
-                    "Engine process exited before health-check passed \
-                     (exit={:?}, port={}). Check stderr log.",
+            if let Ok(Some(status)) = engine.process.try_wait() {
+                // The stderr pipe closes with the process; wait for the tee
+                // task to flush the last lines before reading the log.
+                if let Some(drain) = engine.stderr_drained.take() {
+                    let _ = tokio::time::timeout(STDERR_DRAIN_TIMEOUT, drain).await;
+                }
+                let tail = crate::logging::rotation::read_stderr_tail(&self.logs_dir, model_id);
+                return Err(early_exit_error(
+                    model_id,
                     status.code(),
-                    port
-                );
+                    port,
+                    tail.as_deref(),
+                    crate::engine::shared_libs::host_os_release().as_deref(),
+                ));
             }
             if start.elapsed() > budget {
                 bail!(
@@ -518,20 +531,18 @@ impl ProcessPoolResidency {
             .await
         {
             Ok(mut retry_engine) => {
-                if let Err(e2) = self.wait_slot_health(port, &mut retry_engine.process).await {
+                if let Err(e2) = self
+                    .wait_slot_health(model_id, port, &mut retry_engine)
+                    .await
+                {
                     let _ = self.adapter.stop(&mut retry_engine).await;
                     let combined = anyhow::anyhow!(
                         "spec-dec retry with spec=off also failed: {e2} \
                          (first attempt failed in {}ms with: {first_error})",
                         elapsed.as_millis()
                     );
-                    self.fail_load(
-                        model_id,
-                        &combined,
-                        LoadErrorSeverity::Transient,
-                        load_started,
-                    )
-                    .await;
+                    let sev = LoadErrorSeverity::for_health_failure(&e2);
+                    self.fail_load(model_id, &combined, sev, load_started).await;
                     return Err(combined);
                 }
                 info!(
@@ -855,13 +866,20 @@ impl ProcessPoolResidency {
 
         let first_spec_mode = engine.spec_mode;
 
-        if let Err(e) = self.wait_slot_health(port, &mut engine.process).await {
+        if let Err(e) = self.wait_slot_health(model_id, port, &mut engine).await {
             warn!(model_id, port, error = %e, "Engine health check failed — cleaning up orphan");
             let _ = self.adapter.stop(&mut engine).await;
             let elapsed = load_started.elapsed();
             let early_crash = elapsed < std::time::Duration::from_secs(5);
 
-            if first_spec_mode != crate::engine::speculative::SpecMode::Off && early_crash {
+            // A typed load error (e.g. a missing shared library) is not caused by
+            // spec-dec: retrying with spec off would fail the same way and
+            // record a working draft pair as broken.
+            let typed = e
+                .downcast_ref::<crate::engine::adapter::EngineLoadError>()
+                .is_some();
+            if first_spec_mode != crate::engine::speculative::SpecMode::Off && early_crash && !typed
+            {
                 engine = self
                     .try_speculative_retry(
                         model_id,
@@ -876,8 +894,8 @@ impl ProcessPoolResidency {
                     )
                     .await?;
             } else {
-                self.fail_load(model_id, &e, LoadErrorSeverity::Transient, load_started)
-                    .await;
+                let sev = LoadErrorSeverity::for_health_failure(&e);
+                self.fail_load(model_id, &e, sev, load_started).await;
                 return Err(e);
             }
         }
@@ -1059,6 +1077,58 @@ impl Residency for ProcessPoolResidency {
 
 // ── OS-level orphan helpers ───────────────────────────────────────────────────
 
+/// How long an early-exit check waits for the stderr tee task to flush.
+const STDERR_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Exit status the dynamic loader uses when a `NEEDED` library is missing.
+const LOADER_EXIT_CODE: i32 = 127;
+
+/// Error for an engine that exited before passing its health check.
+///
+/// A loader failure (exit 127 plus the loader's `error while loading shared
+/// libraries` line) becomes [`EngineLoadError::MissingSharedLibrary`] with the
+/// distro-specific fix, so it is reported as `user_error` (ADR-003). Any other
+/// exit carries the last stderr line, which is where llama.cpp prints its
+/// fatal cause.
+///
+/// [`EngineLoadError::MissingSharedLibrary`]: crate::engine::adapter::EngineLoadError::MissingSharedLibrary
+fn early_exit_error(
+    model_id: &str,
+    exit_code: Option<i32>,
+    port: u16,
+    stderr_tail: Option<&str>,
+    os_release: Option<&str>,
+) -> anyhow::Error {
+    use crate::engine::shared_libs;
+    let tail = stderr_tail.unwrap_or("");
+    if exit_code == Some(LOADER_EXIT_CODE)
+        && let Some(library) = shared_libs::loader_missing_library(tail)
+    {
+        let fix = shared_libs::install_hint(&library, os_release);
+        return crate::engine::adapter::EngineLoadError::MissingSharedLibrary {
+            message: format!(
+                "Engine cannot start: shared library {library} is missing on this host. \
+                 Fix: {fix}, then retry. `lmforge doctor` lists every missing library."
+            ),
+            library,
+        }
+        .into();
+    }
+    let log =
+        crate::logging::rotation::engine_log_path(std::path::Path::new(""), model_id, "stderr");
+    match shared_libs::last_meaningful_line(tail) {
+        Some(line) => anyhow::anyhow!(
+            "Engine process exited before health-check passed (exit={exit_code:?}, \
+             port={port}): {line}"
+        ),
+        None => anyhow::anyhow!(
+            "Engine process exited before health-check passed (exit={exit_code:?}, \
+             port={port}). Check {} in the logs directory.",
+            log.display()
+        ),
+    }
+}
+
 fn kill_orphan_engine(pid_file: &std::path::Path) {
     if let Ok(content) = std::fs::read_to_string(pid_file)
         && let Ok(pid) = content.trim().parse::<u32>()
@@ -1119,6 +1189,7 @@ mod tests {
                 model_id: "test-model".to_string(),
                 spec_observer: None,
                 spec_mode: crate::engine::speculative::SpecMode::default(),
+                stderr_drained: None,
             },
             port: 55123,
             last_accessed,
@@ -1152,6 +1223,124 @@ mod tests {
             status_tx,
         );
         (pool, tmp)
+    }
+
+    const LOADER_LINE: &str = "/opt/lmforge/llama-server: error while loading shared libraries: \
+                               libgomp.so.1: cannot open shared object file: No such file or directory";
+    const UBUNTU: &str = "ID=ubuntu\nID_LIKE=debian\n";
+
+    #[test]
+    fn early_exit_with_loader_error_is_a_typed_missing_library() {
+        let err = early_exit_error("m", Some(127), 11431, Some(LOADER_LINE), Some(UBUNTU));
+        match err.downcast_ref::<crate::engine::adapter::EngineLoadError>() {
+            Some(crate::engine::adapter::EngineLoadError::MissingSharedLibrary {
+                library,
+                message,
+            }) => {
+                assert_eq!(library, "libgomp.so.1");
+                assert!(message.contains("sudo apt install libgomp1"), "{message}");
+            }
+            other => panic!("expected MissingSharedLibrary, got {other:?}"),
+        }
+        assert_eq!(
+            LoadErrorSeverity::for_health_failure(&err),
+            LoadErrorSeverity::UserError
+        );
+    }
+
+    #[test]
+    fn loader_line_from_an_earlier_run_does_not_classify_a_non_127_exit() {
+        // The log is appended across spawns: only exit 127 proves the loader
+        // line belongs to this run.
+        let err = early_exit_error("m", Some(1), 11431, Some(LOADER_LINE), Some(UBUNTU));
+        assert!(
+            err.downcast_ref::<crate::engine::adapter::EngineLoadError>()
+                .is_none()
+        );
+        assert_eq!(
+            LoadErrorSeverity::for_health_failure(&err),
+            LoadErrorSeverity::Transient
+        );
+    }
+
+    #[test]
+    fn early_exit_message_carries_the_last_stderr_line() {
+        let tail = "llama_model_load: loading\nerror: \"model\" file is truncated\n";
+        let msg = early_exit_error("m", Some(1), 11431, Some(tail), None).to_string();
+        assert!(
+            msg.ends_with("(exit=Some(1), port=11431): error: \"model\" file is truncated"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn early_exit_without_stderr_points_at_the_log_file() {
+        let msg = early_exit_error("qwen3:8b:4bit", None, 11431, None, None).to_string();
+        assert!(msg.contains("engine-qwen3_8b_4bit.stderr.log"), "{msg}");
+    }
+
+    /// Runs a fake engine through the real stderr tee and health wait: it
+    /// prints a loader failure and exits 127, as llama-server does on a host
+    /// without libgomp1.
+    #[cfg(unix)]
+    async fn early_exit_through_health_wait(script: &str) -> anyhow::Error {
+        let (pool, _tmp) = test_pool();
+        let model_id = "fake:1b:4bit";
+        let log = crate::logging::rotation::prepare_engine_log(&pool.logs_dir, model_id, "stderr")
+            .unwrap();
+        let mut child = tokio::process::Command::new("sh")
+            .args(["-c", script])
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let tee = tokio::spawn(crate::engine::adapters::llamacpp::stderr_tee_task(
+            child.stderr.take().unwrap(),
+            log,
+            crate::engine::spec_observer::SpecObserver::new(),
+            crate::engine::throughput::ThroughputObserver::new(model_id, true),
+            model_id.to_string(),
+        ));
+        // Exit first so the health loop's first poll observes it.
+        let _ = child.wait().await;
+        let mut engine = ActiveEngine {
+            process: child,
+            model_id: model_id.to_string(),
+            spec_observer: None,
+            spec_mode: crate::engine::speculative::SpecMode::Off,
+            stderr_drained: Some(tee),
+        };
+        pool.wait_slot_health(model_id, 1, &mut engine)
+            .await
+            .expect_err("an exited engine must fail the health wait")
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn health_wait_reports_missing_library_when_engine_exits_127() {
+        let err =
+            early_exit_through_health_wait(&format!("echo '{LOADER_LINE}' >&2; exit 127")).await;
+        assert!(
+            matches!(
+                err.downcast_ref::<crate::engine::adapter::EngineLoadError>(),
+                Some(crate::engine::adapter::EngineLoadError::MissingSharedLibrary { library, .. })
+                    if library == "libgomp.so.1"
+            ),
+            "{err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn health_wait_reports_last_stderr_line_when_engine_exits_early() {
+        let err = early_exit_through_health_wait(
+            "echo 'main: build info' >&2; echo 'error: unknown model architecture' >&2; exit 1",
+        )
+        .await;
+        assert!(
+            err.to_string()
+                .ends_with("): error: unknown model architecture"),
+            "{err}"
+        );
     }
 
     /// Parse the `lmforge_active_models` gauge value out of a rendered

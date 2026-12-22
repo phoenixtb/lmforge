@@ -24,6 +24,11 @@ pub enum EngineLoadError {
     /// reranker GGUF without a classification head). The fix is a re-pull.
     #[error("{0}")]
     InvalidModel(String),
+    /// The engine binary could not start because the dynamic loader cannot
+    /// find a shared library on this host (exit 127 before health). The fix
+    /// is installing the distro package named in `message`.
+    #[error("{message}")]
+    MissingSharedLibrary { library: String, message: String },
 }
 
 /// The functional role an engine slot is serving.
@@ -58,6 +63,11 @@ pub struct ActiveEngine {
     /// engine dies <5s after spawn AND this is anything but
     /// `SpecMode::Off`, the manager retries once with spec disabled.
     pub spec_mode: crate::engine::speculative::SpecMode,
+    /// Completes once the engine's stderr has been fully written to its log
+    /// (the llama.cpp adapter tees stderr through a task). The manager awaits
+    /// it after an early exit so the loader's error line is on disk before it
+    /// reads the tail. `None` when stderr goes straight to the log file.
+    pub stderr_drained: Option<tokio::task::JoinHandle<()>>,
 }
 
 /// Resolved-once plan for a single model load.

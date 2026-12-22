@@ -225,30 +225,36 @@ impl AppState {
             reply: tx,
         };
         if self.command_tx.send(cmd).await.is_err() {
-            return Err(axum::http::Response::builder()
-                .status(axum::http::StatusCode::INTERNAL_SERVER_ERROR)
-                .body(axum::body::Body::from(
-                    r#"{"error":{"message":"Orchestrator channel closed"}}"#,
-                ))
-                .unwrap());
+            return Err(load_error_response(
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "Orchestrator channel closed",
+            ));
         }
         match rx.await {
             Ok(Ok(handle)) => Ok(handle),
-            Ok(Err(e)) => Err(axum::http::Response::builder()
-                .status(axum::http::StatusCode::SERVICE_UNAVAILABLE)
-                .body(axum::body::Body::from(format!(
-                    r#"{{"error":{{"message":"Failed to load model: {}"}}}}"#,
-                    e
-                )))
-                .unwrap()),
-            Err(_) => Err(axum::http::Response::builder()
-                .status(axum::http::StatusCode::INTERNAL_SERVER_ERROR)
-                .body(axum::body::Body::from(
-                    r#"{"error":{"message":"Orchestrator failed to reply"}}"#,
-                ))
-                .unwrap()),
+            Ok(Err(e)) => Err(load_error_response(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                &format!("Failed to load model: {e}"),
+            )),
+            Err(_) => Err(load_error_response(
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "Orchestrator failed to reply",
+            )),
         }
     }
+}
+
+/// OpenAI-style `{"error":{"message":…}}` body. Built with `serde_json`
+/// because load-failure messages carry engine stderr text (quotes,
+/// backslashes) that would break a hand-formatted string.
+fn load_error_response(status: axum::http::StatusCode, message: &str) -> Response {
+    axum::http::Response::builder()
+        .status(status)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            serde_json::json!({ "error": { "message": message } }).to_string(),
+        ))
+        .expect("static status and header are valid")
 }
 
 /// Build the full axum Router with all routes.
@@ -405,6 +411,22 @@ mod tests {
     /// Use a guard to serialise env-var mutation across tests; cargo runs
     /// tests in parallel and `set_var` is process-global.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[tokio::test]
+    async fn load_error_body_stays_valid_json_when_the_message_quotes_stderr() {
+        let message = r#"Failed to load model: exited: error "bad" path C:\models\x"#;
+        let resp = load_error_response(axum::http::StatusCode::SERVICE_UNAVAILABLE, message);
+        assert_eq!(resp.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            resp.headers()[axum::http::header::CONTENT_TYPE],
+            "application/json"
+        );
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"]["message"], message);
+    }
 
     #[test]
     fn body_limit_uses_config_when_env_unset() {
