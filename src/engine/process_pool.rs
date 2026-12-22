@@ -870,16 +870,8 @@ impl ProcessPoolResidency {
             warn!(model_id, port, error = %e, "Engine health check failed — cleaning up orphan");
             let _ = self.adapter.stop(&mut engine).await;
             let elapsed = load_started.elapsed();
-            let early_crash = elapsed < std::time::Duration::from_secs(5);
 
-            // A typed load error (e.g. a missing shared library) is not caused by
-            // spec-dec: retrying with spec off would fail the same way and
-            // record a working draft pair as broken.
-            let typed = e
-                .downcast_ref::<crate::engine::adapter::EngineLoadError>()
-                .is_some();
-            if first_spec_mode != crate::engine::speculative::SpecMode::Off && early_crash && !typed
-            {
+            if retries_with_spec_off(first_spec_mode, elapsed, &e) {
                 engine = self
                     .try_speculative_retry(
                         model_id,
@@ -1077,6 +1069,22 @@ impl Residency for ProcessPoolResidency {
 
 // ── OS-level orphan helpers ───────────────────────────────────────────────────
 
+/// Whether a failed health wait gets the S-2.8 retry with speculative
+/// decoding off: only for an early crash (< 5 s) with spec-dec on, and never
+/// for a typed load error such as a missing shared library, which spec-dec did
+/// not cause and which would otherwise record a working draft pair as broken.
+fn retries_with_spec_off(
+    spec_mode: crate::engine::speculative::SpecMode,
+    elapsed: std::time::Duration,
+    err: &anyhow::Error,
+) -> bool {
+    spec_mode != crate::engine::speculative::SpecMode::Off
+        && elapsed < std::time::Duration::from_secs(5)
+        && err
+            .downcast_ref::<crate::engine::adapter::EngineLoadError>()
+            .is_none()
+}
+
 /// How long an early-exit check waits for the stderr tee task to flush.
 const STDERR_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -1246,6 +1254,23 @@ mod tests {
             LoadErrorSeverity::for_health_failure(&err),
             LoadErrorSeverity::UserError
         );
+    }
+
+    #[test]
+    fn spec_off_retry_only_for_an_untyped_early_crash_with_spec_on() {
+        use crate::engine::speculative::SpecMode;
+        let fast = std::time::Duration::from_millis(800);
+        let slow = std::time::Duration::from_secs(30);
+        let crash = anyhow::anyhow!("Engine process exited before health-check passed");
+        let missing_lib = early_exit_error("m", Some(127), 11431, Some(LOADER_LINE), Some(UBUNTU));
+        assert!(retries_with_spec_off(SpecMode::DraftModel, fast, &crash));
+        assert!(!retries_with_spec_off(
+            SpecMode::DraftModel,
+            fast,
+            &missing_lib
+        ));
+        assert!(!retries_with_spec_off(SpecMode::DraftModel, slow, &crash));
+        assert!(!retries_with_spec_off(SpecMode::Off, fast, &crash));
     }
 
     #[test]
