@@ -26,16 +26,20 @@ pub struct MissingLibrary {
     pub needed_by: Vec<PathBuf>,
 }
 
-/// Library names `ldd` reports as `<lib> => not found`.
+/// Library names `ldd` reports as `<lib> => not found`, each once (glibc's
+/// `ldd` repeats the line for every object in the tree that needs it).
 pub fn parse_ldd_not_found(output: &str) -> Vec<String> {
-    output
-        .lines()
-        .filter_map(|line| {
-            let (name, target) = line.split_once("=>")?;
-            (target.trim() == "not found").then(|| name.trim().to_string())
-        })
-        .filter(|name| !name.is_empty())
-        .collect()
+    let mut names: Vec<String> = Vec::new();
+    for line in output.lines() {
+        let Some((name, target)) = line.split_once("=>") else {
+            continue;
+        };
+        let name = name.trim();
+        if target.trim() == "not found" && !name.is_empty() && !names.iter().any(|n| n == name) {
+            names.push(name.to_string());
+        }
+    }
+    names
 }
 
 /// The library named in a dynamic-loader failure such as
@@ -208,21 +212,37 @@ async fn ldd_not_found(object: &Path) -> anyhow::Result<Vec<String>> {
     )))
 }
 
+/// Most object names listed per missing library. `ldd` reports transitive
+/// misses, so one absent library implicates nearly every file in the engine;
+/// the names only show where it bites, the fix is the same.
+const MAX_NAMED_USERS: usize = 3;
+
 /// One line per missing library with its install hint, for the installer
-/// warning and `lmforge doctor`.
+/// warning and `lmforge doctor`. `llama-server` is named first when affected:
+/// it is the binary LMForge runs.
 pub fn describe(missing: &[MissingLibrary], os_release: Option<&str>) -> Vec<String> {
     missing
         .iter()
         .map(|m| {
-            let users: Vec<String> = m
+            let mut users: Vec<String> = m
                 .needed_by
                 .iter()
                 .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
                 .collect();
+            users.sort_by_key(|n| (n != "llama-server", n.clone()));
+            users.dedup();
+            let mut named = users
+                .iter()
+                .take(MAX_NAMED_USERS)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            if users.len() > MAX_NAMED_USERS {
+                named.push_str(&format!(" and {} more", users.len() - MAX_NAMED_USERS));
+            }
             format!(
-                "{} (needed by {}) — fix: {}",
+                "{} (needed by {named}) — fix: {}",
                 m.library,
-                users.join(", "),
                 install_hint(&m.library, os_release)
             )
         })
@@ -253,6 +273,40 @@ mod tests {
         assert_eq!(
             parse_ldd_not_found(LDD_OUTPUT),
             vec!["libgomp.so.1".to_string(), "libcuda.so.1".to_string()]
+        );
+    }
+
+    #[test]
+    fn ldd_parser_reports_a_repeated_miss_once() {
+        let output = "\tlibgomp.so.1 => not found\n\tlibggml.so.0 => /x/libggml.so.0 (0x1)\n\tlibgomp.so.1 => not found\n";
+        assert_eq!(
+            parse_ldd_not_found(output),
+            vec!["libgomp.so.1".to_string()]
+        );
+    }
+
+    #[test]
+    fn describe_caps_the_named_objects_and_puts_llama_server_first() {
+        let needed_by = [
+            "libggml.so",
+            "libllama.so",
+            "llama-cli",
+            "llama-server",
+            "libmtmd.so",
+        ]
+        .iter()
+        .map(|n| PathBuf::from("/x").join(n))
+        .collect();
+        let missing = vec![MissingLibrary {
+            library: "libgomp.so.1".into(),
+            needed_by,
+        }];
+        assert_eq!(
+            describe(&missing, Some(UBUNTU)),
+            vec![
+                "libgomp.so.1 (needed by llama-server, libggml.so, libllama.so and 2 more) — fix: sudo apt install libgomp1"
+                    .to_string()
+            ]
         );
     }
 
