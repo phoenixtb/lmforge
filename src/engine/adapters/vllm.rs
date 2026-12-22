@@ -355,6 +355,7 @@ impl EngineAdapter for VllmAdapter {
             model_id: model_id.to_string(),
             spec_observer: None,
             spec_mode: crate::engine::speculative::SpecMode::Off,
+            stderr_drained: None,
         })
     }
 

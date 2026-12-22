@@ -414,6 +414,11 @@ pub fn refuse_reason(variant: LlamaVariant, profile: &HardwareProfile) -> Result
 #[derive(Debug, Clone, Deserialize)]
 pub struct Manifest {
     pub llamacpp_tag: String,
+    /// Rebuild counter for the same `llamacpp_tag` (ADR-004): bumped when the
+    /// bundle changes without a llama.cpp upgrade, e.g. to ship a library it
+    /// lacked. Absent means 1, the original build.
+    #[serde(default = "first_bundle_revision")]
+    pub bundle_revision: u32,
     #[serde(default)]
     pub release_tag: String,
     /// Public CDN origin for `object_key` paths (Cloudflare R2 custom domain).
@@ -461,6 +466,11 @@ impl ManifestEntry {
             self.id
         )
     }
+}
+
+/// Revision of a bundle whose manifest or `VERSION` predates the field.
+pub(crate) fn first_bundle_revision() -> u32 {
+    1
 }
 
 fn is_usable_cdn_base(base: &str) -> bool {

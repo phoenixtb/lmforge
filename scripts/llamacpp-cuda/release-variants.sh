@@ -98,6 +98,8 @@ else
   TAG_SOURCE="--tag override"
 fi
 
+BUNDLE_ID="$("$ROOT/scripts/llamacpp-cuda/bundle-id.sh" "$TAG")"
+
 # ── Plan + confirm ────────────────────────────────────────────────────────────
 images=()
 [[ "$VARIANT" == "all" || "$VARIANT" == "cuda12" ]] && images+=("$variant_cuda12_image")
@@ -105,6 +107,7 @@ images=()
 
 echo "── llama.cpp CUDA variant release plan ──"
 echo "  tag       : $TAG  ($TAG_SOURCE)"
+echo "  bundle id : $BUNDLE_ID  (variants.conf bundle_revision)"
 echo "  variants  : $VARIANT"
 for img in "${images[@]}"; do echo "  image     : $img"; done
 echo "  cdn       : ${LMFORGE_ENGINE_CDN_BASE%/}"
@@ -127,12 +130,12 @@ done
 # ── 2. Build ──────────────────────────────────────────────────────────────────
 "$ROOT/scripts/llamacpp-cuda/build-local.sh" --variant "$VARIANT" --tag "$TAG"
 
-# Glob strictly by tag: dist/ may still hold tarballs from previous tags, and
-# publishing those would silently re-pin the manifest to the old build.
+# Glob strictly by bundle id: dist/ may still hold tarballs from previous
+# tags or revisions, and publishing those would re-pin the manifest to them.
 shopt -s nullglob
-tarballs=("$ROOT/dist/llamacpp/lmforge-llamacpp-${TAG}-"*.tar.gz)
+tarballs=("$ROOT/dist/llamacpp/lmforge-llamacpp-${BUNDLE_ID}-"*.tar.gz)
 shopt -u nullglob
-[[ ${#tarballs[@]} -gt 0 ]] || { echo "✗ no tarballs for tag $TAG in dist/llamacpp/" >&2; exit 1; }
+[[ ${#tarballs[@]} -gt 0 ]] || { echo "✗ no tarballs for bundle $BUNDLE_ID in dist/llamacpp/" >&2; exit 1; }
 
 # ── 3. Publish to R2 (also patches variants-manifest.json) ───────────────────
 "$ROOT/scripts/llamacpp-cuda/publish-r2.sh" "${tarballs[@]}"
@@ -141,7 +144,7 @@ shopt -u nullglob
 echo ""
 echo "── CDN smoke test ──"
 for tarball in "${tarballs[@]}"; do
-  url="${LMFORGE_ENGINE_CDN_BASE%/}/llamacpp/${TAG}/$(basename "$tarball")"
+  url="${LMFORGE_ENGINE_CDN_BASE%/}/llamacpp/${BUNDLE_ID}/$(basename "$tarball")"
   code="$(curl -fsSL -o /dev/null -w '%{http_code}' --retry 3 --retry-delay 5 "$url" || true)"
   if [[ "$code" == "200" ]]; then
     echo "  ✓ 200 $url"
@@ -163,7 +166,7 @@ if ((NO_CLEANUP)); then
   echo "── Cleanup skipped (--no-cleanup) ──"
 else
   echo ""
-  "$ROOT/scripts/llamacpp-cuda/cleanup.sh" --keep-tag "$TAG"
+  "$ROOT/scripts/llamacpp-cuda/cleanup.sh" --keep-tag "$BUNDLE_ID"
 fi
 
 # ── 6. Commit + push the manifest ─────────────────────────────────────────────
@@ -182,7 +185,7 @@ confirm "Commit + $( ((NO_PUSH)) && echo 'skip push' || echo 'push' ) the manife
   exit 0
 }
 git add "$MANIFEST_REL"
-git commit -m "Publish llamacpp ${TAG} Linux CUDA variants (${VARIANT}) to R2"
+git commit -m "build(engines): publish llama.cpp ${BUNDLE_ID} Linux CUDA variants (${VARIANT})"
 if ((NO_PUSH)); then
   echo "Committed locally; push skipped (--no-push)."
 else

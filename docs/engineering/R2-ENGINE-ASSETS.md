@@ -135,7 +135,7 @@ cargo build --release
 
 # Smoke-test CDN
 curl -fsSL -o /dev/null -w '%{http_code}\n' \
-  "https://engines.yourdomain.com/llamacpp/b9861/lmforge-llamacpp-b9861-cuda12-linux-x64.tar.gz"
+  "https://engines.yourdomain.com/llamacpp/b9861r2/lmforge-llamacpp-b9861r2-cuda12-linux-x64.tar.gz"
 
 # Cut product release
 git add data/engines/llamacpp/variants-manifest.json
@@ -143,12 +143,18 @@ git commit -m "..."
 git tag v0.2.0 && git push origin v0.2.0
 ```
 
-Object layout:
+Object layout, keyed by bundle id (`scripts/llamacpp-cuda/bundle-id.sh <tag>`:
+`<tag>` for a tag's first build, `<tag>r<N>` for rebuild N):
 
 ```
-s3://lmforge-engine-assets/llamacpp/b9351/lmforge-llamacpp-b9351-cuda12-linux-x64.tar.gz
-s3://lmforge-engine-assets/llamacpp/b9351/lmforge-llamacpp-b9351-cuda12-linux-x64.tar.gz.sha256
+s3://lmforge-engine-assets/llamacpp/b9861r2/lmforge-llamacpp-b9861r2-cuda12-linux-x64.tar.gz
+s3://lmforge-engine-assets/llamacpp/b9861r2/lmforge-llamacpp-b9861r2-cuda12-linux-x64.tar.gz.sha256
 ```
+
+Objects are immutable: released binaries pin their sha256, and `publish-r2.sh`
+and the workflow refuse to overwrite a key. To change a bundle without a
+llama.cpp upgrade, bump `bundle_revision` (with `bundle_revision_tag`) in
+`variants.conf` and rebuild (ADR-004 decision 6).
 
 ---
 

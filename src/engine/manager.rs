@@ -135,6 +135,20 @@ impl LoadErrorSeverity {
             Self::EngineBug
         }
     }
+
+    /// Severity of a failure after a successful spawn (early exit or health
+    /// timeout). A typed load error such as a missing shared library is the
+    /// user's to fix; anything else may succeed on retry.
+    pub(crate) fn for_health_failure(err: &anyhow::Error) -> Self {
+        if err
+            .downcast_ref::<crate::engine::adapter::EngineLoadError>()
+            .is_some()
+        {
+            Self::UserError
+        } else {
+            Self::Transient
+        }
+    }
 }
 
 /// Shared engine state accessible from API handlers

@@ -932,6 +932,7 @@ async fn install_via_binary(
 
     let path = dest_path.to_string_lossy().to_string();
     println!("  ✓ {} installed at {}", engine.name, path);
+    warn_missing_shared_libs(&engines_dir).await;
 
     Ok(InstallResult {
         engine_id: engine.id.clone(),
@@ -939,6 +940,26 @@ async fn install_via_binary(
         install_path: path,
         method_used: "binary".to_string(),
     })
+}
+
+/// Warn when the engine just installed in `dir` needs host libraries the
+/// loader cannot find (Linux; ADR-004). The install still succeeds: the fix
+/// is one package install and the engine is otherwise complete.
+async fn warn_missing_shared_libs(dir: &std::path::Path) {
+    use crate::engine::shared_libs;
+    match shared_libs::missing_shared_libs(dir).await {
+        Ok(missing) if missing.is_empty() => {}
+        Ok(missing) => {
+            let os_release = shared_libs::host_os_release();
+            println!("  ⚠ The engine needs shared libraries this host does not have:");
+            for line in shared_libs::describe(&missing, os_release.as_deref()) {
+                warn!(dir = %dir.display(), "Missing shared library: {line}");
+                println!("    {line}");
+            }
+            println!("    Models will fail to load until these are installed.");
+        }
+        Err(e) => warn!(dir = %dir.display(), error = %e, "Shared-library check skipped"),
+    }
 }
 
 /// Bundled SHA256SUMS for the upstream llama.cpp release assets. Used for a
@@ -1594,10 +1615,10 @@ pub struct VariantInstallResult {
 
 /// Install one `llama.cpp` variant into the variant-aware layout.
 ///
-/// Idempotency: if `<install_dir>/VERSION` already records the requested
-/// `llamacpp_tag`, the function short-circuits and returns Ok with
-/// `method_used = "existing"` — safe to call from `lmforge init` on every
-/// boot.
+/// Idempotency: if `<install_dir>/VERSION` already records the manifest's
+/// `llamacpp_tag` and `bundle_revision`, the function short-circuits and
+/// returns Ok without downloading — safe to call from `lmforge init` on every
+/// boot. A revision bump (same tag, rebuilt bundle) re-downloads once.
 pub async fn install_variant(
     profile: &HardwareProfile,
     variant: crate::engine::variant::LlamaVariant,
@@ -1638,9 +1659,7 @@ pub async fn install_variant(
     }
 
     let install_dir = variant_install_dir(data_dir, variant);
-    if let Some(installed_tag) = read_installed_tag(&install_dir)
-        && installed_tag == manifest.llamacpp_tag
-    {
+    if let Some(installed_tag) = current_install_tag(&install_dir, &manifest) {
         let binary_path = install_dir.join(variant_binary_name(profile));
         info!(
             engine = "llamacpp",
@@ -1649,6 +1668,7 @@ pub async fn install_variant(
             path = %install_dir.display(),
             "Variant already installed at requested tag — skipping download"
         );
+        warn_missing_shared_libs(&install_dir).await;
         return Ok(VariantInstallResult {
             engine_id: "llamacpp".to_string(),
             variant,
@@ -1736,6 +1756,7 @@ pub async fn install_variant(
         install_dir.display(),
         size_bytes / (1024 * 1024)
     );
+    warn_missing_shared_libs(&install_dir).await;
 
     Ok(VariantInstallResult {
         engine_id: "llamacpp".to_string(),
@@ -1826,6 +1847,32 @@ fn variant_binary_name(profile: &HardwareProfile) -> &'static str {
     } else {
         "llama-server"
     }
+}
+
+/// The installed tag when the variant at `install_dir` is exactly the build
+/// the manifest pins (tag and bundle revision); `None` means download.
+fn current_install_tag(
+    install_dir: &std::path::Path,
+    manifest: &crate::engine::variant::Manifest,
+) -> Option<String> {
+    let tag = read_installed_tag(install_dir)?;
+    (tag == manifest.llamacpp_tag
+        && read_installed_bundle_revision(install_dir) == manifest.bundle_revision)
+        .then_some(tag)
+}
+
+/// `bundle_revision` from a variant install's `VERSION`; 1 when absent
+/// (bundles built before the field existed).
+fn read_installed_bundle_revision(install_dir: &std::path::Path) -> u32 {
+    std::fs::read_to_string(install_dir.join("VERSION"))
+        .ok()
+        .and_then(|content| {
+            content
+                .lines()
+                .find_map(|l| l.strip_prefix("bundle_revision="))
+                .and_then(|v| v.trim().parse().ok())
+        })
+        .unwrap_or_else(crate::engine::variant::first_bundle_revision)
 }
 
 /// Read `VERSION` from a variant install, returning the `llamacpp_tag`
@@ -2616,6 +2663,48 @@ mod tests {
         assert_eq!(read_installed_tag(&dir), Some("b9351".to_string()));
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn install_short_circuits_only_when_tag_and_revision_match() {
+        let manifest = |rev: u32| -> crate::engine::variant::Manifest {
+            serde_json::from_value(serde_json::json!({
+                "llamacpp_tag": "b9861",
+                "bundle_revision": rev,
+                "variants": []
+            }))
+            .unwrap()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let version = dir.path().join("VERSION");
+
+        // A pre-revision bundle (no field) is revision 1.
+        std::fs::write(&version, "llamacpp_tag=b9861\nvariant=cuda12\n").unwrap();
+        assert_eq!(
+            current_install_tag(dir.path(), &manifest(1)).as_deref(),
+            Some("b9861")
+        );
+        assert_eq!(current_install_tag(dir.path(), &manifest(2)), None);
+
+        std::fs::write(&version, "llamacpp_tag=b9861\nbundle_revision=2\n").unwrap();
+        assert_eq!(
+            current_install_tag(dir.path(), &manifest(2)).as_deref(),
+            Some("b9861")
+        );
+
+        std::fs::write(&version, "llamacpp_tag=b9351\nbundle_revision=2\n").unwrap();
+        assert_eq!(current_install_tag(dir.path(), &manifest(2)), None);
+
+        std::fs::remove_file(&version).unwrap();
+        assert_eq!(current_install_tag(dir.path(), &manifest(1)), None);
+    }
+
+    #[test]
+    fn manifest_without_bundle_revision_is_revision_one() {
+        let m: crate::engine::variant::Manifest =
+            serde_json::from_value(serde_json::json!({"llamacpp_tag": "b9861", "variants": []}))
+                .unwrap();
+        assert_eq!(m.bundle_revision, 1);
     }
 
     #[test]

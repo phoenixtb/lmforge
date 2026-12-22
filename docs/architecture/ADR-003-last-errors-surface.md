@@ -1,13 +1,13 @@
 # ADR-003: `last_errors` / `stderr_tail` — failure-visibility contract
 
-- **Status:** Accepted (2026-05-27)
+- **Status:** Accepted (2026-05-27); amended 2026-12 (health-phase typed errors, log path)
 - **Follows:** [ADR-001 — Engine tier model](./ADR-001-engine-tiers.md), [ADR-002 — `/lf/engines` endpoint](./ADR-002-engines-endpoint.md)
 - **Stakeholders:** core, UI, support
 
 ## Context
 
 Through Phase 2 the daemon already wrote engine-subprocess stderr to
-`~/.lmforge/logs/<model_id>/stderr.log` via `logging::rotation`. That gave
+`~/.lmforge/logs/engine-<model_id>.stderr.log` via `logging::rotation`. That gave
 us the data on disk but nothing in the API surfaced it. Failed-load UX was:
 
 > First-token request hangs → 503 after timeout → user opens a terminal,
@@ -56,8 +56,8 @@ engine subprocess's stderr. The UI renders the message inline and the
 | --- | --- | --- |
 | `at` | RFC3339 UTC string | When the failure was recorded. UI renders relative ("5m ago") + absolute on hover. |
 | `message` | `string` | Single human-readable line describing the failure. **Never** an opaque error code. When the daemon can suggest a fix (e.g. "Pull the model first with: …"), the suggestion is appended. |
-| `stderr_tail` | `string \| null` | Last bytes of `~/.lmforge/logs/<model_id>/stderr.log`. `null` when the engine never spawned (pre-flight failures) or when no log file exists. |
-| `severity` | `"user_error" \| "transient" \| "engine_bug"` | Set **explicitly at the failure site** (not by parsing `message`). `user_error` = adapter raised a typed `EngineLoadError` (weights not pulled, engine not installed) → UI keeps it visible + actionable. `transient` = engine spawned but failed/never passed its health check (runtime crash/timeout) → UI may auto-demote after a short window. `engine_bug` = any other spawn-phase failure (surfaced loudly). |
+| `stderr_tail` | `string \| null` | Last bytes of `~/.lmforge/logs/engine-<model_id>.stderr.log`. `null` when the engine never spawned (pre-flight failures) or when no log file exists. |
+| `severity` | `"user_error" \| "transient" \| "engine_bug"` | Set **explicitly at the failure site** (not by parsing `message`). `user_error` = adapter raised a typed `EngineLoadError` (weights not pulled, engine not installed) → UI keeps it visible + actionable. `transient` = engine spawned but failed/never passed its health check (runtime crash/timeout) → UI may auto-demote after a short window. A health-phase failure that is a typed `EngineLoadError` (an early exit the dynamic loader caused, `MissingSharedLibrary`) is `user_error` instead: retrying cannot fix it. `engine_bug` = any other spawn-phase failure (surfaced loudly). |
 
 ### Bounds and tuning knobs
 
@@ -106,13 +106,14 @@ failures to a compact pill after a short window without losing the data.
 ```
 engine subprocess
   └── writes stderr → daemon's logging::rotation writer
-        └── ~/.lmforge/logs/<model_id>/stderr.log  (rotated, capped)
+        └── ~/.lmforge/logs/engine-<model_id>.stderr.log  (rotated, capped)
 
 EngineManager::load(model_id) fails with anyhow::Error
   └── caller picks severity at the failure site:
   │     spawn phase  → LoadErrorSeverity::for_spawn_failure(err)
   │                    (downcast to EngineLoadError ⇒ user_error, else engine_bug)
-  │     health phase → LoadErrorSeverity::Transient
+  │     health phase → LoadErrorSeverity::for_health_failure(err)
+  │                    (downcast to EngineLoadError ⇒ user_error, else transient)
   └── EngineManager::record_load_failure(model_id, err, severity)
         ├── stderr_tail = read_stderr_tail(&logs_dir, model_id)
         │     reads last DEFAULT_STDERR_TAIL_LINES (env-overridable)
@@ -240,6 +241,17 @@ non-active models with old entries are advisory only.
   pulled, engine not installed), the manager classifies spawn-phase failures
   by downcasting that error and tags health-phase failures `transient`. No
   message-text parsing on the daemon side.
+- **Health-phase typed errors (amendment).** An engine that exits before its
+  health check is classified once, at the failure site
+  (`process_pool::early_exit_error`): exit 127 plus the loader's
+  `error while loading shared libraries: <lib>` line in the stderr tail
+  becomes `EngineLoadError::MissingSharedLibrary` with the distro package to
+  install (`engine::shared_libs`), so `for_health_failure` reports
+  `user_error`. The exit-code gate matters because the stderr log is appended
+  across spawns: a loader line alone may belong to an earlier run. Every other
+  early exit stays `transient` and its message gains the last stderr line. A
+  typed health-phase error also skips the speculative-decoding retry (ADR-005)
+  and never records a broken draft pair, since spec-dec did not cause it.
 - **Streamed stderr.** Once Phase 7 lands a streaming-output subsystem,
   the UI could `follow` a failing model's stderr in real-time rather
   than reading the post-mortem tail. Until then, the post-mortem is

@@ -77,6 +77,14 @@ jobs:
       - name: PowerShell scripts parse check
         run: pwsh -NoProfile -NonInteractive -File scripts/util/test-ps1-syntax.ps1
 
+      # The CUDA bundle scripts run only in the hour-long build workflow; lint
+      # them and prove the self-containment gate here (ADR-004).
+      - name: CUDA bundle scripts shellcheck
+        run: shellcheck -x scripts/llamacpp-cuda/*.sh
+
+      - name: CUDA bundle dependency gate self-test
+        run: bash scripts/llamacpp-cuda/test-check-bundle-deps.sh
+
   # ── Core unit + integration tests (macOS + Linux + Windows) ───────────────
   test:
     name: Tests — ${{ matrix.os }}

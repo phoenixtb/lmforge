@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       llamacpp_tag:
-        description: "Upstream llama.cpp tag to build (e.g. b9351)"
+        description: "Upstream llama.cpp tag to build (e.g. b9861)"
         required: true
-        default: "b9351"
+        default: "b9861"
       upload_to_r2:
         description: "Upload tarballs to R2 after build (requires repo secrets)"
         required: true
@@ -46,6 +46,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      # Tarball names and R2 keys use the bundle id (<tag> or <tag>rN, ADR-004).
+      - name: Resolve bundle id
+        id: bundle
+        shell: bash
+        run: echo "id=$(bash scripts/llamacpp-cuda/bundle-id.sh "${{ inputs.llamacpp_tag }}")" >> "$GITHUB_OUTPUT"
+
       - name: Restore ccache
         uses: actions/cache@v5
         with:
@@ -64,10 +70,10 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v6
         with:
-          name: lmforge-llamacpp-${{ inputs.llamacpp_tag }}-${{ matrix.variant }}-linux-x64
+          name: lmforge-llamacpp-${{ steps.bundle.outputs.id }}-${{ matrix.variant }}-linux-x64
           path: |
-            dist/llamacpp/lmforge-llamacpp-${{ inputs.llamacpp_tag }}-${{ matrix.variant }}-linux-x64.tar.gz
-            dist/llamacpp/lmforge-llamacpp-${{ inputs.llamacpp_tag }}-${{ matrix.variant }}-linux-x64.tar.gz.sha256
+            dist/llamacpp/lmforge-llamacpp-${{ steps.bundle.outputs.id }}-${{ matrix.variant }}-linux-x64.tar.gz
+            dist/llamacpp/lmforge-llamacpp-${{ steps.bundle.outputs.id }}-${{ matrix.variant }}-linux-x64.tar.gz.sha256
           if-no-files-found: error
           retention-days: 14
 
@@ -81,9 +87,17 @@ jobs:
       matrix:
         variant: [cuda12, cuda13]
     steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: scripts/llamacpp-cuda
+
+      - name: Resolve bundle id
+        id: bundle
+        run: echo "id=$(bash scripts/llamacpp-cuda/bundle-id.sh "${{ inputs.llamacpp_tag }}")" >> "$GITHUB_OUTPUT"
+
       - uses: actions/download-artifact@v7
         with:
-          name: lmforge-llamacpp-${{ inputs.llamacpp_tag }}-${{ matrix.variant }}-linux-x64
+          name: lmforge-llamacpp-${{ steps.bundle.outputs.id }}-${{ matrix.variant }}-linux-x64
           path: dist/llamacpp
 
       - name: Install AWS CLI
@@ -98,11 +112,17 @@ jobs:
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: |
           set -euo pipefail
-          tag="${{ inputs.llamacpp_tag }}"
+          bundle_id="${{ steps.bundle.outputs.id }}"
           variant="${{ matrix.variant }}"
-          base="lmforge-llamacpp-${tag}-${variant}-linux-x64"
+          base="lmforge-llamacpp-${bundle_id}-${variant}-linux-x64"
           tarball="dist/llamacpp/${base}.tar.gz"
-          object_key="llamacpp/${tag}/${base}.tar.gz"
+          object_key="llamacpp/${bundle_id}/${base}.tar.gz"
+          # Released binaries pin each object's sha256: never replace one.
+          if aws s3api head-object --bucket "$R2_BUCKET" --key "$object_key" \
+              --endpoint-url "$R2_ENDPOINT" >/dev/null 2>&1; then
+            echo "::error::s3://${R2_BUCKET}/${object_key} already exists; bump bundle_revision in scripts/llamacpp-cuda/variants.conf"
+            exit 1
+          fi
           aws s3 cp "$tarball" "s3://${R2_BUCKET}/${object_key}" \
             --endpoint-url "$R2_ENDPOINT" \
             --content-type application/gzip \
