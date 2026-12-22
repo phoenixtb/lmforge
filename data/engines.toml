@@ -53,6 +53,10 @@ install_method  = "brew"
 brew_tap        = "jundot/omlx"
 brew_tap_url    = "https://github.com/jundot/omlx"
 brew_formula    = "omlx"
+# oMLX ≥ 0.8 asks "Install without the custom kernels and accept the slower speed? [y/N]" and aborts an
+# unattended install when nobody answers. "y" keeps what every earlier formula installed (generic kernels);
+# the custom kernels need full Xcode + the Metal toolchain (`brew install jundot/omlx/omlx --with-custom-kernel`).
+brew_install_answer = "y"
 model_format    = "mlx"
 hf_org          = "mlx-community"
 start_cmd       = "omlx"
