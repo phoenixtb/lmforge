@@ -28,6 +28,7 @@ pub async fn run(config: &LmForgeConfig) -> Result<()> {
     print_active_engine_gate(&profile, &data_dir);
     println!();
     print_runtime_hints(&profile, active);
+    print_service();
     print_reranker_heads(config);
     Ok(())
 }
@@ -372,6 +373,31 @@ async fn print_shared_libs(data_dir: &std::path::Path, active: LlamaVariant) {
             }
         }
         Err(e) => println!("  shared_libs       : not checked ({e})"),
+    }
+}
+
+/// Linux user service: whether it is installed, running, and starts at boot
+/// (linger, ADR-010). Silent elsewhere and when no service is installed.
+fn print_service() {
+    #[cfg(target_os = "linux")]
+    {
+        if !crate::cli::service::is_service_installed() {
+            return;
+        }
+        let active = std::process::Command::new("systemctl")
+            .args(["--user", "is-active", "lmforge.service"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_else(|_| "unknown".to_string());
+        let (uid, user) = crate::cli::linger::current_user();
+        println!();
+        println!("Service — systemd user unit");
+        println!("  lmforge.service   : {active}");
+        println!(
+            "  linger            : {}",
+            crate::cli::linger::status_value(crate::cli::linger::linger_state(uid, &user), &user)
+        );
     }
 }
 
