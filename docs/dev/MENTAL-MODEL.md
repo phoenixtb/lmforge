@@ -191,6 +191,60 @@ sequenceDiagram
 chat. Then delete `variants/cuda12/lib/libgomp.so.1` and run `lmforge doctor`, which lists
 `libgomp.so.1 … fix: sudo apt install libgomp1`.
 
+### Run the daemon as a service (Linux: start at boot)
+
+**Trigger.** `scripts/install-core.sh` or `lmforge service install`. Every platform gets a per-user service (launchd
+agent on macOS, HKCU Run key on Windows, systemd user unit on Linux). A systemd user unit runs only while the
+user's service manager does, which without logind *linger* means only while the user is logged in; a headless
+server would have no API after reboot. So the Linux install turns linger on when polkit allows it, and never uses
+sudo ([ADR-010](../architecture/ADR-010-linux-service-starts-at-boot.md)).
+
+```mermaid
+sequenceDiagram
+    participant I as service install
+    participant S as systemctl --user
+    participant L as loginctl / logind
+    I->>S: write ~/.config/systemd/user/lmforge.service, daemon-reload, enable --now
+    I->>L: show-user <uid> -p Linger --value
+    alt yes
+        I-->>I: "starts at boot"
+    else no
+        I->>L: enable-linger --no-ask-password <uid>
+        alt polkit allows
+            I-->>I: "starts at boot: enabled linger"
+        else refused
+            I-->>I: "starts at login; run: sudo loginctl enable-linger <user>"
+        end
+    else unreadable (no logind)
+        I-->>I: "starts at login (loginctl unavailable)"
+    end
+    Note over L: at boot, logind starts user@<uid> for lingering users → lmforge.service
+```
+
+1. Linger state comes from `loginctl show-user`, or from logind's record `/var/lib/systemd/linger/<user>` when the
+   user has no session; unreadable is reported as unknown, never as off.
+2. `--no-ask-password` keeps `curl | bash` from hanging on a polkit prompt. Ubuntu 26.04's default polkit lets a
+   user enable its own linger over SSH; stricter policies refuse, and the install prints the admin command.
+3. `service status`, `lmforge doctor` and the installer's closing message all report the same state.
+4. Uninstall leaves linger on (a per-user flag other services may use) and prints `loginctl disable-linger`.
+
+| File | Role |
+|---|---|
+| `src/cli/linger.rs` | state parsing, outcome decision, messages, `loginctl` calls |
+| `src/cli/service.rs` | `install_systemd`, `service_status`, `uninstall_systemd` |
+| `src/cli/doctor.rs` | `print_service` block |
+| `scripts/install-core.sh`, `scripts/uninstall-core.sh` | closing message, linger note on uninstall |
+
+| When things go wrong | Where it shows | Fix |
+|---|---|---|
+| Headless host has no API after reboot | `lmforge service status` → `Linger : no (…)` | run the printed `sudo loginctl enable-linger <user>` |
+| `Linger : unknown` | no logind (container, non-systemd init) | the user unit cannot start at boot there; use the host's init system |
+| `systemctl --user` fails during install ("no user session bus") | install run without a login session (e.g. `sudo -u`) | run the installer in a real login or SSH session as that user |
+
+**Demo.** As a fresh user over SSH: `lmforge service install` prints the linger outcome; `lmforge service status`
+shows `Linger`. With linger on and no session, `loginctl list-sessions` shows only the `manager` session while the
+daemon answers `/health`.
+
 ## 7. What proves what
 
 | Claim | Proof |
@@ -203,6 +257,8 @@ chat. Then delete `variants/cuda12/lib/libgomp.so.1` and run `lmforge doctor`, w
 | Other early exits carry the engine's last stderr line | `health_wait_reports_last_stderr_line_when_engine_exits_early` |
 | The install-time and doctor scan finds libraries the loader cannot resolve | `scan_flags_a_library_the_loader_cannot_find` (Linux) |
 | Load-failure responses stay valid JSON whatever stderr contains | `load_error_body_stays_valid_json_when_the_message_quotes_stderr` |
+| `service install` says "starts at boot" only when linger is actually on, and otherwise prints the exact command | `install_message_says_boot_only_when_linger_is_on`, `refused_message_gives_the_exact_command` |
+| Linger is enabled only when known to be off, and unknown is never reported as off | `linger_outcome_does_not_try_to_enable_when_already_on_or_unknown`, `linger_outcome_reports_whether_enabling_worked`, `parses_linger_value_output` |
 
 ## 8. Decisions index
 
@@ -217,11 +273,11 @@ chat. Then delete `variants/cuda12/lib/libgomp.so.1` and run `lmforge doctor`, w
 | Thinking is a two-call budgeted pipeline | [ADR-007](../architecture/ADR-007-thinking-pipeline.md) |
 | "Pool" is a residency strategy, not a subsystem | [ADR-008](../architecture/ADR-008-pool-residency.md) |
 | Low-VRAM discrete GPU admission and offload | [ADR-009](../architecture/proposals/ADR-009-low-vram-discrete-admission.md) (proposed) |
+| The Linux user service starts at boot via systemd linger, enabled without sudo when polkit allows | [ADR-010](../architecture/ADR-010-linux-service-starts-at-boot.md) |
 | Versions are pinned and recorded; upgrades are separate changes | [versions.md](../versions.md) |
 
 **Open decisions**
 
-- Linux user service starts at boot (systemd linger) on every install.
 - Authorization tiers: inference vs management routes; browser `Origin`/`Host` checks.
 - Desktop and browser UI connecting to remote daemons; where API keys are held.
 - Separate admin key from inference key.
@@ -234,6 +290,7 @@ chat. Then delete `variants/cuda12/lib/libgomp.so.1` and run `lmforge doctor`, w
 | `lmforge --data-dir X init` rewrites the **real** `~/.lmforge/config.toml` | the bootstrap config path is fixed at `~/.lmforge/config.toml` regardless of `--data-dir` (`bootstrap_config_path` in `src/config/mod.rs`), and `init --data-dir` pins `data_dir` into it | isolate dev and test instances with `LMFORGE_CONFIG` or `--config` as well as `--data-dir` |
 | A new Rust release turns `main` red with no code change | new clippy lints fire on code that used to pass; CI used to install the latest stable | the compiler is pinned in `rust-toolchain.toml`; upgrade it deliberately and fix new lints in the same change |
 | `swiftc` ignores `MACOSX_DEPLOYMENT_TARGET` | it targets the build host's OS unless given `-target`, so the GPU probe silently required the build machine's macOS | `build.rs` derives `-target` from the variable (default 12.0, the probe's API floor); check with `vtool -show-build` |
+| A headless Linux host has no API after reboot | the user unit runs only while the user's service manager does, which needs a login session unless linger is on | `lmforge service status` shows `Linger`; run the printed `sudo loginctl enable-linger <user>` |
 | A Homebrew formula prompt aborts `lmforge init` on macOS | `brew install` runs with a closed stdin, and oMLX ≥ 0.8 asks whether to skip its custom kernels | answer reviewed prompts per engine with `brew_install_answer` in `data/engines.toml`; never answer blindly |
 | Republishing an engine tarball under the same name breaks existing installs | sha256 pins are compiled into each released binary (`data/engines/llamacpp/variants-manifest.json`, `SHA256SUMS`) | bump `bundle_revision` in `scripts/llamacpp-cuda/variants.conf` (publishes as `<tag>rN`); `publish-r2.sh` and the CUDA workflow refuse to overwrite a key |
 | A bundle grows by hundreds of MB with no new content | `cp -L` (or a strip/patchelf pass over symlinks) turns version symlinks into full copies | stage libraries with `cp -P`, touch regular files only; the gate flags dangling links |
@@ -243,6 +300,7 @@ chat. Then delete `variants/cuda12/lib/libgomp.so.1` and run `lmforge doctor`, w
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-23 | PR-02 | Linux service starts at boot: `service install` enables systemd linger without sudo or prints the one admin command; status, doctor and installer report it |
 | 2026-12-23 | PR-01b | CUDA bundles `b9861r3` keep version symlinks: cuda12 986 MB download / 1363 MB installed (was 1261 / 1686) |
 | 2026-12-22 | PR-01 | CUDA bundles `b9861r2` ship `libgomp` and pass an allowlist gate; missing host libraries are reported at install, in `doctor` and as a typed load error |
 | 2026-12-22 | PR-00b | oMLX ≥ 0.8 installs unattended again (`brew_install_answer = "y"` keeps the generic kernels) |
