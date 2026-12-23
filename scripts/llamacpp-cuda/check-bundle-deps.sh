@@ -24,6 +24,19 @@ allowed_re='^(libc\.so\.6|libm\.so\.6|libdl\.so\.2|libpthread\.so\.0|librt\.so\.
 status=0
 checked=0
 shopt -s nullglob
+
+# Version symlinks are kept as links (build-variant.sh copies with -P); each
+# must resolve inside the bundle, or the loader finds nothing at runtime.
+for link in "$dir"/lib/*; do
+  [[ -L "$link" ]] || continue
+  if [[ ! -e "$link" ]]; then
+    echo "  lib/$(basename "$link") is a dangling symlink -> $(readlink "$link")" >&2
+    status=1
+  elif [[ "$(readlink "$link")" == /* ]]; then
+    echo "  lib/$(basename "$link") points outside the bundle -> $(readlink "$link")" >&2
+    status=1
+  fi
+done
 for obj in "$dir"/llama-* "$dir"/lib/*.so*; do
   # Symlinks point at a file this loop already checks.
   [[ -f "$obj" && ! -L "$obj" ]] || continue

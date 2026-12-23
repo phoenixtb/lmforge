@@ -135,12 +135,17 @@ for bin in llama-server llama-cli llama-bench llama-quantize; do
   cp "$LLAMA_DIR/build/bin/${bin}" "$out/${bin}"
 done
 
+# -P keeps CMake's version symlinks (libggml.so -> .so.0 -> .so.0.15.3) as
+# links; -L stored every library three times (~318 MB per cuda12 bundle).
 for so in "$LLAMA_DIR/build/bin"/*.so "$LLAMA_DIR/build/bin"/*.so.*; do
-  [ -f "$so" ] || continue
-  cp -L "$so" "$out/lib/$(basename "$so")"
+  [ -e "$so" ] || continue
+  cp -P "$so" "$out/lib/$(basename "$so")"
 done
 
-strip "$out"/llama-* "$out"/lib/*.so* 2>/dev/null || true
+# Regular files only: some binutils versions replace a symlink with a
+# stripped copy, which would undo the -P above.
+find "$out" -maxdepth 2 -type f \( -name 'llama-*' -o -name '*.so*' \) \
+  -exec strip {} + 2>/dev/null || true
 
 for so in "$CUDART_SO" "$CUBLAS_SO" "$CUBLASLT_SO"; do
   src="$(find -L \
@@ -164,7 +169,7 @@ nccl_src="$(find -L \
 if [ -n "$nccl_src" ]; then
   echo "Bundling $(basename "$nccl_src") (from $nccl_src)"
   cp -L "$nccl_src" "$out/lib/$(basename "$nccl_src")"
-elif ldd "$LLAMA_DIR/build/bin/llama-server" 2>/dev/null | grep -q 'libnccl.so.2'; then
+elif grep -q 'libnccl.so.2' < <(ldd "$LLAMA_DIR/build/bin/llama-server" 2>/dev/null); then
   echo "llama-server links libnccl.so.2 but no libnccl found" >&2
   exit 1
 fi
@@ -195,7 +200,7 @@ for bin in llama-server llama-cli llama-bench llama-quantize; do
   patchelf --set-rpath '$ORIGIN/lib' "$out/$bin"
 done
 for so in "$out"/lib/*.so "$out"/lib/*.so.*; do
-  [ -f "$so" ] || continue
+  [[ -f "$so" && ! -L "$so" ]] || continue
   # shellcheck disable=SC2016
   patchelf --set-rpath '$ORIGIN' "$so" 2>/dev/null || true
 done

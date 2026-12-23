@@ -28,4 +28,16 @@ echo "rejected as expected: $(head -n 1 <<<"$out")"
 
 cp "$work/libgomp.so.1" "$work/bundle/lib/"
 bash "$here/check-bundle-deps.sh" "$work/bundle"
+
+# A version symlink must resolve inside the bundle.
+ln -s libgomp.so.1.0.0 "$work/bundle/lib/libgomp.so"
+if out="$(bash "$here/check-bundle-deps.sh" "$work/bundle" 2>&1)"; then
+  echo "FAIL: the gate passed a dangling symlink" >&2
+  exit 1
+fi
+grep -q "lib/libgomp.so is a dangling symlink" <<<"$out" \
+  || { printf 'FAIL: dangling symlink not named:\n%s\n' "$out" >&2; exit 1; }
+echo "rejected as expected: $(head -n 1 <<<"$out")"
+ln -sf libgomp.so.1 "$work/bundle/lib/libgomp.so"
+bash "$here/check-bundle-deps.sh" "$work/bundle"
 echo "check-bundle-deps self-test passed"
