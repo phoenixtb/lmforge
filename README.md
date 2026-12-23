@@ -37,7 +37,7 @@ LMForge answers all of this transparently. Consumer apps see a simple OpenAI-com
 ┌─────────────────────────────────────────────────────┐
 │  LMForge Core (daemon)                              │
 │  • Runs as a system service — always available      │
-│  • Starts at login, survives app closures           │
+│  • Starts at boot (Linux) or login, survives apps   │
 │  • REST API at http://127.0.0.1:11430               │
 │  • Manages model lifecycle, VRAM, engine selection  │
 └────────────────────┬────────────────────────────────┘
@@ -106,7 +106,10 @@ This is the **Docker model**: the engine is a service, the UI is just a client. 
 
 ### Core (daemon + CLI)
 
-The daemon runs as a system service. Install once; it starts automatically on every login.
+The daemon runs as a user service. Install once: on Linux it starts at boot, so a headless server serves the API
+after a reboot without anyone logging in (systemd linger, enabled by the installer when the system allows it; if
+not, the installer prints the one `sudo loginctl enable-linger <user>` command to run). On macOS and Windows it
+starts at login.
 
 **macOS / Linux:**
 ```bash
@@ -171,6 +174,7 @@ The UI is a pure client — closing it never affects the daemon or running model
 curl -fsSL https://github.com/phoenixtb/lmforge/releases/latest/download/uninstall-ui.sh | bash
 
 # Remove Core (stops daemon; keeps your downloaded models)
+# On Linux, systemd linger stays on (other user services may rely on it): loginctl disable-linger $USER
 curl -fsSL https://github.com/phoenixtb/lmforge/releases/latest/download/uninstall-core.sh | bash
 
 # Remove everything including models
@@ -324,7 +328,7 @@ lmforge <command> [options]
 | `lmforge logs -f` | Tail logs continuously |
 | `lmforge clean` | Audit disk usage (orphans, logs, HF cache) |
 | `lmforge clean --all --yes` | Clean everything without prompts |
-| `lmforge service install` | Register as a system service (auto-start on login) |
+| `lmforge service install` | Register as a user service (Linux: start at boot via linger; macOS/Windows: at login) |
 | `lmforge service uninstall` | Remove the system service |
 | `lmforge service start` | Start the registered service |
 | `lmforge service stop` | Stop the registered service |

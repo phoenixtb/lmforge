@@ -38,7 +38,7 @@ section() { echo -e "\n${BOLD}$*${NC}"; }
 # before printing anything.
 BANNER_FILE="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)/banner.sh"
 if [ -f "$BANNER_FILE" ]; then
-    # shellcheck source=banner.sh
+    # shellcheck source=scripts/banner.sh
     source "$BANNER_FILE"
 fi
 if ! declare -F print_lmforge_banner &>/dev/null; then
@@ -131,9 +131,7 @@ fi
 # ── Prerequisites ─────────────────────────────────────────────────────────────
 section "Checking prerequisites..."
 
-for cmd in curl; do
-    command -v "$cmd" &>/dev/null || error "'$cmd' is required but not installed."
-done
+command -v curl &>/dev/null || error "'curl' is required but not installed."
 info "curl available"
 
 # Ensure install dir exists and is writable (no sudo — user-local only)
@@ -282,8 +280,8 @@ if ! "$INSTALL_DIR/$BINARY_NAME" service install; then
 fi
 
 wait_health() {
-    local i
-    for i in $(seq 1 60); do
+    local _
+    for _ in $(seq 1 60); do
         if curl -sf --max-time 2 http://127.0.0.1:11430/health >/dev/null 2>&1; then
             return 0
         fi
@@ -310,9 +308,19 @@ echo ""
 echo -e "${BOLD}${GREEN}  ✓ LMForge Core $INSTALLED_VER installed successfully!${NC}"
 echo ""
 if $SERVICE_REGISTERED; then
-    echo "  The daemon is running and starts automatically on login."
+    if [[ "$(uname -s)" == "Linux" ]]; then
+        # Start at boot needs systemd linger (ADR-010); `service install` tried it.
+        if [[ "$(loginctl show-user "$(id -u)" -p Linger --value 2>/dev/null)" == "yes" ]]; then
+            echo "  The daemon is running and starts at boot."
+        else
+            echo "  The daemon is running and starts when $(id -un) logs in."
+            echo -e "${YELLOW}  To start it at boot (headless servers): sudo loginctl enable-linger $(id -un)${NC}"
+        fi
+    else
+        echo "  The daemon is running and starts automatically on login."
+    fi
 else
-    echo -e "${YELLOW}  The daemon is running now. Auto-start on login was NOT registered.${NC}"
+    echo -e "${YELLOW}  The daemon is running now. Auto-start was NOT registered.${NC}"
     echo -e "${YELLOW}  Retry: lmforge service install${NC}"
 fi
 echo    "  API:   http://127.0.0.1:11430"
