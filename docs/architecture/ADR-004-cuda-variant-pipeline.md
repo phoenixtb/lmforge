@@ -35,6 +35,11 @@ versions and bundled runtime libraries.
      `libdl`, `libpthread`, `librt`, `ld-linux-*`), `libstdc++.so.6`,
      `libgcc_s.so.1` and `libcuda.so.1`. CI self-tests it
      (`test-check-bundle-deps.sh`).
+   - CMake's version symlinks (`libggml.so -> .so.0 -> .so.0.15.3`) are kept as
+     links (`cp -P`); copying them with `-L` stored every llama.cpp library three
+     times (b9861r2 cuda12: 1686 MB installed, r3: 1363 MB). The gate rejects a
+     dangling or absolute link in `lib/`. Only regular files are stripped and
+     patchelf'd, since some binutils replace a symlink with a copy.
    - `-DLLAMA_OPENSSL=OFF`, and `LLAMA_CURL` is no longer set (deprecated
      upstream). llama-server's built-in downloader would otherwise link the
      container's OpenSSL 1.1; LMForge never uses that downloader.
