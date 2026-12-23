@@ -236,12 +236,14 @@ chat. Then delete `variants/cuda12/lib/libgomp.so.1` and run `lmforge doctor`, w
 | `swiftc` ignores `MACOSX_DEPLOYMENT_TARGET` | it targets the build host's OS unless given `-target`, so the GPU probe silently required the build machine's macOS | `build.rs` derives `-target` from the variable (default 12.0, the probe's API floor); check with `vtool -show-build` |
 | A Homebrew formula prompt aborts `lmforge init` on macOS | `brew install` runs with a closed stdin, and oMLX ≥ 0.8 asks whether to skip its custom kernels | answer reviewed prompts per engine with `brew_install_answer` in `data/engines.toml`; never answer blindly |
 | Republishing an engine tarball under the same name breaks existing installs | sha256 pins are compiled into each released binary (`data/engines/llamacpp/variants-manifest.json`, `SHA256SUMS`) | bump `bundle_revision` in `scripts/llamacpp-cuda/variants.conf` (publishes as `<tag>rN`); `publish-r2.sh` and the CUDA workflow refuse to overwrite a key |
+| A bundle grows by hundreds of MB with no new content | `cp -L` (or a strip/patchelf pass over symlinks) turns version symlinks into full copies | stage libraries with `cp -P`, touch regular files only; the gate flags dangling links |
 | `ldd` in the build container says a bundle is complete when it is not | it resolves against the container's own system libraries; `libgomp.so.1` passed that way and was missing on Ubuntu server images | gate on `NEEDED` entries with `check-bundle-deps.sh` (readelf + allowlist), never on `ldd` in the builder |
 
 ## 11. Changelog
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-23 | PR-01b | CUDA bundles `b9861r3` keep version symlinks: cuda12 986 MB download / 1363 MB installed (was 1261 / 1686) |
 | 2026-12-22 | PR-01 | CUDA bundles `b9861r2` ship `libgomp` and pass an allowlist gate; missing host libraries are reported at install, in `doctor` and as a typed load error |
 | 2026-12-22 | PR-00b | oMLX ≥ 0.8 installs unattended again (`brew_install_answer = "y"` keeps the generic kernels) |
 | 2026-12-22 | PR-00a | CI repaired: Rust pinned to 1.100.1, macOS jobs on `macos-15` with minimum macOS 14, GPU probe built with an explicit target |
