@@ -137,15 +137,10 @@ pub async fn rerank(State(state): State<AppState>, body: Bytes) -> impl IntoResp
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    let keep_alive = req.get("keep_alive").and_then(|v| {
-        if v.is_string() {
-            Some(v.as_str().unwrap().to_string())
-        } else if v.is_number() {
-            Some(v.as_i64().unwrap().to_string())
-        } else {
-            None
-        }
-    });
+    let keep_alive = match super::requested_keep_alive(&req) {
+        Ok(value) => value,
+        Err(resp) => return resp.into_response(),
+    };
 
     debug!(model = %model_id, docs = documents.len(), "Re-rank request");
 
@@ -391,7 +386,7 @@ fn error_response(
 /// input, so it becomes a 400. Anything else passes through unchanged.
 fn map_engine_error(status: u16, text: String, window: Option<usize>) -> axum::response::Response {
     let message = proxy::engine_error_message(&text);
-    if proxy::is_engine_input_too_long(&message) {
+    if proxy::is_engine_input_too_long(&text) {
         let window = window.map_or_else(|| "per-pair".to_string(), |w| format!("{w}-token"));
         return error_response(
             StatusCode::BAD_REQUEST,
@@ -778,6 +773,21 @@ mod tests {
         assert!(proxy::is_engine_input_too_long(
             "input (9000 tokens) is larger than the max context size (8192 tokens). skipping"
         ));
+        assert!(proxy::is_engine_input_too_long(B9861_OVERSIZE_BODY));
         assert!(!proxy::is_engine_input_too_long("model not loaded"));
+    }
+
+    /// What llama.cpp b9861 answers (HTTP 400) for an input over the context.
+    const B9861_OVERSIZE_BODY: &str = r#"{"error":{"code":400,"message":"request (10802 tokens) exceeds the available context size (8192 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":10802,"n_ctx":8192}}"#;
+
+    #[tokio::test]
+    async fn a_pair_over_the_context_is_reported_as_input_too_long() {
+        let resp = map_engine_error(400, B9861_OVERSIZE_BODY.to_string(), Some(2048));
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"]["code"], "input_too_long");
     }
 }

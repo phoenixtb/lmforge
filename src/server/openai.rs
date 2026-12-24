@@ -203,15 +203,10 @@ pub async fn chat_completions(State(state): State<AppState>, body: Bytes) -> imp
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    let keep_alive = body_value.get("keep_alive").and_then(|v| {
-        if v.is_string() {
-            Some(v.as_str().unwrap().to_string())
-        } else if v.is_number() {
-            Some(v.as_i64().unwrap().to_string())
-        } else {
-            None
-        }
-    });
+    let keep_alive = match super::requested_keep_alive(&body_value) {
+        Ok(value) => value,
+        Err(resp) => return resp.into_response(),
+    };
 
     if let Some(obj) = body_value.as_object_mut() {
         obj.remove("keep_alive");
@@ -504,15 +499,10 @@ pub async fn completions(State(state): State<AppState>, body: Bytes) -> impl Int
         .unwrap_or("")
         .to_string();
 
-    let keep_alive = body_value.get("keep_alive").and_then(|v| {
-        if v.is_string() {
-            Some(v.as_str().unwrap().to_string())
-        } else if v.is_number() {
-            Some(v.as_i64().unwrap().to_string())
-        } else {
-            None
-        }
-    });
+    let keep_alive = match super::requested_keep_alive(&body_value) {
+        Ok(value) => value,
+        Err(resp) => return resp.into_response(),
+    };
     let guard = match state.ensure_model_request(&model_id, keep_alive).await {
         Ok(g) => g,
         Err(resp) => return resp.into_response(),
@@ -563,15 +553,10 @@ pub async fn embeddings(State(state): State<AppState>, body: Bytes) -> impl Into
         .unwrap_or("")
         .to_string();
 
-    let keep_alive = body_value.get("keep_alive").and_then(|v| {
-        if v.is_string() {
-            Some(v.as_str().unwrap().to_string())
-        } else if v.is_number() {
-            Some(v.as_i64().unwrap().to_string())
-        } else {
-            None
-        }
-    });
+    let keep_alive = match super::requested_keep_alive(&body_value) {
+        Ok(value) => value,
+        Err(resp) => return resp.into_response(),
+    };
 
     // Engine-level gate: does this engine support embeddings at all?
     if !state.engine_config.supports_embeddings {
@@ -673,7 +658,7 @@ pub async fn embeddings(State(state): State<AppState>, body: Bytes) -> impl Into
 }
 
 fn map_embed_oversize((status, text): (u16, String)) -> (u16, String) {
-    if status >= 400 && proxy::is_engine_input_too_long(&proxy::engine_error_message(&text)) {
+    if status >= 400 && proxy::is_engine_input_too_long(&text) {
         (400, embed_input_too_long_body(&text))
     } else {
         (status, text)
@@ -902,6 +887,17 @@ pub async fn models(State(state): State<AppState>) -> impl IntoResponse {
 mod tests {
     use super::*;
     use crate::model::index::{ModelCapabilities, ModelEntry, ModelIndex};
+
+    /// llama.cpp b9861's answer for an over-long embedding input.
+    #[test]
+    fn an_embedding_over_the_context_is_reported_as_input_too_long() {
+        let engine = r#"{"error":{"code":400,"message":"request (10802 tokens) exceeds the available context size (8192 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":10802,"n_ctx":8192}}"#;
+        let (status, body) = map_embed_oversize((400, engine.to_string()));
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(status, 400);
+        assert_eq!(body["error"]["code"], "input_too_long");
+        assert_eq!(body["error"]["param"], "input");
+    }
 
     fn empty_index() -> ModelIndex {
         ModelIndex::default()

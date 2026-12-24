@@ -244,6 +244,34 @@ impl AppState {
     }
 }
 
+/// The `keep_alive` of a request: a duration string (`"5m"`) or whole seconds.
+/// Any other number is the caller's mistake and gets a 400.
+#[allow(clippy::result_large_err)] // see ensure_model — axum Response Err pattern
+fn requested_keep_alive(request: &serde_json::Value) -> Result<Option<String>, Response> {
+    match request.get("keep_alive") {
+        Some(serde_json::Value::String(duration)) => Ok(Some(duration.clone())),
+        Some(serde_json::Value::Number(seconds)) => match seconds.as_i64() {
+            Some(seconds) => Ok(Some(seconds.to_string())),
+            None => Err(invalid_keep_alive_response()),
+        },
+        _ => Ok(None),
+    }
+}
+
+fn invalid_keep_alive_response() -> Response {
+    let body = serde_json::json!({ "error": {
+        "message": "keep_alive must be a duration such as \"5m\" or a whole number of seconds.",
+        "type": "invalid_request_error",
+        "param": "keep_alive",
+        "code": "invalid_keep_alive",
+    }});
+    axum::http::Response::builder()
+        .status(axum::http::StatusCode::BAD_REQUEST)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("static status and header are valid")
+}
+
 /// OpenAI-style `{"error":{"message":…}}` body. Built with `serde_json`
 /// because load-failure messages carry engine stderr text (quotes,
 /// backslashes) that would break a hand-formatted string.
@@ -411,6 +439,29 @@ mod tests {
     /// Use a guard to serialise env-var mutation across tests; cargo runs
     /// tests in parallel and `set_var` is process-global.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn keep_alive_accepts_durations_and_whole_seconds() {
+        for (value, expected) in [
+            (serde_json::json!("5m"), Some("5m")),
+            (serde_json::json!(300), Some("300")),
+            (serde_json::json!(null), None),
+        ] {
+            let request = serde_json::json!({ "keep_alive": value });
+            assert_eq!(requested_keep_alive(&request).unwrap().as_deref(), expected);
+        }
+        let absent = serde_json::json!({});
+        assert_eq!(requested_keep_alive(&absent).unwrap(), None);
+    }
+
+    #[test]
+    fn fractional_keep_alive_is_rejected_with_400_instead_of_panicking() {
+        for value in [5.5, 1e300] {
+            let request = serde_json::json!({ "keep_alive": value });
+            let resp = requested_keep_alive(&request).unwrap_err();
+            assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST);
+        }
+    }
 
     #[tokio::test]
     async fn load_error_body_stays_valid_json_when_the_message_quotes_stderr() {

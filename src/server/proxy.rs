@@ -20,13 +20,27 @@ pub fn build_proxy_client() -> Client {
         .expect("Failed to build proxy HTTP client")
 }
 
-/// llama-server's wording for an input that can't fit the loaded context or
-/// micro-batch (`input (N tokens) is too large to process…`, `…is larger than
-/// the max context size…`). It reports these as HTTP 500, but the cause is the
-/// caller's input, so handlers map them to 400.
-pub fn is_engine_input_too_long(engine_message: &str) -> bool {
-    engine_message.contains("too large to process")
-        || engine_message.contains("larger than the max context size")
+/// Whether an engine error body (or its bare message) says the input can't fit
+/// the loaded context or micro-batch. llama-server words this in several ways:
+/// `input (N tokens) is too large to process…` and `…is larger than the max
+/// context size…` as HTTP 500, and since b9861 also `request (N tokens) exceeds
+/// the available context size…` as 400 `exceed_context_size_error`. The cause is
+/// the caller's input, so handlers map them all to 400 `input_too_long`.
+pub fn is_engine_input_too_long(body: &str) -> bool {
+    let error_type = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v["error"]["type"].as_str().map(str::to_string));
+    if error_type.as_deref() == Some("exceed_context_size_error") {
+        return true;
+    }
+    let message = engine_error_message(body);
+    [
+        "too large to process",
+        "larger than the max context size",
+        "exceeds the available context size",
+    ]
+    .iter()
+    .any(|wording| message.contains(wording))
 }
 
 /// The `error.message` of an engine error body, or the raw body.
