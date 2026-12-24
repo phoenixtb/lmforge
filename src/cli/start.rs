@@ -207,7 +207,7 @@ pub async fn run(
     };
 
     // 8. Extract the specialized adapter and start the unified manager constraint
-    let adapter = engine::EngineRegistry::create_adapter(&engine_config)?;
+    let adapter = engine::EngineRegistry::create_adapter(&engine_config, config.config_path())?;
     let shared_adapter = std::sync::Arc::new(adapter.clone());
     let mut manager = engine::EngineManager::new(
         engine_config.clone(),

@@ -1,0 +1,110 @@
+# LMForge configuration. `lmforge init` writes this file when it is missing and keeps an existing one.
+#
+# Every setting below shows its default. To change one, remove the leading `#` and edit the value, then restart
+# the daemon. Settings left commented out keep following the defaults of the installed version.
+# Saving settings in the UI, or `lmforge init --data-dir` on an existing file, rewrites it with every value filled
+# in and without these comments.
+#
+# Reference: https://github.com/phoenixtb/lmforge#configuration
+
+# Format of this file; leave it as it is.
+schema_version = 2
+
+# ── API server ──────────────────────────────────────────────────────────────
+
+# API port. `lmforge start --port` wins. Engines use the ports from this one + 1 upwards.
+#port = 11430
+
+# Address the API listens on. Use "0.0.0.0" to serve the network; read the two settings below first.
+# `lmforge start --bind` and LMFORGE_BIND win.
+#bind_address = "127.0.0.1"
+
+# Clients in these ranges need no API key. The default covers this machine and private networks (home, office).
+# Set to [] to require the key from every client, this machine included.
+#trusted_networks = ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10"]
+
+# Key for clients outside trusted_networks, sent as `Authorization: Bearer <key>`. Unset: they are rejected.
+# LMFORGE_API_KEY wins and keeps the key out of this file.
+#api_key = "change-me"
+
+# Turns authentication off for every client. Local development only.
+#unsafe_disable_auth = false
+
+# ── Directories ─────────────────────────────────────────────────────────────
+
+# Engines, logs and the model index. Set it at install time with `lmforge init --data-dir <dir>`: installed
+# engines cannot be moved. LMFORGE_DATA_DIR applies when this is unset.
+#data_dir = "~/.lmforge"
+
+# Model weights; default `<data_dir>/models`. Can point at a volume shared between machines.
+# LMFORGE_MODELS_DIR applies when this is unset.
+#models_dir = "~/.lmforge/models"
+
+# Model shortcut catalogs; default `<data_dir>/catalogs`.
+#catalogs_dir = "~/.lmforge/catalogs"
+
+# ── Accepted but without effect in this version ─────────────────────────────
+
+# For the log level use `lmforge --log-level <level> start`.
+#log_level = "info"
+#default_chat_model = ""
+#default_embed_model = ""
+
+# ── Request limits ──────────────────────────────────────────────────────────
+
+[resources]
+# Requests served at the same time; more wait, then get 503. 0 = no limit.
+#max_concurrent_requests = 4
+
+# How long a request over that limit waits: 100 ms per unit, 10 s at most. 0 = reject at once.
+#request_queue_size = 32
+
+# Largest request body, in MB; larger ones get 413. Raise it for many or large images. LMFORGE_MAX_BODY_MB wins.
+#max_request_body_mb = 32
+
+# Accepted but without effect in this version: memory and disk limits.
+#max_gpu_memory_fraction = 0.75
+#max_gpu_memory_gb = 12.0
+#max_system_memory_gb = 24.0
+#min_free_disk_gb = 10
+#max_model_storage_gb = 200
+
+# ── Model loading ───────────────────────────────────────────────────────────
+
+[orchestrator]
+# Unload a model after this long without a request: "30s", "5m", "1h". "0" = never.
+#keep_alive = "5m"
+
+# Models kept loaded at once; the least recently used idle one makes room. 0 = as many as memory allows.
+# Not applied to oMLX (macOS), which manages its own models.
+#max_loaded_models = 0
+
+# Inputs sent to the engine per call for /v1/embeddings; longer requests are split.
+#embed_batch_size = 32
+
+# Models to load at daemon start, one after another. Put the largest first when memory is tight.
+# Example: ["qwen3:8b:4bit", "qwen3-embed:0.6b:8bit"]
+#auto_load = []
+
+# ── Speculative decoding (llama.cpp chat models) ────────────────────────────
+
+[speculative]
+# "auto" uses it when the model supports it and memory allows; "mtp" and "draft-model" force one method;
+# "off" disables it. LMFORGE_SPECULATIVE_MODE wins.
+#mode = "auto"
+
+# Most and fewest tokens drafted per step. Mixture-of-experts models never draft more than 4.
+#draft_max = 16
+#draft_min = 0
+
+# Stop drafting below this probability. Higher = fewer, safer drafts.
+#draft_p_min = 0.75
+
+# Draft model file (GGUF) for mode "draft-model". Unset: LMForge's own pairing for the model, if it has one.
+#draft_model = "/path/to/draft.gguf"
+
+# Layers of the draft model placed on the GPU; -1 = all.
+#draft_gpu_layers = -1
+
+# VRAM in MiB that must stay free after loading a draft model; otherwise it is not used.
+#vram_safety_mib = 1024

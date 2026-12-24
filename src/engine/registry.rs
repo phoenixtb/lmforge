@@ -351,8 +351,12 @@ impl EngineRegistry {
     }
 
     /// Convert a selected EngineConfig into its respective functional Adapter natively
+    ///
+    /// `config_path` is the config.toml this process loaded, for adapters that
+    /// re-read their own section on each model load.
     pub fn create_adapter(
         config: &EngineConfig,
+        config_path: std::path::PathBuf,
     ) -> Result<crate::engine::adapter::EngineAdapterInstance> {
         match config.id.as_str() {
             "omlx" => Ok(crate::engine::adapter::EngineAdapterInstance::Omlx(
@@ -362,7 +366,10 @@ impl EngineRegistry {
                 crate::engine::adapters::sglang::SglangAdapter::default(),
             )),
             "llamacpp" => Ok(crate::engine::adapter::EngineAdapterInstance::Llamacpp(
-                crate::engine::adapters::llamacpp::LlamacppAdapter::default(),
+                crate::engine::adapters::llamacpp::LlamacppAdapter {
+                    config_path: Some(config_path),
+                    ..Default::default()
+                },
             )),
             "vllm" => Ok(crate::engine::adapter::EngineAdapterInstance::Vllm(
                 crate::engine::adapters::vllm::VllmAdapter::default(),

@@ -809,7 +809,10 @@ lmforge pull bartowski/Qwen3-8B-GGUF
 
 ## Configuration
 
-Global config file: `~/.lmforge/config.toml`
+Global config file: `~/.lmforge/config.toml`. `lmforge init` creates it when it is missing, with every setting
+commented out at its default and a line on what it does; uncomment the ones to change and restart the daemon.
+Settings left commented out follow the defaults of the installed version. Saving settings in the UI rewrites the
+file with every value filled in and without the comments. An uncommented example:
 
 ```toml
 schema_version = 2
@@ -918,7 +921,7 @@ docker run -d --name lmforge \
 
 | Path | Contents |
 |---|---|
-| `/root/.lmforge/config.toml` | Daemon config (auto-created with defaults if absent) |
+| `/root/.lmforge/config.toml` | Daemon config, if you mount one; the daemon runs on built-in defaults without it |
 | `/root/.lmforge/models/` | Downloaded model weights (multi-GB; size the volume accordingly) |
 | `/root/.lmforge/models.json` | Model index + capability cache |
 | `/root/.lmforge/engines/` | Engine PID files used by `startup_cleanup` |
@@ -1175,7 +1178,7 @@ The compiled binary is at `target/debug/lmforge` or `target/release/lmforge`.
 #### 2 — Initialise hardware detection
 
 ```bash
-# Detect hardware, install the right engine, write ~/.lmforge/config.toml
+# Detect hardware, install the right engine, write a commented ~/.lmforge/config.toml if there is none
 ./target/debug/lmforge init
 ```
 
