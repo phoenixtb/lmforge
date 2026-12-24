@@ -578,8 +578,8 @@ pub(crate) async fn run_background_migration(
 /// Proactive startup cleanup — runs BEFORE any expensive operations.
 ///
 /// Sequence:
-///   1. Kill any LMForge daemon recorded in lmforge.pid (SIGTERM → 3s → SIGKILL)
-///   2. Kill any engine process recorded in engines/<id>.pid (SIGKILL immediately)
+///   1. Stop our daemon recorded in lmforge.pid (SIGTERM → 3s → SIGKILL)
+///   2. Kill our engines recorded in engines/<id>.pid (SIGKILL immediately)
 ///   3. For any port still occupied after PID-based kills, use `lsof` to find
 ///      and kill the holding process as a last resort.
 ///   4. Wait until both the API port and engine port are confirmed free (up to 10s).
@@ -590,99 +590,66 @@ async fn startup_cleanup(
     api_port: u16,
     engine_port: u16,
 ) -> anyhow::Result<()> {
-    kill_pid_file_process(engine::daemon::pid_file_path(data_dir), true).await;
-    kill_engine_pid_files(data_dir);
+    // Only this instance's processes may be killed: engines carry the data or
+    // models dir in their argv; a hung daemon is an lmforge binary. Anything
+    // else (a reused PID, another instance, an unrelated app) is left alone.
+    let roots = crate::util::port_owner::owned_roots(&[data_dir, models_dir]);
+    stop_recorded_daemon(&engine::daemon::pid_file_path(data_dir), &roots).await;
+    kill_recorded_engines(data_dir, &roots);
 
     // Give the OS a moment to release file descriptors
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
-    // Verify both ports are free, with last-resort lsof kill if not
-    // Only this instance's processes may be killed: engines carry the data or
-    // models dir in their argv; a hung daemon on *our* API port is an lmforge
-    // binary. Anything else (another instance, an unrelated app) is an error.
-    let roots = crate::util::port_owner::owned_roots(&[data_dir, models_dir]);
+    // Verify both ports are free, killing an owned listener as a last resort;
+    // a port held by anyone else is an error.
     ensure_port_free(api_port, &roots, &["lmforge"], "--port").await?;
     ensure_port_free(engine_port, &roots, &[], "LMFORGE_ENGINE_PORT").await?;
 
     Ok(())
 }
 
-/// Kill the process recorded in `pid_file`.
-/// If `graceful` is true, sends SIGTERM first and waits up to 3s before SIGKILL.
-async fn kill_pid_file_process(pid_file: std::path::PathBuf, graceful: bool) {
-    let Ok(content) = std::fs::read_to_string(&pid_file) else {
-        return;
-    };
-    let Ok(pid) = content.trim().parse::<u32>() else {
-        return;
-    };
-
-    #[cfg(unix)]
-    {
-        use nix::sys::signal::{Signal, kill};
-        use nix::unistd::Pid;
-        let nix_pid = Pid::from_raw(pid as i32);
-
-        if graceful {
-            let _ = kill(nix_pid, Signal::SIGTERM);
+/// Stop the previous daemon recorded in `lmforge.pid`, if it is still running
+/// and really is one: SIGTERM, up to 3s to exit, then SIGKILL.
+async fn stop_recorded_daemon(pid_file: &std::path::Path, roots: &[std::path::PathBuf]) {
+    if let Some(pid) = crate::util::pid_file::owned_process(pid_file, roots, &["lmforge"]) {
+        #[cfg(unix)]
+        {
+            use nix::sys::signal::{Signal, kill};
+            use nix::unistd::Pid;
+            let _ = kill(Pid::from_raw(pid as i32), Signal::SIGTERM);
             warn!(
                 pid,
                 "Sent SIGTERM to stale LMForge daemon, waiting for clean exit"
             );
             for _ in 0..6 {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                if unsafe { libc::kill(pid as i32, 0) } != 0 {
+                if !engine::daemon::is_process_running(pid) {
                     break;
                 }
             }
-            let _ = kill(nix_pid, Signal::SIGKILL);
-            warn!(pid, "Sent SIGKILL to stale LMForge daemon");
-        } else {
-            let _ = kill(nix_pid, Signal::SIGKILL);
-            warn!(pid, "Sent SIGKILL to stale engine process");
+        }
+        // Windows has no SIGTERM-like mode for windowless services.
+        if engine::daemon::is_process_running(pid) {
+            crate::util::port_owner::kill_pid(pid);
+            warn!(pid, "Killed stale LMForge daemon");
         }
     }
-
-    #[cfg(windows)]
-    {
-        // taskkill has no graceful (SIGTERM-like) mode for windowless services.
-        let _ = graceful;
-        let _ = crate::util::subprocess::hidden("taskkill")
-            .args(["/F", "/PID", &pid.to_string()])
-            .output();
-        warn!(pid, "Sent taskkill /F to stale LMForge daemon");
-    }
-
-    let _ = std::fs::remove_file(&pid_file);
+    let _ = std::fs::remove_file(pid_file);
 }
 
-/// Kill all engine PID files found under <data_dir>/engines/*.pid
-fn kill_engine_pid_files(data_dir: &std::path::Path) {
-    let engines_dir = data_dir.join("engines");
-    let Ok(entries) = std::fs::read_dir(&engines_dir) else {
+/// Kill the engines recorded in `<data_dir>/engines/*.pid` that are still
+/// running and belong to this instance; remove every PID file.
+fn kill_recorded_engines(data_dir: &std::path::Path, roots: &[std::path::PathBuf]) {
+    use crate::util::port_owner::{ENGINE_EXES, kill_pid};
+    let Ok(entries) = std::fs::read_dir(data_dir.join("engines")) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().is_some_and(|e| e == "pid") {
-            if let Ok(content) = std::fs::read_to_string(&path)
-                && let Ok(pid) = content.trim().parse::<u32>()
-            {
-                #[cfg(unix)]
-                {
-                    use nix::sys::signal::{Signal, kill};
-                    use nix::unistd::Pid;
-                    let _ = kill(Pid::from_raw(pid as i32), Signal::SIGKILL);
-                    warn!(pid, path = %path.display(), "Sent SIGKILL to stale engine process");
-                }
-
-                #[cfg(windows)]
-                {
-                    let _ = crate::util::subprocess::hidden("taskkill")
-                        .args(["/F", "/PID", &pid.to_string()])
-                        .output();
-                    warn!(pid, path = %path.display(), "Sent taskkill /F to stale engine process");
-                }
+            if let Some(pid) = crate::util::pid_file::owned_process(&path, roots, ENGINE_EXES) {
+                kill_pid(pid);
+                warn!(pid, path = %path.display(), "Killed stale engine process");
             }
             let _ = std::fs::remove_file(&path);
         }
@@ -1048,6 +1015,45 @@ fn command_exists(cmd: &str) -> bool {
 mod tests {
     use super::*;
     use crate::engine::registry::{EngineConfig, EngineTier};
+
+    /// A daemon dir after a crash or power cut: every PID file names `pid`.
+    fn stale_data_dir(pid: u32) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("engines")).unwrap();
+        for file in ["lmforge.pid", "engines/llamacpp_11431.pid"] {
+            std::fs::write(dir.path().join(file), pid.to_string()).unwrap();
+        }
+        dir
+    }
+
+    async fn clean_pid_files(dir: &std::path::Path) {
+        let roots = [dir.to_path_buf()];
+        stop_recorded_daemon(&dir.join("lmforge.pid"), &roots).await;
+        kill_recorded_engines(dir, &roots);
+        assert!(!dir.join("lmforge.pid").exists());
+        assert!(!dir.join("engines/llamacpp_11431.pid").exists());
+    }
+
+    #[tokio::test]
+    async fn startup_leaves_a_foreign_process_named_by_a_stale_pid_file_running() {
+        let mut foreign = crate::util::pid_file::test_support::Helper::unrelated();
+        let dir = stale_data_dir(foreign.0.id());
+        clean_pid_files(dir.path()).await;
+        assert!(foreign.is_running());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn startup_kills_its_own_leftover_engine() {
+        let dir = stale_data_dir(0);
+        let mut engine =
+            crate::util::pid_file::test_support::Helper::with_argument(&dir.path().join("models"));
+        let pid_file = dir.path().join("engines/llamacpp_11431.pid");
+        std::fs::write(&pid_file, engine.0.id().to_string()).unwrap();
+        kill_recorded_engines(dir.path(), &[dir.path().to_path_buf()]);
+        engine.0.wait().unwrap(); // returns only because the engine was killed
+        assert!(!pid_file.exists());
+    }
 
     #[test]
     fn engine_port_follows_the_api_port() {

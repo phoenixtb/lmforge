@@ -26,9 +26,9 @@ pub async fn run(config: &LmForgeConfig) -> Result<()> {
         _ => {}
     }
 
-    // Fallback: kill by PID
-    if let Some(pid) = engine::daemon::read_pid(&data_dir) {
-        if engine::daemon::is_process_running(pid) {
+    // Fallback: kill by PID, if it still is an LMForge daemon
+    if engine::daemon::read_pid(&data_dir).is_some() {
+        if let Some(pid) = crate::util::pid_file::owned_process(&pid_path, &[], &["lmforge"]) {
             println!("Stopping LMForge (PID {})...", pid);
 
             #[cfg(unix)]

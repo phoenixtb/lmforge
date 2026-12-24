@@ -39,15 +39,10 @@ pub async fn chat(State(state): State<AppState>, body: Bytes) -> impl IntoRespon
         .and_then(|v| v.as_str())
         .unwrap_or("default")
         .to_string();
-    let keep_alive = ollama_req.get("keep_alive").and_then(|v| {
-        if v.is_string() {
-            Some(v.as_str().unwrap().to_string())
-        } else if v.is_number() {
-            Some(v.as_i64().unwrap().to_string())
-        } else {
-            None
-        }
-    });
+    let keep_alive = match super::requested_keep_alive(&ollama_req) {
+        Ok(value) => value,
+        Err(resp) => return resp.into_response(),
+    };
 
     // Load the index BEFORE ensure_model so we can reject vision requests for
     // non-vision models without paying the cold-start cost of loading the wrong model.
@@ -252,15 +247,10 @@ pub async fn generate(State(state): State<AppState>, body: Bytes) -> impl IntoRe
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let keep_alive = body_value.get("keep_alive").and_then(|v| {
-        if v.is_string() {
-            Some(v.as_str().unwrap().to_string())
-        } else if v.is_number() {
-            Some(v.as_i64().unwrap().to_string())
-        } else {
-            None
-        }
-    });
+    let keep_alive = match super::requested_keep_alive(&body_value) {
+        Ok(value) => value,
+        Err(resp) => return resp.into_response(),
+    };
     if let Some(obj) = body_value.as_object_mut() {
         obj.remove("keep_alive");
     }

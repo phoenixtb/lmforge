@@ -60,15 +60,19 @@ pub fn process_command_line(pid: u32) -> Option<String> {
     }
 }
 
-/// True when `cmdline` belongs to this LMForge instance: it mentions one of
-/// `owned_roots` (data dir / models dir, raw or canonical), or its executable
-/// basename is one of `owned_exes`.
+/// Engine executables that can be recognised by name only. oMLX renames its
+/// process to `omlx-server`, which hides the models dir it was started with.
+pub const ENGINE_EXES: &[&str] = &["llama-server", "omlx-server"];
+
+/// True when `cmdline` belongs to this LMForge instance: it mentions a path in
+/// one of `owned_roots` (data dir / models dir, raw or canonical), or its
+/// executable basename is one of `owned_exes`.
 pub fn is_owned_command(cmdline: &str, owned_roots: &[PathBuf], owned_exes: &[&str]) -> bool {
     let cmd = cmdline.replace('\\', "/");
     let mentions_root = owned_roots.iter().any(|root| {
         let r = root.to_string_lossy().replace('\\', "/");
         let r = r.trim_end_matches('/');
-        !r.is_empty() && cmd.contains(r)
+        !r.is_empty() && mentions_path(&cmd, r)
     });
     if mentions_root {
         return true;
@@ -77,6 +81,17 @@ pub fn is_owned_command(cmdline: &str, owned_roots: &[PathBuf], owned_exes: &[&s
     let base = exe.rsplit('/').next().unwrap_or(exe);
     let base = base.strip_suffix(".exe").unwrap_or(base);
     owned_exes.iter().any(|e| base.eq_ignore_ascii_case(e))
+}
+
+/// Whether `cmd` contains `root` as a whole path, not as part of a longer name:
+/// `/home/u/.lmforge` is not mentioned by `/home/u/.lmforge-dev/engines/x`.
+fn mentions_path(cmd: &str, root: &str) -> bool {
+    let continues_name = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.');
+    cmd.match_indices(root).any(|(start, _)| {
+        let before = cmd[..start].chars().next_back();
+        let after = cmd[start + root.len()..].chars().next();
+        !before.is_some_and(continues_name) && !after.is_some_and(continues_name)
+    })
 }
 
 /// `roots` plus their canonical forms (macOS `/tmp` → `/private/tmp`, etc.).
@@ -117,7 +132,8 @@ pub fn kill_owned_listeners(
     foreign
 }
 
-fn kill_pid(pid: u32) {
+/// Kill `pid` immediately (SIGKILL / `taskkill /F`).
+pub fn kill_pid(pid: u32) {
     #[cfg(unix)]
     {
         use nix::sys::signal::{Signal, kill};
@@ -196,6 +212,30 @@ mod tests {
             PathBuf::from("/tmp/lf-test/models"),
         ];
         assert!(!is_owned_command(other, &mine, &[]));
+    }
+
+    #[test]
+    fn a_directory_whose_name_only_starts_like_ours_is_not_owned() {
+        let mine = vec![PathBuf::from("/home/u/.lmforge")];
+        for foreign in [
+            "/home/u/.lmforge-dev/engines/llama-server --port 11431",
+            "/home/u/.lmforge2/engines/llama-server",
+            "/home/u/.lmforge.bak/engines/llama-server",
+            "/mnt/backup/home/u/.lmforge_old/x",
+            "/srv/x/home/u/.lmforged",
+        ] {
+            assert!(!is_owned_command(foreign, &mine, &[]), "{foreign}");
+        }
+        for owned in [
+            "omlx serve --model-dir /home/u/.lmforge",
+            "llama-server --model /home/u/.lmforge/models/x -ngl 99",
+            "python3 --data=/home/u/.lmforge --x",
+            "\"/home/u/.lmforge\" --x",
+            // The first mention is foreign, the second is ours.
+            "diff /home/u/.lmforge-dev/a /home/u/.lmforge/a",
+        ] {
+            assert!(is_owned_command(owned, &mine, &[]), "{owned}");
+        }
     }
 
     #[test]
