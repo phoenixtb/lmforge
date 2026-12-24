@@ -17,12 +17,16 @@ pub struct LlamacppAdapter {
     /// We resolve the absolute path at `start()` time using `data_dir`, so the
     /// adapter doesn't need to know the data dir at construction.
     pub executable: String,
+    /// The config.toml the daemon loaded, which is not necessarily in the data
+    /// dir. `None` means built-in defaults.
+    pub config_path: Option<PathBuf>,
 }
 
 impl Default for LlamacppAdapter {
     fn default() -> Self {
         Self {
             executable: "llama-server".to_string(),
+            config_path: None,
         }
     }
 }
@@ -108,7 +112,7 @@ impl EngineAdapter for LlamacppAdapter {
                 model_id,
                 hf_repo.as_deref(),
             );
-            let spec_cfg = load_speculative_config(data_dir);
+            let spec_cfg = load_speculative_config(self.config_path.as_deref());
             resolve_spec(spec_inputs, &spec_cfg, budget, draft_ctx.as_ref())
         } else {
             SpecResolved::off("spec-dec applies to chat only")
@@ -1237,13 +1241,12 @@ fn load_model_hf_repo(data_dir: &Path, models_dir: &Path, model_id: &str) -> Opt
     index.get(model_id)?.hf_repo.clone()
 }
 
-/// Load the `[speculative]` block from `<data_dir>/config.toml`. Falls
+/// Load the `[speculative]` block from the daemon's config.toml. Falls
 /// back to defaults when the file is missing or unparseable — startup
 /// must not abort over a config typo. The full config is *not* cached
 /// because launches are infrequent and the cost is negligible.
-fn load_speculative_config(data_dir: &Path) -> SpeculativeConfig {
-    let path = data_dir.join("config.toml");
-    let Ok(content) = std::fs::read_to_string(&path) else {
+fn load_speculative_config(config_path: Option<&Path>) -> SpeculativeConfig {
+    let Some(Ok(content)) = config_path.map(std::fs::read_to_string) else {
         return SpeculativeConfig::default();
     };
     // Parse into the partial-permissive shape used by `LmForgeConfig` —
@@ -1333,6 +1336,38 @@ fn find_mmproj_file(model_dir: &Path) -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── Spec-dec config ──────────────────────────────────────────────────
+
+    #[test]
+    fn speculative_settings_come_from_the_loaded_config_not_the_data_dir() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let config_dir = tempfile::tempdir().unwrap();
+        let config_path = config_dir.path().join("config.toml");
+        std::fs::write(&config_path, "[speculative]\nmode = \"off\"\n").unwrap();
+        // A stray file in the data dir must not be picked up.
+        std::fs::write(
+            data_dir.path().join("config.toml"),
+            "[speculative]\nmode = \"mtp\"\n",
+        )
+        .unwrap();
+
+        let engine = crate::engine::EngineConfig {
+            id: "llamacpp".to_string(),
+            ..Default::default()
+        };
+        let adapter = crate::engine::EngineRegistry::create_adapter(&engine, config_path).unwrap();
+        let plan = adapter.plan_load(
+            "test-chat",
+            data_dir.path(),
+            data_dir.path(),
+            ModelRole::Chat,
+            0,
+            0.0,
+        );
+        assert_eq!(plan.spec.mode, SpecMode::Off);
+        assert_eq!(plan.spec.reason, "spec-dec disabled by config");
+    }
 
     // ── Spec-dec args ────────────────────────────────────────────────────
 
