@@ -868,6 +868,34 @@ fn build_plain_answer_body(
     body
 }
 
+/// Send Call-2, retrying once after a short pause when the send itself fails.
+///
+/// Call-2 follows Call-1 within milliseconds, and the engine sometimes drops
+/// that connection although it is healthy: the next request succeeds. Seen on
+/// macOS (think_bench 2026-09-07) and on Windows (E2E 2026-12-25). By then the
+/// thinking budget has been spent, so failing the request would waste it.
+async fn send_call2(
+    client: &Client,
+    url: &str,
+    body: Vec<u8>,
+) -> reqwest::Result<reqwest::Response> {
+    let send = |body: Vec<u8>| {
+        client
+            .post(url)
+            .header("Content-Type", "application/json")
+            .body(body)
+            .send()
+    };
+    match send(body.clone()).await {
+        Ok(resp) => Ok(resp),
+        Err(e) => {
+            warn!(error = %e, "Call-2 request failed (attempt 1/2); retrying after 200ms backoff");
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            send(body).await
+        }
+    }
+}
+
 /// Build a terminal SSE chunk — empty `delta` + non-null `finish_reason` — as
 /// raw `data: {...}\n\n` bytes ready to yield to the client.
 ///
@@ -1382,29 +1410,7 @@ pub async fn proxy_stream_with_thinking_budget(
         let call2_body_bytes = serde_json::to_vec(&body2).unwrap_or_default();
         let call2_url = format!("http://127.0.0.1:{}{}", engine_port_owned, path_owned);
 
-        let mut resp2_result = client
-            .post(&call2_url)
-            .header("Content-Type", "application/json")
-            .body(call2_body_bytes.clone())
-            .send()
-            .await;
-
-        // Single retry on transport error, short backoff. Observed live
-        // (think_bench 2026-09-07, qwen3.5:4b:6bit/seq_next, think=on r2):
-        // Call-2's reqwest send failed once — a transient same-port hop — and
-        // the very next request on the same slot 2 ms later succeeded. One
-        // retry recovers this without materially increasing user-visible
-        // latency (reasoning has already been streamed by this point).
-        if let Err(ref e) = resp2_result {
-            warn!(error = %e, "Call-2 request failed (attempt 1/2); retrying after 200ms backoff");
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            resp2_result = client
-                .post(&call2_url)
-                .header("Content-Type", "application/json")
-                .body(call2_body_bytes)
-                .send()
-                .await;
-        }
+        let resp2_result = send_call2(&client, &call2_url, call2_body_bytes).await;
 
         let resp2 = match resp2_result {
             Ok(r) => r,
@@ -1746,18 +1752,17 @@ pub async fn proxy_nonstream_with_thinking_budget(
         build_call2_body(&original_body, &reasoning_buf, remaining, inline_think)
     };
 
-    let resp2 = client
-        .post(&url)
-        .header("Content-Type", "application/json")
-        .body(serde_json::to_vec(&body2).unwrap_or_default())
-        .send()
-        .await
-        .map_err(|e| {
-            (
-                502u16,
-                format!("{{\"error\":\"Call-2 engine unavailable: {}\"}}", e),
-            )
-        })?;
+    let resp2 = send_call2(
+        client,
+        &url,
+        serde_json::to_vec(&body2).unwrap_or_default(),
+    )
+    .await
+    .map_err(|e| {
+        warn!(error = %e, "Call-2 (non-stream) request failed after retry");
+        let err = serde_json::json!({"error": {"message": format!("Call-2 failed: {e}"), "type": "server_error", "param": null, "code": null}});
+        (502u16, err.to_string())
+    })?;
 
     if !resp2.status().is_success() {
         let status = resp2.status().as_u16();
