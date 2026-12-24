@@ -119,7 +119,7 @@ if [[ -x "$TARGET_BIN" ]] && [[ "${LMFORGE_UPGRADE:-0}" != "1" ]] && [[ -z "${LM
     INSTALLED_VER=$("$TARGET_BIN" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || echo "unknown")
     warn "lmforge $INSTALLED_VER is already installed at $TARGET_BIN"
     warn "Use 'lmforge service status' to check the daemon."
-    warn "To upgrade in place: LMFORGE_UPGRADE=1 curl -fsSL .../install-core.sh | bash"
+    warn "To upgrade in place: curl -fsSL .../install-core.sh | LMFORGE_UPGRADE=1 bash"
     warn "To reinstall clean: bash <(curl -fsSL https://github.com/$REPO/releases/latest/download/uninstall-core.sh)"
     exit 0
 fi
