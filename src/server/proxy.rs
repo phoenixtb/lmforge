@@ -868,6 +868,72 @@ fn build_plain_answer_body(
     body
 }
 
+/// Smallest answer the pipeline asks for once the thinking budget is spent.
+const MIN_ANSWER_TOKENS: u32 = 64;
+
+/// Context the pipeline keeps free besides the answer: Call-2 wraps the
+/// reasoning in `<think>` tags, and text can tokenize slightly differently when
+/// it is sent back (E2E 2026-12-25: 6 tokens more).
+const CALL2_OVERHEAD_TOKENS: u32 = 32;
+
+/// Largest thinking budget that leaves room in the context for an answer.
+fn thinking_budget_for_context(budget: u32, context: u32, prompt: u32) -> u32 {
+    let room = context
+        .saturating_sub(prompt)
+        .saturating_sub(CALL2_OVERHEAD_TOKENS + MIN_ANSWER_TOKENS);
+    budget.min(room.max(1))
+}
+
+/// Lower the thinking budget when the loaded context can't hold it.
+///
+/// Call-2 sends the prompt and the whole reasoning again. On a CPU load the
+/// context (2048) is no larger than the default budget, so reasoning that used
+/// all of it left no room and the engine rejected Call-2. An engine without
+/// these llama-server endpoints keeps the budget as it is.
+async fn fit_thinking_budget(
+    client: &Client,
+    engine_port: u16,
+    body: &serde_json::Value,
+    budget: u32,
+) -> u32 {
+    let base = format!("http://127.0.0.1:{engine_port}");
+    let read = |request: reqwest::RequestBuilder| async {
+        let resp = request
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .ok()?;
+        resp.json::<serde_json::Value>().await.ok()
+    };
+    let (props, count) = tokio::join!(
+        read(client.get(format!("{base}/props"))),
+        read(
+            client
+                .post(format!("{base}/v1/chat/completions/input_tokens"))
+                .json(body)
+        ),
+    );
+    let context = props.and_then(|v| v["default_generation_settings"]["n_ctx"].as_u64());
+    let prompt = count.and_then(|v| v["input_tokens"].as_u64());
+    let (Some(context), Some(prompt)) = (context, prompt) else {
+        debug!("Engine reports no context size or prompt length; thinking budget unchanged");
+        return budget;
+    };
+    let clamp = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
+    let fitted = thinking_budget_for_context(budget, clamp(context), clamp(prompt));
+    if fitted < budget {
+        info!(
+            requested = budget,
+            thinking_budget = fitted,
+            context,
+            prompt,
+            "Thinking budget lowered to leave room for the answer"
+        );
+    }
+    fitted
+}
+
 /// Send Call-2, retrying once after a short pause when the send itself fails.
 ///
 /// Call-2 follows Call-1 within milliseconds, and the engine sometimes drops
@@ -1230,6 +1296,12 @@ pub async fn proxy_stream_with_thinking_budget(
     let url = format!("http://127.0.0.1:{}{}", engine_port, path);
     debug!(url = %url, thinking_budget, stream_reasoning_deltas, "Starting two-call thinking budget stream");
 
+    let thinking_budget = if inline_think {
+        fit_thinking_budget(client, engine_port, &original_body, thinking_budget).await
+    } else {
+        thinking_budget
+    };
+
     // Patch body for Call 1: cap max_tokens at the thinking budget
     let mut body1 = original_body.clone();
     if let Some(obj) = body1.as_object_mut() {
@@ -1378,7 +1450,7 @@ pub async fn proxy_stream_with_thinking_budget(
             warn!("Call-1 produced neither reasoning nor content; issuing plain-answer fallback (Fix #2)");
             (build_plain_answer_body(&original_body_c, original_max_tokens), original_max_tokens)
         } else {
-            let remaining = original_max_tokens.saturating_sub(thinking_budget).max(64);
+            let remaining = original_max_tokens.saturating_sub(thinking_budget).max(MIN_ANSWER_TOKENS);
             info!(
                 thinking_budget,
                 reasoning_len = reasoning_buf.len(),
@@ -1643,6 +1715,12 @@ pub async fn proxy_nonstream_with_thinking_budget(
     let url = format!("http://127.0.0.1:{}{}", engine_port, path);
     debug!(url = %url, thinking_budget, "Starting two-call thinking budget (non-stream)");
 
+    let thinking_budget = if inline_think {
+        fit_thinking_budget(client, engine_port, &original_body, thinking_budget).await
+    } else {
+        thinking_budget
+    };
+
     // Call 1: thinking phase
     let mut body1 = original_body.clone();
     if let Some(obj) = body1.as_object_mut() {
@@ -1742,7 +1820,9 @@ pub async fn proxy_nonstream_with_thinking_budget(
         );
         build_plain_answer_body(&original_body, original_max_tokens)
     } else {
-        let remaining = original_max_tokens.saturating_sub(thinking_budget).max(64);
+        let remaining = original_max_tokens
+            .saturating_sub(thinking_budget)
+            .max(MIN_ANSWER_TOKENS);
         info!(
             thinking_budget,
             reasoning_len = reasoning_buf.len(),
@@ -2360,6 +2440,26 @@ mod tests {
             serde_json::from_str(result.strip_prefix("data: ").unwrap()).unwrap();
         assert_eq!(parsed["choices"][0]["delta"]["content"], "The answer is 4");
         assert!(parsed["choices"][0]["delta"]["reasoning_content"].is_null());
+    }
+
+    // ── thinking_budget_for_context ──────────────────────────────────────────
+    #[test]
+    fn thinking_budget_leaves_room_for_an_answer_in_a_small_context() {
+        // The CPU case that failed TC-E13: context 2048, default budget 2048.
+        let budget = thinking_budget_for_context(2048, 2048, 42);
+        assert_eq!(budget, 2048 - 42 - 32 - 64);
+    }
+
+    #[test]
+    fn thinking_budget_is_unchanged_when_the_context_holds_it() {
+        assert_eq!(thinking_budget_for_context(2048, 32768, 42), 2048);
+        assert_eq!(thinking_budget_for_context(256, 2048, 42), 256);
+    }
+
+    #[test]
+    fn thinking_budget_stays_positive_when_the_prompt_fills_the_context() {
+        assert_eq!(thinking_budget_for_context(2048, 2048, 2040), 1);
+        assert_eq!(thinking_budget_for_context(2048, 2048, 5000), 1);
     }
 
     // ── build_call2_body unit tests ───────────────────────────────────────────

@@ -37,11 +37,12 @@ const CALL2_ANSWER: &str = concat!(
 );
 
 /// Spawns a raw TCP server on 127.0.0.1 (OS-assigned port) that:
-///   - connection #0 (Call-1): responds with a valid SSE stream ending
+///   - chat request #0 (Call-1): responds with a valid SSE stream ending
 ///     `finish_reason: "length"` (budget exhausted → triggers Call-2).
-///   - the next `failures` connections: accepted, then dropped without any
-///     response bytes — reqwest surfaces this as a transport error on `.send()`.
-///   - every later connection: responds with an answer.
+///   - the next `failures` chat requests: dropped without any response bytes —
+///     reqwest surfaces this as a transport error on `.send()`.
+///   - every later chat request: responds with an answer.
+///   - anything else: 404.
 async fn spawn_harness(failures: usize) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -52,14 +53,19 @@ async fn spawn_harness(failures: usize) -> u16 {
             let Ok((mut socket, _)) = listener.accept().await else {
                 break;
             };
-            let idx = conn_count.fetch_add(1, Ordering::SeqCst);
+            let conn_count = conn_count.clone();
             tokio::spawn(async move {
-                // Best-effort drain of whatever the client already wrote —
-                // irrelevant to the test, just avoids RST noise in logs.
                 let mut buf = vec![0u8; 65536];
-                let _ =
-                    tokio::time::timeout(Duration::from_millis(200), socket.read(&mut buf)).await;
-
+                let read = tokio::time::timeout(Duration::from_millis(200), socket.read(&mut buf));
+                let n = read.await.ok().and_then(Result::ok).unwrap_or(0);
+                if !buf[..n].starts_with(b"POST /v1/chat/completions HTTP") {
+                    // Context and prompt-length queries: not supported here.
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                    return;
+                }
+                let idx = conn_count.fetch_add(1, Ordering::SeqCst);
                 let sse_body = match idx {
                     0 => CALL1_BUDGET_EXHAUSTED,
                     n if n <= failures => return, // dropped: transport failure

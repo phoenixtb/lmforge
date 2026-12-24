@@ -315,6 +315,7 @@ daemon answers `/health`.
 | A CUDA bundle cannot ship with an unbundled, non-allowlisted dependency | `scripts/llamacpp-cuda/test-check-bundle-deps.sh` (CI lint job); `check-bundle-deps.sh` runs in every bundle build |
 | Existing installs fetch a rebuilt bundle exactly once | `install_short_circuits_only_when_tag_and_revision_match` |
 | One dropped connection between the thinking and answer requests does not fail a chat request, streaming or not | `non_streaming_call2_answers_after_one_dropped_connection`, `call2_transport_error_after_retry_still_emits_terminal_finish_reason` |
+| Thinking never uses up the context the answer needs, whatever budget is asked for | `tests/thinking_budget_context.rs` |
 | An engine killed by the loader reports the missing library and its package as `user_error` | `health_wait_reports_missing_library_when_engine_exits_127`, `early_exit_with_loader_error_is_a_typed_missing_library` |
 | A loader line left in the appended log by an earlier run does not misclassify a later failure | `loader_line_from_an_earlier_run_does_not_classify_a_non_127_exit` |
 | A missing library never triggers the spec-off retry or a broken-pair record | `spec_off_retry_only_for_an_untyped_early_crash_with_spec_on` |
@@ -383,7 +384,7 @@ daemon answers `/health`.
 
 | Date | PR | Change |
 |---|---|---|
-| 2026-12-25 | PR-05a | A non-streaming thinking request retries its answer request once when the engine drops the connection, as streaming already did |
+| 2026-12-25 | PR-05a | Thinking chats keep their answer: the thinking budget is lowered to fit the loaded context (llama.cpp), and the non-streaming path retries a dropped answer request once |
 | 2026-12-25 | PR-04b | The container image builds again, stays up, and runs the pinned llama.cpp from the image; CI builds and tests it |
 | 2026-12-25 | PR-04a | The dashboard loads at `/ui`: a separate web bundle with base path `/ui`; dashboard checks, tests and browser tests run in CI |
 | 2026-12-25 | PR-04 | Routes have authorization tiers; `Origin` and `Host` checks; `/lf/config` hides the key and refuses access settings; settings saved over the API go to the loaded config file |
