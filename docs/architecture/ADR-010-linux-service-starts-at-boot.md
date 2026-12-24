@@ -11,9 +11,9 @@ session, unless logind's *linger* flag is set for the user. Without linger, a he
 reboot with no API until someone logs in. The installer still promised "starts automatically on login", which is
 the wrong promise for a daemon whose main deployment is now headless.
 
-Linger is set with `loginctl enable-linger`. polkit's `org.freedesktop.login1.set-self-linger` action normally
-lets an active local session enable linger for itself, but asks for admin authentication from SSH or
-non-interactive sessions, which is exactly the headless case.
+Linger is set with `loginctl enable-linger`, which polkit gates with `org.freedesktop.login1.set-self-linger`.
+Whether a user may set it for itself without admin authentication depends on the distribution's policy and the
+kind of session: Ubuntu 26.04 allows it over SSH, stricter policies refuse. The install has to handle both.
 
 Alternatives considered:
 
@@ -43,8 +43,8 @@ Code: `src/cli/linger.rs` (decisions, messages, `loginctl` calls), `src/cli/serv
 
 ## Consequences
 
-- Headless Linux hosts serve the API after reboot once linger is on; over SSH that is one admin command, printed
-  by the installer.
+- Headless Linux hosts serve the API after reboot once linger is on. Where polkit refuses, that takes one admin
+  command, printed by the installer.
 - Desktop Linux users get the daemon at boot rather than at login.
 - No behaviour change on macOS (launchd agent) or Windows (HKCU Run key); both still start at login.
 - Non-systemd Linux is unchanged and reported as "unknown".
