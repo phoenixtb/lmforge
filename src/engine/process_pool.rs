@@ -339,8 +339,7 @@ impl ProcessPoolResidency {
                 port,
                 "Port is held — attempting orphan engine cleanup via PID file then lsof"
             );
-            kill_orphan_engine(&engine_pid_file);
-            self.kill_owned_port_holders(port);
+            self.kill_leftover_engine(&engine_pid_file, port);
             let mut freed = false;
             for _ in 0..10 {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -434,12 +433,18 @@ impl ProcessPoolResidency {
         }
     }
 
-    /// Kill listeners on `port` that this instance spawned (argv mentions our
-    /// data or models dir). Another instance's engine or an unrelated app is
-    /// left alone — `allocate_port` then moves on to the next port.
-    fn kill_owned_port_holders(&self, port: u16) {
-        let roots = crate::util::port_owner::owned_roots(&[&self.data_dir, &self.models_dir]);
-        crate::util::port_owner::kill_owned_listeners(port, &roots, &[]);
+    /// Kill an engine this instance left behind on `port`: the one recorded in
+    /// `pid_file`, then any listener whose argv mentions our data or models dir.
+    /// Another instance's engine or an unrelated app is left alone —
+    /// `allocate_port` then moves on to the next port.
+    fn kill_leftover_engine(&self, pid_file: &Path, port: u16) {
+        use crate::util::port_owner::{ENGINE_EXES, kill_owned_listeners, kill_pid, owned_roots};
+        let roots = owned_roots(&[&self.data_dir, &self.models_dir]);
+        if let Some(pid) = crate::util::pid_file::owned_process(pid_file, &roots, ENGINE_EXES) {
+            kill_pid(pid);
+        }
+        let _ = std::fs::remove_file(pid_file);
+        kill_owned_listeners(port, &roots, &[]);
     }
 
     /// Get next available port — checks both active_slots AND whether the OS port is actually free.
@@ -463,8 +468,7 @@ impl ProcessPoolResidency {
                 .data_dir
                 .join("engines")
                 .join(format!("{}_{}.pid", self.config.id, port));
-            kill_orphan_engine(&pid_file);
-            self.kill_owned_port_holders(port);
+            self.kill_leftover_engine(&pid_file, port);
             if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
                 info!(port, "Port freed after orphan cleanup");
                 break;
@@ -1134,26 +1138,6 @@ fn early_exit_error(
              port={port}). Check {} in the logs directory.",
             log.display()
         ),
-    }
-}
-
-fn kill_orphan_engine(pid_file: &std::path::Path) {
-    if let Ok(content) = std::fs::read_to_string(pid_file)
-        && let Ok(pid) = content.trim().parse::<u32>()
-    {
-        #[cfg(unix)]
-        {
-            use nix::sys::signal::{Signal, kill};
-            use nix::unistd::Pid;
-            let _ = kill(Pid::from_raw(pid as i32), Signal::SIGKILL);
-        }
-        #[cfg(windows)]
-        {
-            let _ = crate::util::subprocess::hidden("taskkill")
-                .args(["/F", "/PID", &pid.to_string()])
-                .output();
-        }
-        let _ = std::fs::remove_file(pid_file);
     }
 }
 
