@@ -170,7 +170,13 @@ pub async fn run(
     };
 
     // 5. Check engine is installed (variant tree for llamacpp, legacy path otherwise)
-    if !engine_is_ready(&engine_config, &profile, &data_dir) {
+    let binary_override = engine::adapters::llamacpp::binary_override();
+    if !engine_is_ready(
+        &engine_config,
+        &profile,
+        &data_dir,
+        binary_override.as_deref(),
+    ) {
         println!("⚙ Engine not installed, running installer...");
         engine::installer::install(&engine_config, &profile, &data_dir).await?;
     }
@@ -948,8 +954,12 @@ fn engine_is_ready(
     engine: &engine::EngineConfig,
     profile: &crate::hardware::probe::HardwareProfile,
     data_dir: &std::path::Path,
+    llamacpp_override: Option<&std::path::Path>,
 ) -> bool {
     if engine.id == "llamacpp" {
+        if llamacpp_override.is_some() {
+            return true;
+        }
         let legacy = data_dir.join("engines").join("llama-server");
         if legacy.is_file() {
             return true;
@@ -1084,6 +1094,23 @@ mod tests {
             tier: EngineTier::Default,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn an_engine_named_by_the_environment_counts_as_installed() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let profile = crate::hardware::probe::HardwareProfile::default();
+        let named = std::path::Path::new("/opt/llamacpp/llama-server");
+        let ready =
+            |cfg: &EngineConfig, binary| engine_is_ready(cfg, &profile, data_dir.path(), binary);
+        assert!(!ready(&default_cfg(), None));
+        assert!(ready(&default_cfg(), Some(named)));
+        // The variable names llama.cpp only.
+        let other = EngineConfig {
+            start_cmd: "no-such-engine".to_string(),
+            ..experimental_cfg()
+        };
+        assert!(!ready(&other, Some(named)));
     }
 
     #[test]

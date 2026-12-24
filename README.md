@@ -612,7 +612,7 @@ DocIntel-relevant changes since the previous release:
 | Warming | Consumers warm via `POST /lf/model/switch` on startup. Operators can set `[orchestrator] auto_load = [...]` for shared multi-tenant deployments (serial, logged). |
 | Ollama | `/api/chat` streaming now emits proper NDJSON with `done`/`done_reason`/`total_duration`/`thinking` fields (was leaking raw OpenAI SSE before). |
 | Downloads | sha256 verification against HuggingFace `X-Linked-Etag` for LFS files; corrupt downloads auto-deleted. |
-| Container | CPU/llama.cpp `Dockerfile` ships from this repo. |
+| Container | CPU/llama.cpp `Dockerfile` (amd64) ships from this repo; CI builds and runs it. |
 
 ---
 
@@ -878,6 +878,7 @@ embed_batch_size  = 32            # max inputs per engine call for /v1/embedding
 | `LMFORGE_BIND` | unset | Override `bind_address` from the env (CLI `--bind` still wins). Useful in containers. |
 | `LMFORGE_API_KEY` | unset | Override `api_key` from the env. Takes precedence over `config.toml` when both are set. |
 | `LMFORGE_UI_DIR` | container: `/usr/local/share/lmforge/ui`; native: repo `ui/build-web` if present | Path to the dashboard bundle served at `/ui`, built with `npm run build:web`. Unset and missing → route is disabled. |
+| `LMFORGE_LLAMACPP_BIN` | container: `/opt/llamacpp/llama-server`; native: unset | Use this `llama-server` instead of an installed one; nothing is downloaded. Ignored when the file does not exist. |
 | `LMFORGE_REFUSE_UNSAFE_BIND` | `0` | Refuse startup when bind is non-loopback and no `api_key`/`trusted_networks` are configured. |
 | `LMFORGE_IMAGE_MAX_BYTES` | `20971520` (20 MB) | Per-image cap for the chat preflight. |
 | `LMFORGE_MAX_BODY_MB` | `32` | HTTP request body cap in MB (overrides `max_request_body_mb`). Floored at 1 MB. |
@@ -913,9 +914,10 @@ return a 400 with `code:image_fetch_failed`; oversized payloads return 413.
 
 ### Container image
 
-The repo ships a CPU/llama.cpp `Dockerfile` (multi-stage; debian-slim runtime
-with `llama-server` baked in **plus the SvelteKit dashboard built into the
-image and served at `/ui`**). It does **not** include oMLX (Apple-only) or
+The repo ships a CPU `Dockerfile` for amd64 (multi-stage; debian-slim runtime,
+about 220 MB) with the pinned llama.cpp build baked in **plus the dashboard,
+served at `/ui`**. The container starts without network; only pulling models
+needs it. On an arm64 host, build and run it with `--platform linux/amd64`. It does **not** include oMLX (Apple-only) or
 the opt-in/experimental CUDA engines (vLLM, EXL3, SGLang) — see below for
 status on a CUDA variant.
 
@@ -940,7 +942,7 @@ docker run -d --name lmforge \
 | `/root/.lmforge/config.toml` | Daemon config, if you mount one; the daemon runs on built-in defaults without it |
 | `/root/.lmforge/models/` | Downloaded model weights (multi-GB; size the volume accordingly) |
 | `/root/.lmforge/models.json` | Model index + capability cache |
-| `/root/.lmforge/engines/` | Engine PID files used by `startup_cleanup` |
+| `/root/.lmforge/engines/` | Engine PID files. The engine itself is in the image (`/opt/llamacpp`), so a new image brings its own version |
 | `/root/.lmforge/logs/` | Daemon + per-model engine logs (rotated) |
 
 The dashboard itself ships inside the image at
