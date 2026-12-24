@@ -1,6 +1,9 @@
 .DS_Store
 node_modules
 /build
+/build-web
+/test-results
+/playwright-report
 /.svelte-kit
 /package
 .env

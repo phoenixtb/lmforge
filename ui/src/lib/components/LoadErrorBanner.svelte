@@ -13,6 +13,7 @@
    *     status re-push; a NEW failure (new `at`) re-appears on its own.
    */
   import { goto } from '$app/navigation';
+  import { resolve } from '$app/paths';
   import { onDestroy } from 'svelte';
   import { dismissLoadError, type ModelLoadError } from '$lib/api';
   import {
@@ -149,7 +150,7 @@
 
         <div class="leb-r2">
           {#if e.severity === 'user_error'}
-            <button class="leb-btn" onclick={() => goto('/models')}>Open Library →</button>
+            <button class="leb-btn" onclick={() => goto(resolve('/models'))}>Open Library →</button>
           {/if}
           {#if e.err.stderr_tail && e.err.stderr_tail.length > 0}
             <button

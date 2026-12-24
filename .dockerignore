@@ -1,6 +1,7 @@
 target/
 ui/node_modules/
 ui/build/
+ui/build-web/
 ui/.svelte-kit/
 ui/src-tauri/target/
 .git/

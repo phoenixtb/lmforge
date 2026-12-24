@@ -109,8 +109,9 @@ lmforge/
 │   │   └── thinking/        two-call thinking pipeline (ADR-007)
 │   └── util/                networking, port-owner detection, subprocess helpers
 ├── data/                    compiled-in data: engines.toml, catalogs/, engines/llamacpp/ (manifest, SHA256SUMS), draft_pairs.toml
-├── ui/                      desktop UI, built separately
-│   ├── src/                 SvelteKit SPA (also served by the daemon at /ui)
+├── ui/                      desktop UI and dashboard, built separately
+│   ├── src/                 SvelteKit SPA; `build` → build/ for the desktop app, `build:web` → build-web/ for the daemon's /ui
+│   ├── e2e/                 Playwright tests of /ui against a real daemon
 │   └── src-tauri/           Tauri 2 shell: tray, polling, service commands (HTTP client only)
 ├── gpu_probe/               Swift GPU probe compiled by build.rs on macOS
 ├── scripts/                 install/uninstall (sh + ps1), lmforge.sh/ps1 dev menus
@@ -332,6 +333,7 @@ daemon answers `/health`.
 | A web page of another origin can neither read from the daemon nor change it | `only_known_pages_may_read_responses`, `text_plain_post_from_a_foreign_page_is_refused_and_changes_nothing` |
 | DNS rebinding does not get around that | `a_rebound_domain_cannot_read_anything_without_the_key` |
 | The API never returns the key and cannot widen access to itself | `config_get_never_returns_the_api_key`, `config_post_cannot_change_who_may_call_the_daemon` |
+| The dashboard loads, navigates and saves settings under `/ui` | `ui/e2e/dashboard.spec.ts` (E2E workflow, Chromium against a real daemon) |
 | Saving settings writes to the config file the daemon loaded | `config_round_trip_changes_the_setting_and_keeps_the_key` |
 
 ## 8. Decisions index
@@ -365,6 +367,7 @@ daemon answers `/health`.
 | A new Rust release turns `main` red with no code change | new clippy lints fire on code that used to pass; CI used to install the latest stable | the compiler is pinned in `rust-toolchain.toml`; upgrade it deliberately and fix new lints in the same change |
 | `swiftc` ignores `MACOSX_DEPLOYMENT_TARGET` | it targets the build host's OS unless given `-target`, so the GPU probe silently required the build machine's macOS | `build.rs` derives `-target` from the variable (default 12.0, the probe's API floor); check with `vtool -show-build` |
 | A headless Linux host has no API after reboot | the user unit runs only while the user's service manager does, which needs a login session unless linger is on | `lmforge service status` shows `Linger`; run the printed `sudo loginctl enable-linger <user>` |
+| `/ui` is a blank page | SvelteKit writes absolute URLs into a single-page bundle, so one built for the desktop app asks the daemon for `/_app/…` | build with `npm run build:web`; the daemon warns at startup about the wrong bundle. In UI code, wrap links in `resolve()` and static files in `asset()` from `$app/paths`, and compare `page.route.id`, not the URL |
 | A test writes to the developer's real `~/.lmforge` | code that builds an `LmForgeConfig` without `config_path` falls back to the default file, so `save()` lands there | point `LMFORGE_CONFIG` and `LMFORGE_DATA_DIR` at a temp dir in every test binary that can reach `save()`, as `tests/access_control.rs` and `tests/storage_apply.rs` do |
 | A PID file names a process that is not LMForge's | PID files survive a crash or power cut and PIDs are reused; services started at boot get nearly the same PIDs every time, so the file can even name the new daemon itself | never kill on a PID file alone: `util::pid_file::owned_process` also requires that it is another process, older than the file, with a command line of this instance |
 | A Homebrew formula prompt aborts `lmforge init` on macOS | `brew install` runs with a closed stdin, and oMLX ≥ 0.8 asks whether to skip its custom kernels | answer reviewed prompts per engine with `brew_install_answer` in `data/engines.toml`; never answer blindly |
@@ -376,6 +379,7 @@ daemon answers `/health`.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-25 | PR-04a | The dashboard loads at `/ui`: a separate web bundle with base path `/ui`; dashboard checks, tests and browser tests run in CI |
 | 2026-12-25 | PR-04 | Routes have authorization tiers; `Origin` and `Host` checks; `/lf/config` hides the key and refuses access settings; settings saved over the API go to the loaded config file |
 | 2026-12-25 | PR-03a | Stale PID files no longer get unrelated processes killed; look-alike data dirs are told apart; b9861's context-size error maps to `input_too_long`; a fractional `keep_alive` is a 400 |
 | 2026-12-25 | PR-03 | `init` writes a commented default `config.toml` when there is none; `[speculative]` is read from the loaded config file instead of `<data_dir>/config.toml` |

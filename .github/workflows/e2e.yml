@@ -89,3 +89,53 @@ jobs:
           path: |
             ~/.lmforge/logs/
           if-no-files-found: ignore
+
+  # The dashboard as the daemon serves it, in a real browser.
+  dashboard:
+    name: Dashboard E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Rust toolchain pinned in rust-toolchain.toml
+        run: rustup toolchain install --no-self-update && rustc --version
+
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-dashboard-e2e-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-dashboard-e2e-
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install Linux deps
+        run: sudo apt-get update -qq && sudo apt-get install -y pkg-config libssl-dev
+
+      - name: Build the daemon
+        run: cargo build --bin lmforge
+
+      - name: Build the dashboard and install the browser
+        working-directory: ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build:web
+          npx playwright install --with-deps chromium
+
+      - name: Run the browser tests
+        working-directory: ui
+        run: npm run test:e2e
+
+      - name: Upload traces on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: dashboard-e2e
+          path: ui/test-results/
+          if-no-files-found: ignore

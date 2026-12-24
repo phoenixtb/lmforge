@@ -877,7 +877,7 @@ embed_batch_size  = 32            # max inputs per engine call for /v1/embedding
 |---|---|---|
 | `LMFORGE_BIND` | unset | Override `bind_address` from the env (CLI `--bind` still wins). Useful in containers. |
 | `LMFORGE_API_KEY` | unset | Override `api_key` from the env. Takes precedence over `config.toml` when both are set. |
-| `LMFORGE_UI_DIR` | container: `/usr/local/share/lmforge/ui`; native: repo `ui/build` if present | Path to the SvelteKit static bundle served at `/ui`. Unset and missing → route is disabled. |
+| `LMFORGE_UI_DIR` | container: `/usr/local/share/lmforge/ui`; native: repo `ui/build-web` if present | Path to the dashboard bundle served at `/ui`, built with `npm run build:web`. Unset and missing → route is disabled. |
 | `LMFORGE_REFUSE_UNSAFE_BIND` | `0` | Refuse startup when bind is non-loopback and no `api_key`/`trusted_networks` are configured. |
 | `LMFORGE_IMAGE_MAX_BYTES` | `20971520` (20 MB) | Per-image cap for the chat preflight. |
 | `LMFORGE_MAX_BODY_MB` | `32` | HTTP request body cap in MB (overrides `max_request_body_mb`). Floored at 1 MB. |
@@ -1345,6 +1345,25 @@ npm run tauri build
 # Outputs: ui/src-tauri/target/release/bundle/
 ```
 
+#### Dashboard served by the daemon
+
+The daemon serves the same UI at `/ui`, from a bundle of its own: URLs in the bundle are absolute, and the desktop
+app loads it from the root.
+
+```bash
+cd ui
+npm run build:web                        # writes ui/build-web
+cd .. && cargo run -- start --foreground # picks it up; open http://localhost:11430/ui/
+```
+
+Browser tests run against a real daemon with a temporary home. They need port 11430, so stop your own daemon first.
+
+```bash
+cargo build && cd ui && npm run build:web
+npx playwright install chromium          # first time only
+npm run test:e2e
+```
+
 ---
 
 ### Useful `cargo` Invocations
@@ -1601,12 +1620,12 @@ cargo clean
 cargo clean --manifest-path ui/src-tauri/Cargo.toml
 
 # Clean only the UI node_modules and dist
-rm -rf ui/node_modules ui/.svelte-kit ui/build
+rm -rf ui/node_modules ui/.svelte-kit ui/build ui/build-web
 
 # Full clean in one shot (daemon + Tauri + node)
 cargo clean \
   && cargo clean --manifest-path ui/src-tauri/Cargo.toml \
-  && rm -rf ui/node_modules ui/.svelte-kit ui/build
+  && rm -rf ui/node_modules ui/.svelte-kit ui/build ui/build-web
 ```
 
 > **Tip — keep Spotlight quiet:** if `LMForge.app` keeps appearing in

@@ -4,6 +4,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { getVersion } from '@tauri-apps/api/app';
   import { open } from '@tauri-apps/plugin-dialog';
+  import { asset } from '$app/paths';
   import { onMount } from 'svelte';
   import { type as osType, arch as osArch } from '@tauri-apps/plugin-os';
   import { dragOnEmpty } from '$lib/drag';
@@ -767,7 +768,7 @@ lmforge service status          # show installation status`}</pre>
         <section class="settings-section">
           <h2 class="section-title">About LMForge</h2>
           <div class="about-card">
-            <img src="/lmforge-logo.png" alt="LMForge" class="about-logo" />
+            <img src={asset('/lmforge-logo.png')} alt="LMForge" class="about-logo" />
             <div class="about-name">LMForge</div>
             <div class="about-tagline">Local AI model engine &amp; management UI</div>
             <div class="about-links">

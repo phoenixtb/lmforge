@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
+  import { asset } from '$app/paths';
   import '../app.css';
   import Sidebar from '$lib/components/Sidebar.svelte';
   import ToastContainer from '$lib/components/ToastContainer.svelte';
@@ -168,7 +169,7 @@
   <!-- ── Connecting splash (first 2-4s before first health event) ── -->
   <div class="daemon-screen">
     <div class="daemon-card">
-      <img src="/lmforge-logo.png" alt="LMForge" class="lf-logo" />
+      <img src={asset('/lmforge-logo.png')} alt="LMForge" class="lf-logo" />
       <h1>LMForge</h1>
       <p class="status-line connecting">Connecting to engine…</p>
       <div class="spinner"></div>
@@ -179,7 +180,7 @@
   <!-- ── Engine offline screen ── -->
   <div class="daemon-screen">
     <div class="daemon-card">
-      <img src="/lmforge-logo.png" alt="LMForge" class="lf-logo offline" />
+      <img src={asset('/lmforge-logo.png')} alt="LMForge" class="lf-logo offline" />
       <h1>LMForge</h1>
       <p class="status-line offline">Engine not running</p>
       <p class="hint">

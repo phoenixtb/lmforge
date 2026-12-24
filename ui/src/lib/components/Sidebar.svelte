@@ -5,13 +5,15 @@
 -->
 <script lang="ts">
   import { goto } from '$app/navigation';
+  import { resolve } from '$app/paths';
   import { page } from '$app/stores';
   import { statusStore, isOnline } from '$lib/stores/status';
   import { dragAlways } from '$lib/drag';
 
   $: status = $statusStore.overall_status;
   $: engine = $statusStore.engine_id;
-  $: currentPath = $page.url.pathname;
+  // The route, not the URL: the URL starts with /ui when the daemon serves the page.
+  $: currentRoute = $page.route.id;
 
   $: dotClass = ({
     ready: 'dot dot--ready', degraded: 'dot dot--degraded',
@@ -24,12 +26,12 @@
     starting: 'Starting…', stopped: 'Offline',
   } as Record<string,string>)[status] ?? 'Offline';
 
-  const NAV: { section: string; items: { label: string; href: string; icon: string; color: string }[] }[] = [
+  const NAV: { section: string; items: { label: string; route: string; href: string; icon: string; color: string }[] }[] = [
     {
       section: 'Engine',
       items: [
         {
-          label: 'Overview', href: '/',
+          label: 'Overview', route: '/', href: resolve('/'),
           icon: 'M13 10V3L4 14h7v7l9-11h-7z',
           color: 'hsl(38, 92%, 58%)',
         },
@@ -39,7 +41,7 @@
       section: 'Models',
       items: [
         {
-          label: 'Library', href: '/models',
+          label: 'Library', route: '/models', href: resolve('/models'),
           icon: 'M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4',
           color: 'hsl(211, 90%, 62%)',
         },
@@ -49,7 +51,7 @@
       section: 'Interact',
       items: [
         {
-          label: 'Playground', href: '/playground',
+          label: 'Playground', route: '/playground', href: resolve('/playground'),
           // chat-bubble (heroicons chat-bubble-left-right)
           icon: 'M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 01.865-.501 48.172 48.172 0 003.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0012 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018z',
           color: 'hsl(252, 87%, 70%)',
@@ -60,7 +62,7 @@
       section: 'Insights',
       items: [
         {
-          label: 'Observability', href: '/observability',
+          label: 'Observability', route: '/observability', href: resolve('/observability'),
           // chart-bar icon (heroicons)
           icon: 'M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 013 19.875v-6.75zM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V8.625zM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V4.125z',
           color: 'hsl(142, 70%, 50%)',
@@ -82,7 +84,7 @@
       <div class="nav-group">
         <span class="nav-section-label">{group.section}</span>
         {#each group.items as item}
-          {@const active = currentPath === item.href}
+          {@const active = currentRoute === item.route}
           <a
             href={item.href}
             class="nav-item"
@@ -111,8 +113,8 @@
     {/if}
     <button
       class="settings-btn"
-      class:active={currentPath === '/settings'}
-      onclick={() => goto('/settings')}
+      class:active={currentRoute === '/settings'}
+      onclick={() => goto(resolve('/settings'))}
       title="Settings"
       aria-label="Open settings"
     >

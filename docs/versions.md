@@ -40,11 +40,13 @@ updates this file in the same commit. The lockfiles are authoritative for everyt
 | Library | Requirement | Resolved | Role |
 |---|---|---|---|
 | svelte | ^5.0.0 | 5.55.1 | UI framework (runes) |
-| @sveltejs/kit | ^2.9.0 | 2.55.0 | app framework (SPA via `adapter-static` 3.0.10) |
+| @sveltejs/kit | ^2.26.0 | 2.55.0 | app framework (SPA via `adapter-static` 3.0.10) |
 | vite | ^6.0.3 | 6.4.1 | bundler / dev server |
 | typescript | ~5.6.2 | 5.6.3 | type checking |
 | svelte-check | ^4.0.0 | 4.4.5 | Svelte type checks |
 | vitest | ^3.2.6 | 3.2.6 | unit tests (with `@testing-library/svelte` 5.3.1, jsdom 29.1.1) |
+| @playwright/test (dev) | ^1.66.1 | 1.66.1 | browser tests of the dashboard at `/ui` |
+| @axe-core/playwright (dev) | ^4.14.1 | 4.14.1 | accessibility checks in those tests |
 | @tauri-apps/api | ^2 | 2.10.1 | Tauri JS bridge |
 | @tauri-apps/cli | ^2.11.2 | 2.11.2 | Tauri build |
 | tauri (crate) | 2 | 2.10.3 | desktop shell (`tauri-build` 2.5.6) |
