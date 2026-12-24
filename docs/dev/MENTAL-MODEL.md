@@ -291,6 +291,10 @@ daemon answers `/health`.
 | `init` never changes an existing config unless `--data-dir` names another directory | `init_leaves_an_existing_config_byte_for_byte`, `leaves_an_existing_config_byte_for_byte`, `a_data_dir_is_stored_in_an_existing_config_without_losing_its_settings` |
 | The config template lists every setting with its real default | `default_config_template_documents_every_setting_with_its_default`, `default_config_template_parses_to_the_built_in_defaults` |
 | `[speculative]` is honoured when the config file is outside the data dir | `speculative_settings_come_from_the_loaded_config_not_the_data_dir` |
+| Startup, engine spawn and `lmforge stop` never kill a process a stale PID file names by accident | `startup_leaves_a_foreign_process_named_by_a_stale_pid_file_running`, `a_process_started_after_the_file_was_written_is_not_owned`, `the_calling_process_is_never_returned` |
+| Leftover engines of this instance are still cleaned up | `startup_kills_its_own_leftover_engine`, `a_recorded_process_using_the_data_dir_is_owned` |
+| `~/.lmforge` does not claim processes of `~/.lmforge-dev` | `a_directory_whose_name_only_starts_like_ours_is_not_owned` |
+| Every llama.cpp wording for an over-long input becomes 400 `input_too_long` | `an_embedding_over_the_context_is_reported_as_input_too_long`, `a_pair_over_the_context_is_reported_as_input_too_long`, `llama_server_oversize_errors_are_recognised` |
 
 ## 8. Decisions index
 
@@ -323,6 +327,7 @@ daemon answers `/health`.
 | A new Rust release turns `main` red with no code change | new clippy lints fire on code that used to pass; CI used to install the latest stable | the compiler is pinned in `rust-toolchain.toml`; upgrade it deliberately and fix new lints in the same change |
 | `swiftc` ignores `MACOSX_DEPLOYMENT_TARGET` | it targets the build host's OS unless given `-target`, so the GPU probe silently required the build machine's macOS | `build.rs` derives `-target` from the variable (default 12.0, the probe's API floor); check with `vtool -show-build` |
 | A headless Linux host has no API after reboot | the user unit runs only while the user's service manager does, which needs a login session unless linger is on | `lmforge service status` shows `Linger`; run the printed `sudo loginctl enable-linger <user>` |
+| A PID file names a process that is not LMForge's | PID files survive a crash or power cut and PIDs are reused; services started at boot get nearly the same PIDs every time, so the file can even name the new daemon itself | never kill on a PID file alone: `util::pid_file::owned_process` also requires that it is another process, older than the file, with a command line of this instance |
 | A Homebrew formula prompt aborts `lmforge init` on macOS | `brew install` runs with a closed stdin, and oMLX ≥ 0.8 asks whether to skip its custom kernels | answer reviewed prompts per engine with `brew_install_answer` in `data/engines.toml`; never answer blindly |
 | Republishing an engine tarball under the same name breaks existing installs | sha256 pins are compiled into each released binary (`data/engines/llamacpp/variants-manifest.json`, `SHA256SUMS`) | bump `bundle_revision` in `scripts/llamacpp-cuda/variants.conf` (publishes as `<tag>rN`); `publish-r2.sh` and the CUDA workflow refuse to overwrite a key |
 | A bundle grows by hundreds of MB with no new content | `cp -L` (or a strip/patchelf pass over symlinks) turns version symlinks into full copies | stage libraries with `cp -P`, touch regular files only; the gate flags dangling links |
@@ -332,6 +337,7 @@ daemon answers `/health`.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-25 | PR-03a | Stale PID files no longer get unrelated processes killed; look-alike data dirs are told apart; b9861's context-size error maps to `input_too_long`; a fractional `keep_alive` is a 400 |
 | 2026-12-25 | PR-03 | `init` writes a commented default `config.toml` when there is none; `[speculative]` is read from the loaded config file instead of `<data_dir>/config.toml` |
 | 2026-12-23 | PR-02 | Linux service starts at boot: `service install` enables systemd linger without sudo or prints the one admin command; status, doctor and installer report it |
 | 2026-12-23 | PR-01b | CUDA bundles `b9861r3` keep version symlinks: cuda12 986 MB download / 1363 MB installed (was 1261 / 1686) |
