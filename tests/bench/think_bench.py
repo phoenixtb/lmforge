@@ -230,15 +230,20 @@ def _cmd_out(args: list[str]) -> str:
     return ""
 
 
-def _lmforge_version() -> str:
-    # Non-interactive shells (nohup over ssh, systemd) often lack the install
-    # dirs on PATH, so also try the installer's default locations.
+def _lmforge_exe() -> str:
+    # A shell started before the install, and non-interactive shells (nohup over
+    # ssh, systemd), lack the install dirs on PATH, so also try the installer's
+    # default locations.
     home = Path.home()
     for exe in ("lmforge", str(home / ".local/bin/lmforge"), str(home / ".lmforge/bin/lmforge")):
-        out = _cmd_out([exe, "--version"])
-        if out:
-            return out
-    return ""
+        found = shutil.which(exe)
+        if found:
+            return found
+    return "lmforge"
+
+
+def _lmforge_version() -> str:
+    return _cmd_out([_lmforge_exe(), "--version"])
 
 
 def build_provenance() -> dict:
@@ -558,7 +563,7 @@ def looks_looped(m: dict, full_text: str) -> bool:
 def pull_model(model_id: str) -> bool:
     print(f"  pulling {model_id} ...", flush=True)
     try:
-        p = subprocess.run(["lmforge", "pull", model_id],
+        p = subprocess.run([_lmforge_exe(), "pull", model_id],
                            capture_output=True, text=True, timeout=3600)
         ok = p.returncode == 0
         print(f"    -> {'ok' if ok else 'FAILED'}", flush=True)

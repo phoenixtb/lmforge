@@ -386,6 +386,7 @@ daemon answers `/health`.
 |---|---|---|
 | 2026-12-25 | PR-05 | v0.3.0 release notes complete; oMLX 0.8.9 is the validated version; the installers print an upgrade command that works (`curl … \| LMFORGE_UPGRADE=1 bash`) |
 | 2026-12-25 | PR-05a | Thinking chats keep their answer: the thinking budget is lowered to fit the loaded context (llama.cpp), and the non-streaming path retries a dropped answer request once |
+| 2026-12-25 | PR-05b | The E2E thinking gate finds `lmforge` in the installer's folders, so it also runs right after a first install |
 | 2026-12-25 | PR-04b | The container image builds again, stays up, and runs the pinned llama.cpp from the image; CI builds and tests it |
 | 2026-12-25 | PR-04a | The dashboard loads at `/ui`: a separate web bundle with base path `/ui`; dashboard checks, tests and browser tests run in CI |
 | 2026-12-25 | PR-04 | Routes have authorization tiers; `Origin` and `Host` checks; `/lf/config` hides the key and refuses access settings; settings saved over the API go to the loaded config file |
