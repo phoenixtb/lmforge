@@ -4,7 +4,7 @@ What a developer or agent joining today reads to understand the repository and i
 material lives in the [README](../../README.md); runtime diagrams live in
 [ARCHITECTURE.md](../architecture/ARCHITECTURE.md). This file links to both and does not repeat them.
 
-Sections 3, 5, 6 and 10 are added by the first change that touches each area.
+Sections 5, 6 and 10 are added by the first change that touches each area.
 
 ## 1. Start here
 
@@ -122,6 +122,35 @@ lmforge/
 ├── docs/                    architecture/ (ADRs), dev/, engineering/, releases/, archive/ (stale)
 └── .github/workflows/       ci, e2e, release, build-llamacpp-cuda
 ```
+
+## 3. Cross-cutting mechanisms
+
+### Configuration
+
+One TOML file, found at a fixed place that does not depend on `data_dir` (`--config`, else `LMFORGE_CONFIG`, else
+`~/.lmforge/config.toml`): `data_dir` is itself a setting, so the file must be readable before it is known. A missing
+file or setting falls back to the built-in defaults. `load` merges file, then `lmforge.yaml` in the working
+directory, then CLI flags.
+
+| Who writes the file | What it writes |
+|---|---|
+| `lmforge init`, file missing | the template: only `schema_version` is active, every other setting is commented out, so defaults keep following the binary. `--data-dir` (with `--models-dir`, `--catalogs-dir`) activates those lines |
+| `lmforge init --data-dir`, file present and naming another directory | the full merged config: every value filled in, comments lost |
+| `POST /lf/config` and `POST /lf/storage/apply` (UI settings) | the same full rewrite |
+
+The daemon reads the file once at start. The exception is `[speculative]`, which the llama.cpp adapter re-reads from
+the same path on each model load.
+
+| File | Role |
+|---|---|
+| `src/config/default_config.toml` | the template; `#key = value` is a setting, `# text` is prose |
+| `src/config/global.rs` | `load`, `save` (full rewrite, atomic), `write_default_if_absent` (never overwrites) |
+| `src/config/mod.rs` | `LmForgeConfig`, defaults, `bootstrap_config_path`, `load` precedence |
+| `src/cli/init.rs` | `ensure_config_file` |
+| `src/engine/adapters/llamacpp.rs` | `load_speculative_config` |
+
+`log_level`, `default_chat_model`, `default_embed_model` and the memory and disk limits in `[resources]` are parsed
+but nothing reads them; the template lists them as without effect.
 
 ## 4. Flows
 
@@ -259,6 +288,9 @@ daemon answers `/health`.
 | Load-failure responses stay valid JSON whatever stderr contains | `load_error_body_stays_valid_json_when_the_message_quotes_stderr` |
 | `service install` says "starts at boot" only when linger is actually on, and otherwise prints the exact command | `install_message_says_boot_only_when_linger_is_on`, `refused_message_gives_the_exact_command` |
 | Linger is enabled only when known to be off, and unknown is never reported as off | `linger_outcome_does_not_try_to_enable_when_already_on_or_unknown`, `linger_outcome_reports_whether_enabling_worked`, `parses_linger_value_output` |
+| `init` never changes an existing config unless `--data-dir` names another directory | `init_leaves_an_existing_config_byte_for_byte`, `leaves_an_existing_config_byte_for_byte`, `a_data_dir_is_stored_in_an_existing_config_without_losing_its_settings` |
+| The config template lists every setting with its real default | `default_config_template_documents_every_setting_with_its_default`, `default_config_template_parses_to_the_built_in_defaults` |
+| `[speculative]` is honoured when the config file is outside the data dir | `speculative_settings_come_from_the_loaded_config_not_the_data_dir` |
 
 ## 8. Decisions index
 
@@ -300,6 +332,7 @@ daemon answers `/health`.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-25 | PR-03 | `init` writes a commented default `config.toml` when there is none; `[speculative]` is read from the loaded config file instead of `<data_dir>/config.toml` |
 | 2026-12-23 | PR-02 | Linux service starts at boot: `service install` enables systemd linger without sudo or prints the one admin command; status, doctor and installer report it |
 | 2026-12-23 | PR-01b | CUDA bundles `b9861r3` keep version symlinks: cuda12 986 MB download / 1363 MB installed (was 1261 / 1686) |
 | 2026-12-22 | PR-01 | CUDA bundles `b9861r2` ship `libgomp` and pass an allowlist gate; missing host libraries are reported at install, in `doctor` and as a typed load error |
