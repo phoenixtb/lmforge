@@ -86,6 +86,11 @@ if [[ -f "$SYSTEMD_UNIT" ]]; then
     rm -f "$SYSTEMD_UNIT"
     systemctl --user daemon-reload 2>/dev/null || true
     info "Removed systemd unit"
+    # Linger (ADR-010) is per user, not per unit: other user services may rely
+    # on it, so it is left on.
+    if [[ "$(loginctl show-user "$(id -u)" -p Linger --value 2>/dev/null)" == "yes" ]]; then
+        info "systemd linger left on for $(id -un); to turn it off: loginctl disable-linger $(id -un)"
+    fi
 fi
 
 # ── 4. Stop daemon via API (graceful), then force-kill ───────────────────────
@@ -149,12 +154,12 @@ rm -f "$DATA_DIR/lmforge.sock"  2>/dev/null || true
 # ── 8. Remove engine installs and extracted probe binary ──────────────────────
 section "Removing installed engines..."
 if [[ -d "$DATA_DIR/engines" ]]; then
-    rm -rf "$DATA_DIR/engines"
+    rm -rf "${DATA_DIR:?}/engines"
     info "Removed $DATA_DIR/engines"
 fi
 # Remove the extracted GPU probe binary (small, always safe to remove)
 if [[ -d "$DATA_DIR/bin" ]]; then
-    rm -rf "$DATA_DIR/bin"
+    rm -rf "${DATA_DIR:?}/bin"
     info "Removed $DATA_DIR/bin"
 fi
 
@@ -164,7 +169,7 @@ if $PURGE; then
     if [[ -d "$DATA_DIR" ]]; then
         MODEL_SIZE=$(du -sh "$DATA_DIR/models" 2>/dev/null | cut -f1 || echo "unknown")
         echo "  Removing $DATA_DIR (models: $MODEL_SIZE)"
-        rm -rf "$DATA_DIR"
+        rm -rf "${DATA_DIR:?}"
         info "Data directory removed"
     fi
     # macOS app support / cache

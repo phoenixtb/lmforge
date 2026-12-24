@@ -60,7 +60,7 @@ sha2 = "0.10"
 indicatif = "0.17"
 futures = "0.3"
 libc = "0.2"
-nix = { version = "0.30", features = ["signal", "process"] }
+nix = { version = "0.30", features = ["signal", "process", "user"] }
 bytes = "1.10"
 shellexpand = "3.1"
 rustyline = "14.0"

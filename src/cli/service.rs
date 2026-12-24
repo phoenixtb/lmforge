@@ -274,7 +274,14 @@ WantedBy=default.target
     }
 
     println!("✓ LMForge service installed and started.");
-    println!("  It will now start automatically on login.");
+    // Start at boot needs linger (ADR-010): try it, never with sudo.
+    let (uid, user) = super::linger::current_user();
+    let outcome = super::linger::linger_outcome(super::linger::linger_state(uid, &user), || {
+        super::linger::try_enable(uid, &user)
+    });
+    for line in super::linger::install_message(outcome, &user) {
+        println!("  {line}");
+    }
     println!("  To view logs: journalctl --user -u lmforge.service -f");
     Ok(())
 }
@@ -293,6 +300,13 @@ fn uninstall_systemd() -> Result<()> {
             .output()?;
     }
     println!("✓ LMForge service uninstalled.");
+    // Linger is per user and other user services may rely on it (ADR-010).
+    let (uid, user) = super::linger::current_user();
+    if super::linger::linger_state(uid, &user) == Some(true) {
+        println!(
+            "  systemd linger stays on for {user}; to turn it off: loginctl disable-linger {user}"
+        );
+    }
     Ok(())
 }
 
@@ -647,6 +661,11 @@ pub fn service_status() -> Result<()> {
                 } else {
                     "inactive"
                 }
+            );
+            let (uid, user) = super::linger::current_user();
+            println!(
+                "  Linger       : {}",
+                super::linger::status_value(super::linger::linger_state(uid, &user), &user)
             );
         }
     }

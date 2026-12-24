@@ -3,6 +3,7 @@ pub mod clean;
 pub mod doctor;
 pub mod engine;
 pub mod init;
+pub mod linger;
 pub mod logs;
 pub mod models;
 pub mod pull;
