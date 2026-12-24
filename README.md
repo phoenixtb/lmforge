@@ -406,12 +406,18 @@ running at `http://127.0.0.1:11430`.
 
 ### Auth model in two sentences
 
-The daemon binds loopback by default and ships with `trusted_networks`
-covering loopback + RFC1918 (`10/8`, `172.16/12`, `192.168/16`) — any client
-on those networks reaches the API without a token. Set `api_key` in
-`~/.lmforge/config.toml` to require `Authorization: Bearer <key>` for any
-source outside `trusted_networks`; `/health` and `/metrics` are always
-auth-bypassed for liveness probes and Prometheus.
+The daemon binds loopback by default. Once it serves the network, clients in
+`trusted_networks` (default: loopback and private ranges) may run models and
+read state without a token, and everything else needs
+`Authorization: Bearer <api_key>`: other clients, and managing the daemon
+(settings, pulling, switching and deleting models, logs) from any other machine.
+
+`management_networks` opens management to more clients, for example the host of
+a daemon in Docker. `/lf/shutdown` works only on the daemon's own machine, and
+`/health` and `/metrics` are open to everyone. A daemon reached by a public DNS
+name needs that name in `allowed_hosts` (or the key), and web apps on other
+origins need `cors_allowed_origins`.
+[Full rules and error codes](docs/contracts/http-auth.md).
 
 ### Capability discovery
 
@@ -550,6 +556,10 @@ for m in qwen3.5:4b:4bit qwen2.5-vl:7b:4bit qwen3-embed:0.6b:8bit; do
 done
 ```
 
+From another machine or a container this needs the API key
+(`-H "Authorization: Bearer <key>"`), because it is a management route. Without
+a key, warm a model by sending it a minimal `/v1/*` request.
+
 The endpoint is idempotent (no-op if the model is already resident), returns
 immediately, and load progress streams on `GET /lf/status/stream` (SSE) for
 UI feedback.
@@ -567,6 +577,9 @@ deployment.
 | 400 | `vision_not_supported` | Image sent to a non-vision model. Pick a `vision:true` model. |
 | 400 | `image_fetch_failed` | Remote image URL returned non-2xx or DNS/timeout. Use a direct asset URL or inline as `data:`. |
 | 401 | `missing_or_invalid_api_key` | Outside `trusted_networks` and no/wrong `Authorization: Bearer`. |
+| 401 | `management_key_required` | Managing the daemon from another machine or a container without the key. |
+| 403 | `host_not_allowed` | Called by a DNS name the daemon does not know. Use the IP address, send the key, or add the name to `allowed_hosts`. |
+| 403 | `origin_not_allowed` | Called by a web page of another origin. Add it to `cors_allowed_origins`. |
 | 413 | `image_too_large` | Image > `LMFORGE_IMAGE_MAX_BYTES`. Resize or raise the cap. |
 | 413 | (axum default body) | Request body > `max_request_body_mb` (default 32 MB). Compress images, reduce DPI, or raise via `LMFORGE_MAX_BODY_MB`. |
 | 503 | `concurrency_limit` | At capacity — back off (`Retry-After: 1`) and retry. |
@@ -831,7 +844,10 @@ trusted_networks = [
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
     "fc00::/7", "fe80::/10",
 ]
-# api_key = "..."             # optional Bearer token for external clients
+# api_key = "..."             # Bearer token for all other clients
+management_networks  = ["127.0.0.0/8", "::1/128"]  # may manage the daemon without the key
+cors_allowed_origins = []     # web apps on other origins that may call the API
+allowed_hosts        = []     # DNS names the daemon is reached by
 # unsafe_disable_auth = false # dev escape hatch — opens the daemon completely
 
 [resources]
@@ -1015,6 +1031,11 @@ For anything beyond a single-host home setup:
 
 - Set `LMFORGE_API_KEY` (or `api_key` in `config.toml`) — non-trusted
   sources then need `Authorization: Bearer <key>`.
+- Managing the daemon (dashboard settings, pull, delete, logs) needs the key,
+  also from the Docker host, whose requests arrive from the bridge network. To
+  allow the host without a key, mount a `config.toml` with that network added,
+  for example `management_networks = ["127.0.0.0/8", "::1/128", "172.17.0.0/16"]`.
+  `docker exec lmforge lmforge …` is not affected.
 - Set `LMFORGE_REFUSE_UNSAFE_BIND=1` to refuse startup if no key/CIDR is
   configured. Treat this as the default for production.
 

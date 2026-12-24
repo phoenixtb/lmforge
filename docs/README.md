@@ -22,7 +22,7 @@ Proposed ADRs live under [`architecture/proposals/`](./architecture/proposals/) 
 | [INSTALL_WINDOWS.md](./dev/INSTALL_WINDOWS.md) | Native Windows + WSL2 |
 | [RELEASE.md](./dev/RELEASE.md) | Tag → draft → publish (maintainer) |
 
-Pinned versions: [versions.md](./versions.md).
+Pinned versions: [versions.md](./versions.md). HTTP contracts: [contracts/](./contracts/).
 
 ---
 
@@ -39,6 +39,7 @@ Pinned versions: [versions.md](./versions.md).
 | [ADR-006](./architecture/ADR-006-engine-residency.md) | Accepted | Engine residency (SharedServer vs ProcessPool) |
 | [ADR-007](./architecture/ADR-007-thinking-pipeline.md) | Accepted | Thinking pipeline |
 | [ADR-008](./architecture/ADR-008-pool-residency.md) | Accepted | Pool residency + validation matrix |
+| [ADR-011](./architecture/ADR-011-api-authorization-tiers.md) | Accepted | API authorization tiers, `Origin` and `Host` checks |
 
 ### Proposals (not Accepted)
 
