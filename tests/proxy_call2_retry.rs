@@ -6,15 +6,14 @@
 //!   - answers the first connection (Call-1) with a valid SSE stream that
 //!     exhausts the thinking budget (`finish_reason: "length"`), forcing the
 //!     orchestrator into Call-2;
-//!   - drops every subsequent connection (Call-2's initial attempt AND its
-//!     retry) without writing a response, reproducing the transport-level
-//!     failure observed live: think_bench 2026-09-07,
-//!     `qwen3.5:4b:6bit`/`seq_next`/think=on r2 — Call-2's `reqwest` send
-//!     failed once on a transient same-port hop.
+//!   - drops the next one or two connections (Call-2 and its retry) without
+//!     writing a response, reproducing the transport-level failure observed
+//!     live: think_bench 2026-09-07, `qwen3.5:4b:6bit`/`seq_next`/think=on r2,
+//!     and the Windows E2E of 2026-12-25 (TC-E13).
 //!
-//! Asserts the client-facing invariant: even after both Call-2 attempts fail,
-//! the stream still ends with a terminal chunk carrying a non-null
-//! `finish_reason` before `[DONE]` — never a silent blank.
+//! Asserts that one dropped connection is recovered, and that after two the
+//! client still gets a clear end: a terminal chunk with a non-null
+//! `finish_reason` when streaming, a 502 error object otherwise.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,13 +22,28 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+const CALL1_BUDGET_EXHAUSTED: &str = concat!(
+    "data: {\"id\":\"cmpl-test-1\",\"model\":\"test-model\",",
+    "\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"thinking...\"},\"finish_reason\":null}]}\n\n",
+    "data: {\"id\":\"cmpl-test-1\",\"model\":\"test-model\",",
+    "\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+    "data: [DONE]\n\n"
+);
+
+const CALL2_ANSWER: &str = concat!(
+    "data: {\"id\":\"cmpl-test-2\",\"model\":\"test-model\",",
+    "\"choices\":[{\"index\":0,\"delta\":{\"content\":\"five cents\"},\"finish_reason\":\"stop\"}]}\n\n",
+    "data: [DONE]\n\n"
+);
+
 /// Spawns a raw TCP server on 127.0.0.1 (OS-assigned port) that:
-///   - connection #0 (Call-1): responds with a valid SSE stream ending
+///   - chat request #0 (Call-1): responds with a valid SSE stream ending
 ///     `finish_reason: "length"` (budget exhausted → triggers Call-2).
-///   - every later connection (Call-2's attempt + its retry): accepted, then
-///     dropped without any response bytes — reqwest surfaces this as a
-///     transport error on `.send()`.
-async fn spawn_call2_failure_harness() -> u16 {
+///   - the next `failures` chat requests: dropped without any response bytes —
+///     reqwest surfaces this as a transport error on `.send()`.
+///   - every later chat request: responds with an answer.
+///   - anything else: 404.
+async fn spawn_harness(failures: usize) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let conn_count = Arc::new(AtomicUsize::new(0));
@@ -39,35 +53,31 @@ async fn spawn_call2_failure_harness() -> u16 {
             let Ok((mut socket, _)) = listener.accept().await else {
                 break;
             };
-            let idx = conn_count.fetch_add(1, Ordering::SeqCst);
+            let conn_count = conn_count.clone();
             tokio::spawn(async move {
-                // Best-effort drain of whatever the client already wrote —
-                // irrelevant to the test, just avoids RST noise in logs.
                 let mut buf = vec![0u8; 65536];
-                let _ =
-                    tokio::time::timeout(Duration::from_millis(200), socket.read(&mut buf)).await;
-
-                if idx == 0 {
-                    // Call-1: valid SSE stream, budget exhausted.
-                    let sse_body = concat!(
-                        "data: {\"id\":\"cmpl-test-1\",\"model\":\"test-model\",",
-                        "\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"thinking...\"},\"finish_reason\":null}]}\n\n",
-                        "data: {\"id\":\"cmpl-test-1\",\"model\":\"test-model\",",
-                        "\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
-                        "data: [DONE]\n\n"
-                    );
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
-                        sse_body.len(),
-                        sse_body
-                    );
-                    let _ = socket.write_all(resp.as_bytes()).await;
-                    let _ = socket.shutdown().await;
-                } else {
-                    // Call-2 attempt (idx==1) and its retry (idx==2): drop the
-                    // connection with no response — transport failure.
-                    drop(socket);
+                let read = tokio::time::timeout(Duration::from_millis(200), socket.read(&mut buf));
+                let n = read.await.ok().and_then(Result::ok).unwrap_or(0);
+                if !buf[..n].starts_with(b"POST /v1/chat/completions HTTP") {
+                    // Context and prompt-length queries: not supported here.
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                    return;
                 }
+                let idx = conn_count.fetch_add(1, Ordering::SeqCst);
+                let sse_body = match idx {
+                    0 => CALL1_BUDGET_EXHAUSTED,
+                    n if n <= failures => return, // dropped: transport failure
+                    _ => CALL2_ANSWER,
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                    sse_body.len(),
+                    sse_body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
             });
         }
     });
@@ -87,7 +97,7 @@ fn parse_sse_json_events(text: &str) -> Vec<serde_json::Value> {
 
 #[tokio::test]
 async fn call2_transport_error_after_retry_still_emits_terminal_finish_reason() {
-    let port = spawn_call2_failure_harness().await;
+    let port = spawn_harness(2).await;
     let client = lmforge::server::proxy::build_proxy_client();
 
     let original_body = serde_json::json!({
@@ -158,5 +168,53 @@ async fn call2_transport_error_after_retry_still_emits_terminal_finish_reason() 
     assert!(
         terminal_pos < done_pos,
         "terminal finish_reason chunk must appear before [DONE]"
+    );
+}
+
+async fn ask_without_streaming(port: u16) -> Result<(u16, String), (u16, String)> {
+    lmforge::server::proxy::proxy_nonstream_with_thinking_budget(
+        &lmforge::server::proxy::build_proxy_client(),
+        port,
+        "/v1/chat/completions",
+        serde_json::json!({
+            "model": "test-model",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 100,
+            "thinking_budget": 16
+        }),
+        /* original_max_tokens */ 100,
+        /* thinking_budget */ 16,
+        /* inline_think */ true,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn non_streaming_call2_answers_after_one_dropped_connection() {
+    let (status, body) = ask_without_streaming(spawn_harness(1).await)
+        .await
+        .expect("one dropped connection must not fail the request");
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(body["choices"][0]["message"]["content"], "five cents");
+    assert_eq!(
+        body["choices"][0]["message"]["reasoning_content"],
+        "thinking..."
+    );
+}
+
+#[tokio::test]
+async fn non_streaming_call2_reports_an_error_object_after_two_dropped_connections() {
+    let (status, body) = ask_without_streaming(spawn_harness(2).await)
+        .await
+        .expect_err("both attempts were dropped");
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(status, 502);
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Call-2 failed"),
+        "{body}"
     );
 }
