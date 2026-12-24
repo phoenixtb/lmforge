@@ -68,7 +68,7 @@ pub async fn run(
     let resolved_api_key = std::env::var("LMFORGE_API_KEY")
         .ok()
         .filter(|s| !s.is_empty())
-        .or_else(|| config.api_key.clone());
+        .or_else(|| config.api_key.clone().filter(|s| !s.is_empty()));
     let engine_port = resolve_engine_port(api_port)?;
     let data_dir = config.data_dir();
     let models_dir = config.models_dir();
@@ -279,8 +279,7 @@ pub async fn run(
     // beyond loopback without any auth coverage.
     let auth_policy = std::sync::Arc::new(crate::server::auth::AuthPolicy::from_config(
         resolved_api_key.clone(),
-        &config.trusted_networks,
-        config.unsafe_disable_auth,
+        config,
     ));
     if config.unsafe_disable_auth {
         warn!(

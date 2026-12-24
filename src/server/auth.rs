@@ -1,252 +1,519 @@
-//! Request authentication middleware.
+//! Request authorization: which caller may use which route.
 //!
-//! Decision matrix (per request):
+//! Every route belongs to a [`Tier`], set where the route is registered
+//! (`server::api_routes`). A request passes when
 //!
-//! | Source IP                | `api_key` set? | `Authorization` header | Result    |
-//! |--------------------------|----------------|------------------------|-----------|
-//! | matches `trusted_networks` | any         | any                    | allow     |
-//! | outside trusted          | no             | any                    | 401       |
-//! | outside trusted          | yes            | matches `Bearer <key>` | allow     |
-//! | outside trusted          | yes            | missing / wrong        | 401       |
-//! | any                      | any            | any                    | allow if `unsafe_disable_auth=true` |
+//! | Tier         | without a key                                      | with the key |
+//! |--------------|----------------------------------------------------|--------------|
+//! | `Public`     | always                                             | always       |
+//! | `Inference`  | client in `trusted_networks`                       | always       |
+//! | `Management` | client in `trusted_networks` and `management_networks` | always   |
+//! | `Loopback`   | loopback client in `trusted_networks`              | loopback client |
 //!
-//! `/lf/shutdown` is enforced loopback-only inside its own handler on top of
-//! this layer (defense in depth).
+//! On top of that, web pages of unknown origins are refused, and so are
+//! keyless requests for a host name the daemon does not go by; see
+//! [`super::origin`]. `unsafe_disable_auth` turns all of it off.
+//!
+//! The contract is documented in `docs/contracts/http-auth.md`.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{ConnectInfo, State};
-use axum::http::{Request, Response, StatusCode, header};
+use axum::extract::{ConnectInfo, MatchedPath, State};
+use axum::http::{Method, Request, Response, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::IntoResponse;
 use ipnetwork::IpNetwork;
 use tracing::{debug, warn};
 
+use super::origin::{OriginPolicy, request_host};
+use crate::config::LmForgeConfig;
+
+/// What a route lets its caller do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tier {
+    /// Liveness, metrics and static files; reveals nothing private.
+    Public,
+    /// Run models and read the daemon's state.
+    Inference,
+    /// Change the daemon, its models or its settings, or read its logs.
+    Management,
+    /// Stop the daemon.
+    Loopback,
+}
+
+/// Tier of every registered route, by method and route pattern.
+#[derive(Debug, Clone, Default)]
+pub struct RouteTiers(HashMap<(Method, &'static str), Tier>);
+
+impl RouteTiers {
+    pub fn insert(&mut self, method: Method, path: &'static str, tier: Tier) {
+        self.0.insert((method, path), tier);
+    }
+
+    /// Fails closed: a request that matches no registered route is treated as
+    /// a management request.
+    fn of(&self, req: &Request<Body>) -> Tier {
+        // The dashboard's files are a nested service, not a registered route.
+        // They must load before the user has supplied credentials.
+        let path = req.uri().path();
+        if path == "/ui" || path.starts_with("/ui/") {
+            return Tier::Public;
+        }
+        let method = match req.method() {
+            &Method::HEAD => Method::GET, // axum answers HEAD with the GET handler
+            other => other.clone(),
+        };
+        req.extensions()
+            .get::<MatchedPath>()
+            .and_then(|matched| {
+                self.0
+                    .iter()
+                    .find(|((m, p), _)| *m == method && *p == matched.as_str())
+            })
+            .map_or(Tier::Management, |(_, tier)| *tier)
+    }
+}
+
+/// Why a request was refused. The codes are part of the HTTP contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Denial {
+    KeyRequired,
+    ManagementKeyRequired,
+    LoopbackOnly,
+    OriginNotAllowed,
+    HostNotAllowed,
+}
+
+impl Denial {
+    fn status(self) -> StatusCode {
+        match self {
+            Self::KeyRequired | Self::ManagementKeyRequired => StatusCode::UNAUTHORIZED,
+            Self::LoopbackOnly | Self::OriginNotAllowed | Self::HostNotAllowed => {
+                StatusCode::FORBIDDEN
+            }
+        }
+    }
+
+    fn code(self) -> &'static str {
+        match self {
+            Self::KeyRequired => "missing_or_invalid_api_key",
+            Self::ManagementKeyRequired => "management_key_required",
+            Self::LoopbackOnly => "loopback_only",
+            Self::OriginNotAllowed => "origin_not_allowed",
+            Self::HostNotAllowed => "host_not_allowed",
+        }
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            Self::KeyRequired => {
+                "Unauthorized: this address is not in trusted_networks and a valid Bearer token \
+                 was not supplied."
+            }
+            Self::ManagementKeyRequired => {
+                "Unauthorized: this request changes the daemon or reads its logs. Send the API key \
+                 as a Bearer token, or add this address to management_networks in config.toml."
+            }
+            Self::LoopbackOnly => {
+                "Forbidden: only the machine the daemon runs on may make this request."
+            }
+            Self::OriginNotAllowed => {
+                "Forbidden: web pages of this origin may not call the daemon. Add the origin to \
+                 cors_allowed_origins in config.toml to allow it."
+            }
+            Self::HostNotAllowed => {
+                "Forbidden: the daemon does not know the host name in this request. Add it to \
+                 allowed_hosts in config.toml, use the IP address, or send the API key."
+            }
+        }
+    }
+}
+
+impl IntoResponse for Denial {
+    fn into_response(self) -> Response<Body> {
+        let kind = match self.status() {
+            StatusCode::UNAUTHORIZED => "unauthorized",
+            _ => "forbidden",
+        };
+        let body = serde_json::json!({ "error": {
+            "message": self.message(),
+            "type": kind,
+            "code": self.code(),
+        }});
+        let mut resp = (
+            self.status(),
+            [(header::CONTENT_TYPE, "application/json")],
+            body.to_string(),
+        )
+            .into_response();
+        if self.status() == StatusCode::UNAUTHORIZED {
+            resp.headers_mut().insert(
+                header::WWW_AUTHENTICATE,
+                header::HeaderValue::from_static("Bearer"),
+            );
+        }
+        resp
+    }
+}
+
+/// The parts of a request the policy looks at.
+#[derive(Debug, Clone, Copy)]
+pub struct Caller<'a> {
+    pub ip: IpAddr,
+    /// Raw `Authorization` header.
+    pub authorization: Option<&'a str>,
+    /// `name[:port]` the request was sent to.
+    pub host: Option<&'a str>,
+    /// Raw `Origin` header.
+    pub origin: Option<&'a str>,
+}
+
 /// Pre-parsed auth policy. Built once at startup, shared via `Arc`.
 #[derive(Debug, Clone)]
 pub struct AuthPolicy {
-    pub api_key: Option<String>,
-    pub trusted_networks: Vec<IpNetwork>,
-    pub unsafe_disable_auth: bool,
+    api_key: Option<String>,
+    trusted_networks: Vec<IpNetwork>,
+    management_networks: Vec<IpNetwork>,
+    unsafe_disable_auth: bool,
+    pub origins: OriginPolicy,
 }
 
 impl AuthPolicy {
-    /// Build the policy from raw config values. Invalid CIDR strings are logged
-    /// and silently dropped — startup must not fail on a typo'd allowlist.
-    pub fn from_config(
-        api_key: Option<String>,
-        trusted_networks: &[String],
-        unsafe_disable_auth: bool,
-    ) -> Self {
-        let trusted_networks = trusted_networks
-            .iter()
-            .filter_map(|s| match s.parse::<IpNetwork>() {
-                Ok(n) => Some(n),
-                Err(e) => {
-                    warn!(cidr = %s, error = %e, "Skipping invalid CIDR in trusted_networks");
-                    None
-                }
-            })
-            .collect();
+    /// Build the policy from the config. `api_key` is passed separately because
+    /// the environment can override the configured one.
+    pub fn from_config(api_key: Option<String>, config: &LmForgeConfig) -> Self {
         Self {
-            api_key,
-            trusted_networks,
-            unsafe_disable_auth,
-        }
-    }
-
-    /// Return true if the IP is in any trusted CIDR range.
-    pub fn is_trusted(&self, ip: IpAddr) -> bool {
-        self.trusted_networks.iter().any(|n| n.contains(ip))
-    }
-
-    /// Evaluate the decision matrix for a single request.
-    pub fn allow(&self, client_ip: IpAddr, auth_header: Option<&str>) -> bool {
-        if self.unsafe_disable_auth {
-            return true;
-        }
-        if self.is_trusted(client_ip) {
-            return true;
-        }
-        match self.api_key.as_deref() {
-            None => false, // outside trusted, no token configured → reject
-            Some(expected) => matches!(
-                auth_header.and_then(|h| h.strip_prefix("Bearer ")),
-                Some(token) if token == expected
+            // A blank key would be matched by a blank token.
+            api_key: api_key.filter(|key| !key.trim().is_empty()),
+            trusted_networks: parse_networks("trusted_networks", &config.trusted_networks),
+            management_networks: parse_networks("management_networks", &config.management_networks),
+            unsafe_disable_auth: config.unsafe_disable_auth,
+            origins: OriginPolicy::new(
+                &config.cors_allowed_origins,
+                &config.allowed_hosts,
+                sysinfo::System::host_name(),
             ),
+        }
+    }
+
+    /// Decide on a request for a route of `tier`.
+    pub fn check(&self, tier: Tier, caller: Caller<'_>) -> Result<(), Denial> {
+        if tier == Tier::Public || self.unsafe_disable_auth {
+            return Ok(());
+        }
+        if let Some(origin) = caller.origin
+            && !self.origins.allows_origin(origin, caller.host)
+        {
+            return Err(Denial::OriginNotAllowed);
+        }
+
+        // An IPv4 client of a dual-stack socket shows up as ::ffff:a.b.c.d.
+        let ip = caller.ip.to_canonical();
+        let has_key = self.has_valid_key(caller.authorization);
+        if tier == Tier::Loopback && !ip.is_loopback() {
+            return Err(Denial::LoopbackOnly);
+        }
+        if has_key {
+            return Ok(());
+        }
+        if !contains(&self.trusted_networks, ip) {
+            return Err(Denial::KeyRequired);
+        }
+        if tier == Tier::Management && !contains(&self.management_networks, ip) {
+            return Err(Denial::ManagementKeyRequired);
+        }
+        // Clients that send no Host at all are not browsers.
+        if caller.host.is_some_and(|h| !self.origins.allows_host(h)) {
+            return Err(Denial::HostNotAllowed);
+        }
+        Ok(())
+    }
+
+    fn has_valid_key(&self, authorization: Option<&str>) -> bool {
+        let token = authorization.and_then(|h| h.strip_prefix("Bearer "));
+        match (self.api_key.as_deref(), token) {
+            (Some(expected), Some(token)) => same_key(expected, token),
+            _ => false,
         }
     }
 }
 
-/// Axum middleware: rejects requests that fail the policy with a 401.
+/// Invalid CIDR strings are logged and dropped: startup must not fail on a
+/// typo, and a dropped entry only ever trusts fewer clients.
+fn parse_networks(setting: &str, networks: &[String]) -> Vec<IpNetwork> {
+    networks
+        .iter()
+        .filter_map(|s| match s.parse::<IpNetwork>() {
+            Ok(network) => Some(network),
+            Err(e) => {
+                warn!(cidr = %s, error = %e, "Skipping invalid CIDR in {setting}");
+                None
+            }
+        })
+        .collect()
+}
+
+fn contains(networks: &[IpNetwork], ip: IpAddr) -> bool {
+    networks.iter().any(|network| network.contains(ip))
+}
+
+/// Compare without stopping at the first difference, so response times do not
+/// tell how much of a guessed key was right. The length is not hidden.
+fn same_key(expected: &str, given: &str) -> bool {
+    let difference = expected
+        .bytes()
+        .zip(given.bytes())
+        .fold(0u8, |acc, (a, b)| std::hint::black_box(acc | (a ^ b)));
+    expected.len() == given.len() && difference == 0
+}
+
+/// State of [`auth_layer`].
+#[derive(Clone)]
+pub struct AuthState {
+    pub policy: Arc<AuthPolicy>,
+    pub tiers: Arc<RouteTiers>,
+}
+
+/// Axum middleware: refuses requests that fail the policy.
 ///
-/// Wire with:
-///   `.layer(axum::middleware::from_fn_with_state(policy.clone(), auth_layer))`
-///
-/// Requires the server to be started with `into_make_service_with_connect_info::<SocketAddr>()`
-/// so `ConnectInfo<SocketAddr>` is available; without it we deny by default.
-///
-/// We pull `ConnectInfo` out of request extensions manually instead of using
-/// it as a typed extractor so the function's signature stays compatible with
-/// `axum::middleware::from_fn_with_state` regardless of axum version drift.
+/// Must be added with `Router::layer`, which runs it after routing, so the
+/// matched route is known. Requires the server to be started with
+/// `into_make_service_with_connect_info::<SocketAddr>()` so the client address
+/// is available; without it the request counts as coming from outside.
 pub async fn auth_layer(
-    State(policy): State<Arc<AuthPolicy>>,
+    State(auth): State<AuthState>,
     req: Request<Body>,
     next: Next,
 ) -> Response<Body> {
-    // /health and /metrics stay unauthenticated so liveness probes, load
-    // balancers, uptime monitors and Prometheus scrapers can reach the
-    // daemon without leaking credentials. Operators that don't want to
-    // expose /metrics publicly should bind 127.0.0.1 or scrape over a
-    // private network — same trust boundary as /health.
-    //
-    // /ui/* serves static dashboard assets (HTML/CSS/JS bundle). The actual
-    // privileged surface is /lf/* and /v1/*, which the JS calls separately
-    // and which still go through this middleware. Bypassing /ui/* lets
-    // browsers load the dashboard before the user has supplied credentials.
-    let path = req.uri().path();
-    if path == "/health" || path == "/metrics" || path.starts_with("/ui/") || path == "/ui" {
-        return next.run(req).await;
+    match authorize(&auth, &req) {
+        Ok(()) => next.run(req).await,
+        Err(denial) => {
+            super::metrics::observe_auth_rejection();
+            denial.into_response()
+        }
     }
+}
 
-    let auth_header = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|h| h.to_str().ok())
-        .map(|s| s.to_string());
-
-    let client_ip = req
+fn authorize(auth: &AuthState, req: &Request<Body>) -> Result<(), Denial> {
+    let tier = auth.tiers.of(req);
+    let ip = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ci| ci.0.ip())
         .unwrap_or_else(|| {
-            // No ConnectInfo means the server wasn't started with
-            // `into_make_service_with_connect_info::<SocketAddr>()`.
-            // Fail closed — assume an arbitrary external address.
-            warn!("auth_layer: no ConnectInfo on request — denying by default");
-            IpAddr::V4(std::net::Ipv4Addr::new(0, 0, 0, 0))
+            debug!("no ConnectInfo on request — treating it as external");
+            IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)
         });
-
-    if policy.allow(client_ip, auth_header.as_deref()) {
-        next.run(req).await
-    } else {
-        debug!(?client_ip, "Auth rejected");
-        super::metrics::observe_auth_rejection();
-        let body = r#"{"error":{"message":"Unauthorized: this address is not in trusted_networks and a valid Bearer token was not supplied.","type":"unauthorized","code":"missing_or_invalid_api_key"}}"#;
-        (
-            StatusCode::UNAUTHORIZED,
-            [
-                (header::CONTENT_TYPE, "application/json"),
-                (header::WWW_AUTHENTICATE, "Bearer"),
-            ],
-            body,
-        )
-            .into_response()
-    }
+    // An unreadable header must count as present, not as absent.
+    let text = |name| {
+        req.headers()
+            .get(name)
+            .map(|v: &header::HeaderValue| v.to_str().unwrap_or("invalid"))
+    };
+    let caller = Caller {
+        ip,
+        authorization: text(header::AUTHORIZATION),
+        host: request_host(req.headers(), req.uri()),
+        origin: text(header::ORIGIN),
+    };
+    auth.policy.check(tier, caller).inspect_err(|denial| {
+        debug!(client_ip = %ip, ?tier, code = denial.code(), "Request refused");
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::Ipv4Addr;
 
-    fn pol(api_key: Option<&str>, nets: &[&str], unsafe_off: bool) -> AuthPolicy {
-        AuthPolicy::from_config(
-            api_key.map(String::from),
-            &nets.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
-            unsafe_off,
-        )
+    const LOOPBACK: &str = "127.0.0.1";
+    const LAN: &str = "192.168.1.42";
+    const OUTSIDE: &str = "8.8.8.8";
+
+    fn policy(api_key: Option<&str>, change: impl FnOnce(&mut LmForgeConfig)) -> AuthPolicy {
+        let mut config = LmForgeConfig::default();
+        change(&mut config);
+        AuthPolicy::from_config(api_key.map(String::from), &config)
     }
 
-    fn ip(s: &str) -> IpAddr {
-        s.parse().unwrap()
+    fn caller<'a>(ip: &str, authorization: Option<&'a str>) -> Caller<'a> {
+        Caller {
+            ip: ip.parse().unwrap(),
+            authorization,
+            host: Some("localhost:11430"),
+            origin: None,
+        }
+    }
+
+    /// Every tier × client × key combination with the default networks.
+    #[test]
+    fn decision_matrix() {
+        use Denial::*;
+        use Tier::*;
+        let with_key = policy(Some("s3cret"), |_| {});
+        let right = Some("Bearer s3cret");
+        for key in [None, Some("Bearer wrong"), Some("s3cret"), Some("Bearer ")] {
+            for (tier, ip, expected) in [
+                (Public, OUTSIDE, Ok(())),
+                (Inference, LOOPBACK, Ok(())),
+                (Inference, LAN, Ok(())),
+                (Inference, OUTSIDE, Err(KeyRequired)),
+                (Management, LOOPBACK, Ok(())),
+                (Management, LAN, Err(ManagementKeyRequired)),
+                (Management, OUTSIDE, Err(KeyRequired)),
+                (Loopback, LOOPBACK, Ok(())),
+                (Loopback, LAN, Err(LoopbackOnly)),
+                (Loopback, OUTSIDE, Err(LoopbackOnly)),
+            ] {
+                assert_eq!(
+                    with_key.check(tier, caller(ip, key)),
+                    expected,
+                    "{tier:?} {ip} {key:?}"
+                );
+            }
+        }
+        for tier in [Public, Inference, Management] {
+            for ip in [LOOPBACK, LAN, OUTSIDE] {
+                assert_eq!(with_key.check(tier, caller(ip, right)), Ok(()));
+            }
+        }
+        assert_eq!(with_key.check(Loopback, caller(LOOPBACK, right)), Ok(()));
+        assert_eq!(
+            with_key.check(Loopback, caller(LAN, right)),
+            Err(LoopbackOnly)
+        );
     }
 
     #[test]
-    fn loopback_v4_is_trusted_by_default() {
-        let p = pol(None, &["127.0.0.0/8"], false);
-        assert!(p.is_trusted(IpAddr::V4(Ipv4Addr::LOCALHOST)));
-        assert!(p.allow(ip("127.0.0.1"), None));
+    fn empty_trusted_networks_require_the_key_from_this_machine_too() {
+        let p = policy(Some("s3cret"), |c| c.trusted_networks.clear());
+        for tier in [Tier::Inference, Tier::Management, Tier::Loopback] {
+            assert_eq!(
+                p.check(tier, caller(LOOPBACK, None)),
+                Err(Denial::KeyRequired)
+            );
+            assert_eq!(
+                p.check(tier, caller(LOOPBACK, Some("Bearer s3cret"))),
+                Ok(())
+            );
+        }
     }
 
     #[test]
-    fn lan_192_168_is_trusted_by_default() {
-        let p = pol(None, &["192.168.0.0/16"], false);
-        assert!(p.allow(ip("192.168.1.42"), None));
+    fn management_networks_open_management_to_more_clients() {
+        let p = policy(None, |c| c.management_networks.push("172.17.0.0/16".into()));
+        assert_eq!(
+            p.check(Tier::Management, caller("172.17.0.1", None)),
+            Ok(())
+        );
+        assert_eq!(
+            p.check(Tier::Management, caller(LAN, None)),
+            Err(Denial::ManagementKeyRequired)
+        );
     }
 
     #[test]
-    fn public_ip_with_no_key_rejected() {
-        let p = pol(None, &["127.0.0.0/8"], false);
-        assert!(!p.allow(ip("8.8.8.8"), None));
+    fn a_blank_key_is_no_key() {
+        for blank in ["", "  "] {
+            let p = policy(Some(blank), |_| {});
+            for token in ["Bearer ", "Bearer   "] {
+                assert_eq!(
+                    p.check(Tier::Inference, caller(OUTSIDE, Some(token))),
+                    Err(Denial::KeyRequired)
+                );
+            }
+        }
     }
 
     #[test]
-    fn public_ip_with_correct_token_allowed() {
-        let p = pol(Some("s3cret"), &["127.0.0.0/8"], false);
-        assert!(p.allow(ip("8.8.8.8"), Some("Bearer s3cret")));
+    fn ipv4_clients_of_a_dual_stack_socket_are_recognised() {
+        let p = policy(None, |_| {});
+        assert_eq!(
+            p.check(Tier::Loopback, caller("::ffff:127.0.0.1", None)),
+            Ok(())
+        );
+        assert_eq!(
+            p.check(Tier::Inference, caller("::ffff:192.168.1.42", None)),
+            Ok(())
+        );
+        assert_eq!(p.check(Tier::Management, caller("::1", None)), Ok(()));
     }
 
     #[test]
-    fn public_ip_with_wrong_token_rejected() {
-        let p = pol(Some("s3cret"), &["127.0.0.0/8"], false);
-        assert!(!p.allow(ip("8.8.8.8"), Some("Bearer wrong")));
+    fn a_foreign_page_is_refused_even_with_the_key() {
+        let p = policy(Some("s3cret"), |_| {});
+        for authorization in [None, Some("Bearer s3cret")] {
+            let page = Caller {
+                origin: Some("https://evil.example"),
+                ..caller(LOOPBACK, authorization)
+            };
+            assert_eq!(
+                p.check(Tier::Inference, page),
+                Err(Denial::OriginNotAllowed)
+            );
+        }
+    }
+
+    /// DNS rebinding: to the browser this is a same-origin GET, so there is no
+    /// Origin header. Only the Host gives it away.
+    #[test]
+    fn an_unknown_host_needs_the_key() {
+        let p = policy(Some("s3cret"), |_| {});
+        let rebound = |authorization| Caller {
+            host: Some("evil.example:11430"),
+            ..caller(LOOPBACK, authorization)
+        };
+        for tier in [Tier::Inference, Tier::Management, Tier::Loopback] {
+            assert_eq!(
+                p.check(tier, rebound(None)),
+                Err(Denial::HostNotAllowed),
+                "{tier:?}"
+            );
+            assert_eq!(p.check(tier, rebound(Some("Bearer s3cret"))), Ok(()));
+        }
     }
 
     #[test]
-    fn public_ip_with_missing_token_rejected_when_key_set() {
-        let p = pol(Some("s3cret"), &["127.0.0.0/8"], false);
-        assert!(!p.allow(ip("8.8.8.8"), None));
-    }
-
-    #[test]
-    fn unsafe_disable_allows_everyone() {
-        let p = pol(None, &[], true);
-        assert!(p.allow(ip("8.8.8.8"), None));
+    fn unsafe_disable_auth_allows_everything() {
+        let p = policy(None, |c| c.unsafe_disable_auth = true);
+        let page = Caller {
+            origin: Some("https://evil.example"),
+            host: Some("evil.example"),
+            ..caller(OUTSIDE, None)
+        };
+        assert_eq!(p.check(Tier::Loopback, page), Ok(()));
     }
 
     #[test]
     fn invalid_cidr_strings_are_dropped() {
-        let p = pol(None, &["not-a-cidr", "127.0.0.0/8", "999.999/8"], false);
+        let p = policy(None, |c| {
+            c.trusted_networks = ["not-a-cidr", "127.0.0.0/8", "999.999/8"]
+                .map(String::from)
+                .to_vec();
+        });
         assert_eq!(p.trusted_networks.len(), 1);
-        assert!(p.allow(ip("127.0.0.1"), None));
-        assert!(!p.allow(ip("8.8.8.8"), None));
-    }
-
-    #[test]
-    fn ipv6_loopback_is_trusted() {
-        let p = pol(None, &["::1/128"], false);
-        assert!(p.allow(ip("::1"), None));
-    }
-
-    #[test]
-    fn rfc1918_default_set_covers_typical_home_lan() {
-        let defaults = crate::config::default_trusted_networks();
-        let p = pol(
-            None,
-            &defaults.iter().map(String::as_str).collect::<Vec<_>>(),
-            false,
+        assert_eq!(p.check(Tier::Inference, caller(LOOPBACK, None)), Ok(()));
+        assert_eq!(
+            p.check(Tier::Inference, caller(OUTSIDE, None)),
+            Err(Denial::KeyRequired)
         );
-        assert!(p.allow(ip("192.168.1.5"), None));
-        assert!(p.allow(ip("10.0.0.42"), None));
-        assert!(p.allow(ip("172.20.0.99"), None));
-        assert!(!p.allow(ip("8.8.8.8"), None));
     }
 
     #[test]
-    fn loopback_bind_with_no_key_still_works() {
-        // Daemon binds 127.0.0.1, no api_key — every request comes from loopback
-        // and must be allowed.
-        let p = pol(
-            None,
-            &crate::config::default_trusted_networks()
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
-            false,
-        );
-        assert!(p.allow(ip("127.0.0.1"), None));
+    fn default_networks_cover_a_typical_home_lan() {
+        let p = policy(None, |_| {});
+        for ip in ["::1", "192.168.1.5", "10.0.0.42", "172.20.0.99", "fd00::5"] {
+            assert_eq!(p.check(Tier::Inference, caller(ip, None)), Ok(()), "{ip}");
+        }
+    }
+
+    #[test]
+    fn keys_are_compared_in_full() {
+        assert!(same_key("s3cret", "s3cret"));
+        for wrong in ["", "s", "s3cre", "s3crex", "x3cret", "s3cret2"] {
+            assert!(!same_key("s3cret", wrong), "{wrong}");
+        }
     }
 }

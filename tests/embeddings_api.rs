@@ -102,8 +102,7 @@ fn build_router(data_dir: PathBuf, engine_id: &str, engine_port: u16) -> axum::R
     };
     let auth_policy = Arc::new(lmforge::server::auth::AuthPolicy::from_config(
         None,
-        &[],
-        true,
+        &toml::from_str("unsafe_disable_auth = true").unwrap(),
     ));
     let concurrency = lmforge::server::concurrency::ConcurrencyLimit::new(0, 0);
     lmforge::server::build_router(state, auth_policy, concurrency, 32 * 1024 * 1024)
