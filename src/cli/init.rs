@@ -11,23 +11,7 @@ pub async fn run(config: &LmForgeConfig) -> Result<()> {
     // Ensure data directory exists
     let data_dir = config.data_dir();
 
-    // Install-time data_dir pin: when invoked as `lmforge init --data-dir <path>`,
-    // persist that choice into the bootstrap config.toml so every later
-    // `lmforge start` (manual, service, autostart) resolves the same directory.
-    // data_dir is install-time only and intentionally not relocatable at runtime
-    // (it holds non-portable engine venvs), so this is the single point that
-    // writes it. Without a `--data-dir` override the field is left as-is.
-    if let Some(override_dir) = config.data_dir_override() {
-        let override_str = override_dir.to_string_lossy().to_string();
-        if config.data_dir.as_deref() != Some(override_str.as_str()) {
-            let mut persisted = config.clone();
-            persisted.data_dir = Some(override_str);
-            persisted
-                .save()
-                .context("Failed to persist install-time data_dir to config")?;
-            info!(data_dir = %override_dir.display(), "Pinned install-time data_dir into config.toml");
-        }
-    }
+    ensure_config_file(config)?;
 
     // Always ensure all expected subdirs exist — create_dir_all is idempotent.
     // This also re-creates any dirs that uninstall-core.sh removed (e.g. engines/).
@@ -217,4 +201,98 @@ pub async fn run(config: &LmForgeConfig) -> Result<()> {
 
     println!("\n✓ LMForge initialized at {}", data_dir.display());
     Ok(())
+}
+
+/// Make sure `config.toml` exists, and that a `--data-dir` given to this init
+/// is stored in it.
+///
+/// The stored `data_dir` makes every later `lmforge start` (manual, service,
+/// autostart) resolve the same directory. It is install-time only and not
+/// relocatable at runtime (it holds non-portable engine venvs), so this is the
+/// single place that writes it.
+fn ensure_config_file(config: &LmForgeConfig) -> Result<()> {
+    let path = config.config_path();
+    let data_dir = config
+        .data_dir_override()
+        .map(|dir| dir.to_string_lossy().to_string());
+
+    // The other directories are stored only along with an explicit data dir.
+    let mut pins = Vec::new();
+    if let Some(dir) = data_dir.as_deref() {
+        pins.push(("data_dir", dir));
+        pins.extend(config.models_dir.as_deref().map(|d| ("models_dir", d)));
+        pins.extend(config.catalogs_dir.as_deref().map(|d| ("catalogs_dir", d)));
+    }
+    if crate::config::global::write_default_if_absent(&path, &pins)
+        .context("Failed to write the default config")?
+    {
+        println!("✓ Wrote default config: {}", path.display());
+        return Ok(());
+    }
+
+    if data_dir.is_some() && config.data_dir != data_dir {
+        let mut persisted = config.clone();
+        persisted.data_dir = data_dir;
+        persisted
+            .save()
+            .context("Failed to persist install-time data_dir to config")?;
+        info!(path = %path.display(), "Pinned install-time data_dir into config.toml");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    /// Config as `main` builds it for `lmforge <args> init`.
+    fn load(config_path: &std::path::Path, args: &[&str]) -> LmForgeConfig {
+        let config_path = config_path.to_str().unwrap();
+        let argv = [&["lmforge", "--config", config_path], args, &["init"]].concat();
+        crate::config::load(&crate::cli::Cli::parse_from(argv)).unwrap()
+    }
+
+    #[test]
+    fn init_writes_the_default_config_when_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        ensure_config_file(&load(&path, &[])).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("\n#port = 11430"), "{written}");
+        assert_eq!(load(&path, &[]).data_dir, None);
+    }
+
+    #[test]
+    fn init_leaves_an_existing_config_byte_for_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "port = 9000 # mine\n").unwrap();
+        ensure_config_file(&load(&path, &[])).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "port = 9000 # mine\n"
+        );
+    }
+
+    #[test]
+    fn first_init_with_a_data_dir_keeps_the_commented_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        ensure_config_file(&load(&path, &["--data-dir", "/srv/lmforge"])).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("\n#port = 11430"), "{written}");
+        assert_eq!(load(&path, &[]).data_dir.as_deref(), Some("/srv/lmforge"));
+    }
+
+    #[test]
+    fn a_data_dir_is_stored_in_an_existing_config_without_losing_its_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "port = 9000\n").unwrap();
+        ensure_config_file(&load(&path, &["--data-dir", "/srv/lmforge"])).unwrap();
+        let config = load(&path, &[]);
+        assert_eq!(config.data_dir.as_deref(), Some("/srv/lmforge"));
+        assert_eq!(config.port, 9000);
+    }
 }
