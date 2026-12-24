@@ -581,11 +581,17 @@ pub(crate) async fn stderr_tee_task(
     let _ = sink.flush().await;
 }
 
+/// The `llama-server` that `LMFORGE_LLAMACPP_BIN` names, if that file exists.
+pub(crate) fn binary_override() -> Option<PathBuf> {
+    let binary = PathBuf::from(std::env::var_os("LMFORGE_LLAMACPP_BIN")?);
+    binary.is_file().then_some(binary)
+}
+
 /// Pick the absolute path to `llama-server` to spawn.
 ///
 /// Resolution order (first hit wins):
-///   1. `LMFORGE_LLAMACPP_BIN` env override — absolute path. Useful for
-///      hacking on a locally-built `llama.cpp` without re-running `init`.
+///   1. `LMFORGE_LLAMACPP_BIN` env override — absolute path. Names the engine
+///      in the container image; also useful for hacking on a locally-built `llama.cpp` without re-running `init`.
 ///   2. **Variant-aware layout** (v0.2.0+): `<variant_dir>/<basename>` when
 ///      `variant_dir` is `Some(...)`. Set by the runtime spawn path after
 ///      consulting [`crate::engine::variant::select`] — picks the
@@ -606,13 +612,8 @@ pub(crate) fn resolve_executable(
     data_dir: &Path,
     variant_dir: Option<&Path>,
 ) -> PathBuf {
-    if let Ok(s) = std::env::var("LMFORGE_LLAMACPP_BIN")
-        && !s.is_empty()
-    {
-        let p = PathBuf::from(s);
-        if p.is_file() {
-            return p;
-        }
+    if let Some(binary) = binary_override() {
+        return binary;
     }
 
     // Variant-aware layout — the v0.2.0 default.

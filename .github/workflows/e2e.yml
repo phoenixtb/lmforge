@@ -139,3 +139,11 @@ jobs:
           name: dashboard-e2e
           path: ui/test-results/
           if-no-files-found: ignore
+
+  # The container image as the README describes it.
+  docker-image:
+    name: Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: bash scripts/util/test-docker-image.sh

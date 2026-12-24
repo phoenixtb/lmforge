@@ -25,58 +25,64 @@ COPY ui/ ./
 RUN npm run build:web
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Stage 1 — build the lmforge binary
+# Stage 1b — build the lmforge binary
 # ─────────────────────────────────────────────────────────────────────────────
-FROM rust:1.83-slim-bookworm AS builder
+# Same version as rust-toolchain.toml; scripts/util/test-docker-image.sh checks it.
+FROM rust:1.100.1-slim-bookworm AS builder
 
-# Build deps for tokio/openssl/sha2; pkg-config + libssl for reqwest's TLS path
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    pkg-config \
     libssl-dev \
-    git \
+    pkg-config \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
 
-# Copy manifests first so dep layer caches independently of source edits.
-COPY Cargo.toml Cargo.lock ./
+# The desktop shell is a workspace member, so cargo needs its manifest and a
+# target to exist, though it is not built here.
 COPY ui/src-tauri/Cargo.toml ui/src-tauri/Cargo.toml
+RUN mkdir -p ui/src-tauri/src && touch ui/src-tauri/src/lib.rs \
+ && echo 'fn main() {}' > ui/src-tauri/src/main.rs
 
-# Cargo workspace requires the member to exist; create a placeholder lib.rs
-# so we can compile dependencies without the full UI source tree.
-RUN mkdir -p src ui/src-tauri/src \
- && echo 'fn main() {}' > src/main.rs \
- && echo '' > ui/src-tauri/src/lib.rs
-
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
-    cargo build --release --bin lmforge \
- && rm -rf src
-
-# Now bring in the real source and build the actual binary.
-COPY src ./src
+COPY Cargo.toml Cargo.lock build.rs ./
 COPY data ./data
-COPY tests ./tests
-COPY README.md ./
+COPY src ./src
 
+# The cache mounts keep compiled dependencies between builds.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --bin lmforge \
+    cargo build --release --locked --bin lmforge \
  && cp target/release/lmforge /usr/local/bin/lmforge
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Stage 1c — fetch llama.cpp (CPU build)
+# ─────────────────────────────────────────────────────────────────────────────
+FROM debian:bookworm-slim AS engine
+
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/*
+
+# The same list the daemon verifies its downloads against. It names the file,
+# and the file name carries the release tag, so no version is repeated here.
+COPY data/engines/llamacpp/SHA256SUMS /tmp/SHA256SUMS
+RUN set -eu; cd /tmp; \
+    grep -E '  llama-b[0-9]+-bin-ubuntu-x64\.tar\.gz$' SHA256SUMS > engine.sha256; \
+    file=$(cut -d' ' -f3 engine.sha256); \
+    tag=$(echo "$file" | cut -d- -f2); \
+    curl -fsSLO "https://github.com/ggml-org/llama.cpp/releases/download/$tag/$file"; \
+    sha256sum -c engine.sha256; \
+    mkdir /opt/llamacpp; \
+    tar -xzf "$file" -C /opt/llamacpp --strip-components=1
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Stage 2 — runtime
 # ─────────────────────────────────────────────────────────────────────────────
 FROM debian:bookworm-slim AS runtime
 
-ENV DEBIAN_FRONTEND=noninteractive
-
 # Runtime deps:
 #   - ca-certificates: HuggingFace HTTPS pulls + image preflight
-#   - libgomp1: llama.cpp OpenMP runtime
-#   - lsof, procps: startup_cleanup() and orphan kill paths in start.rs
-#   - curl: image baseline probe / health checks from inside the container
+#   - libgomp1, libssl3: llama.cpp
+#   - lsof, procps: startup cleanup and orphan kill paths in start.rs
+#   - curl: health check
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
@@ -86,16 +92,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     procps \
  && rm -rf /var/lib/apt/lists/*
 
-# llama.cpp prebuilt binary (CPU build). Pinned to a known-good release tag.
-# Override at build time: --build-arg LLAMA_CPP_VERSION=b4500
-ARG LLAMA_CPP_VERSION=b4503
-RUN curl -fsSL -o /tmp/llamacpp.zip \
-    "https://github.com/ggerganov/llama.cpp/releases/download/${LLAMA_CPP_VERSION}/llama-${LLAMA_CPP_VERSION}-bin-ubuntu-x64.zip" \
- && apt-get update && apt-get install -y --no-install-recommends unzip \
- && unzip -j /tmp/llamacpp.zip -d /usr/local/bin/ "build/bin/llama-server" \
- && chmod +x /usr/local/bin/llama-server \
- && apt-get purge -y --auto-remove unzip \
- && rm -rf /var/lib/apt/lists/* /tmp/llamacpp.zip
+# llama-server finds its libraries next to itself. The variable makes the
+# daemon use this copy instead of downloading one into the volume, so a new
+# image always runs its own engine.
+COPY --from=engine /opt/llamacpp /opt/llamacpp
+ENV LMFORGE_LLAMACPP_BIN=/opt/llamacpp/llama-server
 
 COPY --from=builder /usr/local/bin/lmforge /usr/local/bin/lmforge
 
@@ -109,7 +110,7 @@ ENV LMFORGE_UI_DIR=/usr/local/share/lmforge/ui
 # and the `engines/` PID files all live here. Host should bind a volume.
 VOLUME ["/root/.lmforge"]
 
-# 11430: API server (default). Override with `--bind` / `--port` if needed.
+# 11430: API server. Map it to another host port with `docker run -p`.
 EXPOSE 11430
 
 # Bind 0.0.0.0 so requests from outside the container reach the daemon.
@@ -123,4 +124,5 @@ HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
   CMD curl -fsS http://127.0.0.1:11430/health || exit 1
 
 ENTRYPOINT ["lmforge"]
-CMD ["start", "--bind", "0.0.0.0", "--port", "11430"]
+# --foreground: the container lives as long as its first process.
+CMD ["start", "--foreground", "--port", "11430"]

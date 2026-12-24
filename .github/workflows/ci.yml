@@ -79,8 +79,8 @@ jobs:
 
       # The CUDA bundle scripts run only in the hour-long build workflow; lint
       # them and prove the self-containment gate here (ADR-004).
-      - name: CUDA bundle scripts shellcheck
-        run: shellcheck -x scripts/llamacpp-cuda/*.sh
+      - name: CUDA bundle and image test scripts shellcheck
+        run: shellcheck -x scripts/llamacpp-cuda/*.sh scripts/util/test-docker-image.sh
 
       - name: CUDA bundle dependency gate self-test
         run: bash scripts/llamacpp-cuda/test-check-bundle-deps.sh
