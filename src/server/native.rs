@@ -319,7 +319,8 @@ pub async fn model_switch(
         .unwrap()
 }
 
-/// `POST /lf/shutdown` — Graceful shutdown (loopback only).
+/// `POST /lf/shutdown` — Graceful shutdown (loopback only, enforced by the
+/// route's authorization tier).
 ///
 /// Drains active engine slots through the manager BEFORE calling
 /// `process::exit`. Without this, vLLM's `EngineCore` subprocess (which
@@ -939,6 +940,9 @@ pub async fn model_delete(
 
 /// `GET /lf/config` — Get the current LMForge config
 ///
+/// The API key is never returned: `api_key` is always null, and `api_key_set`
+/// tells whether the daemon has one (from the file or the environment).
+///
 /// Injects `restart_required: true` when the saved config's storage dirs differ
 /// from the live AppState dirs (i.e. a UI change is pending a restart).
 pub async fn config_get(State(state): State<AppState>) -> impl IntoResponse {
@@ -948,10 +952,9 @@ pub async fn config_get(State(state): State<AppState>) -> impl IntoResponse {
     let mut val: serde_json::Value =
         serde_json::to_value(&*config).unwrap_or(serde_json::Value::Object(Default::default()));
     if let Some(obj) = val.as_object_mut() {
-        obj.insert(
-            "restart_required".to_string(),
-            serde_json::Value::Bool(restart_required),
-        );
+        obj.insert("api_key".to_string(), serde_json::Value::Null);
+        obj.insert("api_key_set".to_string(), state.api_key.is_some().into());
+        obj.insert("restart_required".to_string(), restart_required.into());
     }
 
     Response::builder()
@@ -961,30 +964,77 @@ pub async fn config_get(State(state): State<AppState>) -> impl IntoResponse {
         .unwrap()
 }
 
+/// Settings that decide who may call the daemon, plus the install-time data
+/// dir (it holds non-portable engine venvs). They change only in config.toml,
+/// so that access to the API can never be turned into more access.
+const FILE_ONLY_SETTINGS: &[&str] = &[
+    "api_key",
+    "trusted_networks",
+    "management_networks",
+    "unsafe_disable_auth",
+    "bind_address",
+    "cors_allowed_origins",
+    "allowed_hosts",
+    "data_dir",
+];
+
+/// Give `request` the current value of every file-only setting. A setting that
+/// is absent or null means "unchanged" (clients send back what `GET` returned);
+/// one with another value is an error, returned as its name.
+fn keep_file_only_settings(
+    request: &mut serde_json::Map<String, serde_json::Value>,
+    current: &crate::config::LmForgeConfig,
+) -> Result<(), &'static str> {
+    let current = serde_json::to_value(current).unwrap_or_default();
+    for name in FILE_ONLY_SETTINGS {
+        let requested = request.get(*name).filter(|value| !value.is_null());
+        if requested.is_some_and(|value| *value != current[*name]) {
+            return Err(name);
+        }
+        request.insert(name.to_string(), current[*name].clone());
+    }
+    Ok(())
+}
+
 /// `POST /lf/config` — Update the current LMForge config
 pub async fn config_update(
     State(state): State<AppState>,
     body: axum::body::Bytes,
 ) -> impl IntoResponse {
-    let mut req: crate::config::LmForgeConfig = match serde_json::from_slice(&body) {
+    let invalid = |e: serde_json::Error| {
+        Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({ "error": format!("Invalid config payload: {e}") }).to_string(),
+            ))
+            .unwrap()
+    };
+    // An object, and nothing else: serde would also accept an array as a config
+    // with default values, which would reset the file-only settings.
+    let mut body: serde_json::Map<String, serde_json::Value> = match serde_json::from_slice(&body) {
         Ok(v) => v,
-        Err(e) => {
-            return Response::builder()
-                .status(StatusCode::BAD_REQUEST)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(format!(
-                    r#"{{"error":"Invalid config payload: {}"}}"#,
-                    e
-                )))
-                .unwrap();
-        }
+        Err(e) => return invalid(e),
+    };
+    if let Err(name) = keep_file_only_settings(&mut body, &*state.config.read().await) {
+        let error = serde_json::json!({ "error": {
+            "message": format!("'{name}' can only be changed in config.toml."),
+            "type": "forbidden",
+            "param": name,
+            "code": "auth_settings_read_only",
+        }});
+        return Response::builder()
+            .status(StatusCode::FORBIDDEN)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(error.to_string()))
+            .unwrap();
+    }
+    let req: crate::config::LmForgeConfig = match serde_json::from_value(body.into()) {
+        Ok(v) => v,
+        Err(e) => return invalid(e),
     };
 
-    // `data_dir` is fixed at install time and is not relocatable at runtime
-    // (it holds non-portable engine venvs). Force-preserve the existing value so
-    // a client cannot move it through this endpoint; only `lmforge init
-    // --data-dir` at install time may set it. `models_dir` stays changeable.
-    req.data_dir = state.config.read().await.data_dir.clone();
+    let req = req.with_paths_of(&*state.config.read().await);
 
     // Update in-memory state
     {

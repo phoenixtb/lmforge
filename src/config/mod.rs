@@ -55,6 +55,23 @@ pub struct LmForgeConfig {
     #[serde(default = "default_trusted_networks")]
     pub trusted_networks: Vec<String>,
 
+    /// CIDR ranges that may also manage the daemon without the `api_key`:
+    /// change settings, pull, switch and delete models, read logs. Applies
+    /// within `trusted_networks`. Defaults to this machine.
+    #[serde(default = "default_management_networks")]
+    pub management_networks: Vec<String>,
+
+    /// Origins (`https://host[:port]`) of web pages that may call the API, in
+    /// addition to the dashboard and the desktop app.
+    #[serde(default)]
+    pub cors_allowed_origins: Vec<String>,
+
+    /// Host names the daemon is reached by, in addition to IP addresses, this
+    /// machine's name and names that only exist locally. Guards against DNS
+    /// rebinding; requests with the `api_key` are not checked.
+    #[serde(default)]
+    pub allowed_hosts: Vec<String>,
+
     /// Escape hatch: when true, all requests are allowed without authentication
     /// regardless of `api_key` / `trusted_networks`. A loud warning is logged at
     /// startup. Intended for local development only.
@@ -183,6 +200,11 @@ pub fn default_trusted_networks() -> Vec<String> {
     ]
 }
 
+/// Default `management_networks`: this machine only.
+pub fn default_management_networks() -> Vec<String> {
+    vec!["127.0.0.0/8".to_string(), "::1/128".to_string()]
+}
+
 /// Returns the bootstrap path for LMForge's `config.toml`.
 ///
 /// This path is FIXED at `~/.lmforge/config.toml` regardless of `data_dir`.
@@ -282,6 +304,9 @@ impl Default for LmForgeConfig {
             data_dir: None,
             models_dir: None,
             trusted_networks: default_trusted_networks(),
+            management_networks: default_management_networks(),
+            cors_allowed_origins: Vec::new(),
+            allowed_hosts: Vec::new(),
             unsafe_disable_auth: false,
             resources: ResourceConfig::default(),
             orchestrator: OrchestratorConfig::default(),
@@ -367,6 +392,15 @@ impl LmForgeConfig {
         self.config_path
             .clone()
             .unwrap_or_else(bootstrap_config_path)
+    }
+
+    /// Take over where `running` was loaded from and its `--data-dir` override.
+    /// Neither is part of the serialised config, so one that arrived over the
+    /// API lacks them, and saving it would write to the default config file.
+    pub fn with_paths_of(mut self, running: &LmForgeConfig) -> Self {
+        self.config_path = running.config_path.clone();
+        self.data_dir_path = running.data_dir_path.clone();
+        self
     }
 
     /// Save current configuration to the bootstrap config path.
@@ -479,6 +513,21 @@ fn merge_config(base: LmForgeConfig, overlay: LmForgeConfig) -> LmForgeConfig {
             base.trusted_networks
         } else {
             overlay.trusted_networks
+        },
+        management_networks: if overlay.management_networks == default_management_networks() {
+            base.management_networks
+        } else {
+            overlay.management_networks
+        },
+        cors_allowed_origins: if overlay.cors_allowed_origins.is_empty() {
+            base.cors_allowed_origins
+        } else {
+            overlay.cors_allowed_origins
+        },
+        allowed_hosts: if overlay.allowed_hosts.is_empty() {
+            base.allowed_hosts
+        } else {
+            overlay.allowed_hosts
         },
         unsafe_disable_auth: overlay.unsafe_disable_auth || base.unsafe_disable_auth,
         resources: ResourceConfig {

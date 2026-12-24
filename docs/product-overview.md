@@ -233,7 +233,7 @@ curl http://localhost:11430/v1/chat/completions \
 
 **Why it matters:** Your AI server is not exposed by accident, and the inference engine you run is exactly the one that was published. Opening the API up to your network is deliberate.
 
-**Try it:** by default only your machine reaches the API. Network sharing is configured in `config.toml` (`api_key`, `trusted_networks`).
+**Try it:** by default only your machine reaches the API. Network sharing is configured in `config.toml` (`api_key`, `trusted_networks`). Other machines can run models but need the key to manage the daemon.
 
 ---
 

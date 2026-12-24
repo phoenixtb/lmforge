@@ -197,8 +197,7 @@ fn build_app_state(
     // surface focused on routing/handler behaviour rather than auth wiring.
     let auth_policy = Arc::new(lmforge::server::auth::AuthPolicy::from_config(
         None,
-        &[],
-        true,
+        &toml::from_str("unsafe_disable_auth = true").unwrap(),
     ));
     let concurrency = lmforge::server::concurrency::ConcurrencyLimit::new(0, 0);
     let router = lmforge::server::build_router(state, auth_policy, concurrency, 32 * 1024 * 1024);
@@ -733,7 +732,10 @@ async fn tc09_request_body_limit_enforced_and_configurable() {
     };
     spawn_fake_manager(port_map, cmd_rx);
 
-    let auth_policy = Arc::new(AuthPolicy::from_config(None, &[], true));
+    let auth_policy = Arc::new(AuthPolicy::from_config(
+        None,
+        &toml::from_str("unsafe_disable_auth = true").unwrap(),
+    ));
     let concurrency = ConcurrencyLimit::new(0, 0);
     let router = lmforge::server::build_router(state, auth_policy, concurrency, limit_bytes);
 
@@ -970,7 +972,10 @@ async fn tc14_model_list_resolves_relative_index_against_custom_models_dir() {
     };
     spawn_fake_manager(HashMap::new(), cmd_rx);
 
-    let auth_policy = Arc::new(AuthPolicy::from_config(None, &[], true));
+    let auth_policy = Arc::new(AuthPolicy::from_config(
+        None,
+        &toml::from_str("unsafe_disable_auth = true").unwrap(),
+    ));
     let concurrency = ConcurrencyLimit::new(0, 0);
     let router = lmforge::server::build_router(state, auth_policy, concurrency, 1024 * 1024);
 

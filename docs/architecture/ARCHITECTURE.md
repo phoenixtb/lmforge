@@ -44,7 +44,7 @@ flowchart LR
         subgraph MW["Middleware chain (tower layers, outer → inner)"]
             direction LR
             CORS["CORS"] --> BODY["DefaultBodyLimit<br/>32 MB default"]
-            BODY --> AUTH["Auth<br/>Bearer + CIDR<br/>trusted_networks"]
+            BODY --> AUTH["Auth<br/>route tier · key · networks<br/>Origin · Host"]
             AUTH --> CONC["Concurrency<br/>semaphore<br/>503 on overflow"]
             CONC --> MET["Metrics span<br/>(Prometheus)"]
         end
@@ -146,9 +146,9 @@ sequenceDiagram
     C->>CORS: POST /v1/chat/completions
     CORS->>BODY: pass
     BODY->>AUTH: pass (≤ 32 MB)
-    AUTH->>AUTH: CIDR ∈ trusted_networks?<br/>or Bearer = api_key?
+    AUTH->>AUTH: allowed for the route's tier?<br/>known Origin and Host?
     alt unauthorized
-        AUTH-->>C: 401 missing_or_invalid_api_key
+        AUTH-->>C: 401 / 403 with a code
     else authorized
         AUTH->>CONC: pass
         CONC->>CONC: try_acquire semaphore permit

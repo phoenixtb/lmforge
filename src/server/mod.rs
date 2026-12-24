@@ -9,6 +9,7 @@ pub mod metrics_api;
 pub mod native;
 pub mod ollama;
 pub mod openai;
+pub mod origin;
 pub mod proxy;
 pub mod rerank;
 pub mod responses;
@@ -287,10 +288,8 @@ fn load_error_response(status: axum::http::StatusCode, message: &str) -> Respons
 
 /// Build the full axum Router with all routes.
 ///
-/// `auth_policy` is wrapped in an Axum middleware layer that enforces the
-/// trusted_networks + Bearer token decision matrix on every route. The
-/// middleware itself short-circuits `/health` and `/metrics` so liveness
-/// probes and Prometheus scrapers don't need credentials.
+/// `auth_policy` is enforced by a middleware layer on every route, according to
+/// the tier the route has in [`api_routes`].
 ///
 /// `concurrency` caps in-flight requests; observe `lmforge_requests_total`
 /// with `status="503"` to detect saturation.
@@ -314,49 +313,13 @@ pub fn build_router(
         info!("No UI build found; /ui route disabled (set LMFORGE_UI_DIR or run from repo root)");
     }
 
-    let router = Router::new()
-        // Health
-        .route("/health", get(health::health))
-        // Prometheus metrics (auth-bypass at the middleware layer alongside /health)
-        .route("/metrics", get(metrics::metrics_handler))
-        // OpenAI-compatible endpoints
-        .route("/v1/chat/completions", post(openai::chat_completions))
-        .route("/v1/responses", post(responses::responses))
-        .route("/v1/completions", post(openai::completions))
-        .route("/v1/embeddings", post(openai::embeddings))
-        .route("/v1/rerank", post(rerank::rerank))
-        .route("/v1/models", get(openai::models))
-        .route("/v1/models/{id}", get(openai::model_get))
-        // Ollama-compatible endpoints
-        .route("/api/chat", post(ollama::chat))
-        .route("/api/generate", post(ollama::generate))
-        .route("/api/tags", get(ollama::tags))
-        // LMForge native endpoints
-        .route("/lf/metrics", get(metrics_api::metrics_digest))
-        .route("/lf/logs/list", get(logs_api::logs_list))
-        .route("/lf/logs/tail", get(logs_api::logs_tail))
-        .route("/lf/logs/stream", get(logs_api::logs_stream))
-        .route("/lf/status", get(native::status))
-        .route("/lf/status/stream", get(native::status_stream))
-        .route("/lf/hardware", get(native::hardware))
-        .route("/lf/engines", get(native::engines))
-        .route("/lf/sysinfo", get(sysinfo::sysinfo))
-        .route("/lf/model/list", get(native::model_list))
-        .route("/lf/model/switch", post(native::model_switch))
-        .route("/lf/model/pull", post(native::model_pull))
-        .route("/lf/model/unload", post(native::model_unload))
-        .route("/lf/errors/dismiss", post(native::dismiss_error))
-        .route("/lf/model/delete/{name}", delete(native::model_delete))
-        .route(
-            "/lf/config",
-            get(native::config_get).post(native::config_update),
-        )
-        .route("/lf/shutdown", post(native::shutdown))
-        .route("/lf/storage/apply", post(native::storage_apply))
-        .route("/lf/migration/cancel", post(native::migration_cancel))
-        .route("/lf/migration/retry", post(native::migration_retry))
-        .route("/lf/catalog", get(catalog::catalog_list))
-        .with_state(state);
+    let mut router = Router::new();
+    let mut tiers = auth::RouteTiers::default();
+    for route in api_routes() {
+        tiers.insert(route.method, route.path, route.tier);
+        router = router.route(route.path, route.handler);
+    }
+    let router = router.with_state(state);
 
     // Optional static dashboard mount. Only when a real ui/build directory
     // is present (env override, repo-relative path in dev, or copied into
@@ -373,7 +336,7 @@ pub fn build_router(
         // Layer order from inner to outer (last applied = outermost):
         //   1. metrics_layer  — observes status & latency for every authed request
         //   2. concurrency    — gates inflight count, returns 503 when saturated
-        //   3. auth_layer     — checks Bearer/CIDR before any work happens
+        //   3. auth_layer     — checks key, networks, Host and Origin before any work happens
         //   4. CORS           — outermost so preflight OPTIONS bypasses everything
         // Concurrency runs after auth (auth=cheap, no point burning a permit
         // on a request that will 401 anyway).
@@ -383,14 +346,120 @@ pub fn build_router(
             concurrency::limit_layer,
         ))
         .layer(axum::middleware::from_fn_with_state(
-            auth_policy,
+            auth::AuthState {
+                policy: auth_policy.clone(),
+                tiers: Arc::new(tiers),
+            },
             auth::auth_layer,
         ))
         // Body limit is applied OUTSIDE auth so a hostile client can't burn
         // the daemon's auth path with multi-GB upload attempts. Axum rejects
         // with 413 before the request even reaches our middleware stack.
         .layer(axum::extract::DefaultBodyLimit::max(max_body_bytes))
-        .layer(tower_http::cors::CorsLayer::permissive())
+        .layer(cors_layer(auth_policy))
+}
+
+/// Lets pages of the origins [`auth_layer`](auth::auth_layer) accepts read
+/// responses. Other pages get no CORS headers, so their preflights fail too.
+fn cors_layer(auth_policy: Arc<auth::AuthPolicy>) -> tower_http::cors::CorsLayer {
+    use axum::http::Method;
+    use tower_http::cors::{AllowHeaders, AllowOrigin, Any, CorsLayer};
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::predicate(move |origin, request| {
+            let host = origin::request_host(&request.headers, &request.uri);
+            origin
+                .to_str()
+                .is_ok_and(|origin| auth_policy.origins.allows_origin(origin, host))
+        }))
+        .allow_methods([Method::GET, Method::POST, Method::DELETE])
+        // `*` would not cover `Authorization`.
+        .allow_headers(AllowHeaders::mirror_request())
+        .expose_headers(Any)
+}
+
+/// One API route. The tier is part of the registration, so a route cannot be
+/// added without deciding who may call it.
+struct ApiRoute {
+    method: axum::http::Method,
+    path: &'static str,
+    tier: auth::Tier,
+    handler: axum::routing::MethodRouter<AppState>,
+}
+
+/// Every route of the HTTP API with its authorization tier.
+fn api_routes() -> Vec<ApiRoute> {
+    use auth::Tier::{Inference, Loopback, Management, Public};
+    use axum::http::Method;
+    let route = |method, path, tier, handler| ApiRoute {
+        method,
+        path,
+        tier,
+        handler,
+    };
+    let read = |path, tier, handler| route(Method::GET, path, tier, handler);
+    let send = |path, tier, handler| route(Method::POST, path, tier, handler);
+    vec![
+        read("/health", Public, get(health::health)),
+        read("/metrics", Public, get(metrics::metrics_handler)),
+        // OpenAI-compatible
+        send(
+            "/v1/chat/completions",
+            Inference,
+            post(openai::chat_completions),
+        ),
+        send("/v1/responses", Inference, post(responses::responses)),
+        send("/v1/completions", Inference, post(openai::completions)),
+        send("/v1/embeddings", Inference, post(openai::embeddings)),
+        send("/v1/rerank", Inference, post(rerank::rerank)),
+        read("/v1/models", Inference, get(openai::models)),
+        read("/v1/models/{id}", Inference, get(openai::model_get)),
+        // Ollama-compatible
+        send("/api/chat", Inference, post(ollama::chat)),
+        send("/api/generate", Inference, post(ollama::generate)),
+        read("/api/tags", Inference, get(ollama::tags)),
+        // LMForge native: state
+        read("/lf/metrics", Inference, get(metrics_api::metrics_digest)),
+        read("/lf/status", Inference, get(native::status)),
+        read("/lf/status/stream", Inference, get(native::status_stream)),
+        read("/lf/hardware", Inference, get(native::hardware)),
+        read("/lf/engines", Inference, get(native::engines)),
+        read("/lf/sysinfo", Inference, get(sysinfo::sysinfo)),
+        read("/lf/model/list", Inference, get(native::model_list)),
+        read("/lf/catalog", Inference, get(catalog::catalog_list)),
+        read("/lf/config", Inference, get(native::config_get)),
+        // LMForge native: logs quote prompts and paths
+        read("/lf/logs/list", Management, get(logs_api::logs_list)),
+        read("/lf/logs/tail", Management, get(logs_api::logs_tail)),
+        read("/lf/logs/stream", Management, get(logs_api::logs_stream)),
+        // LMForge native: changes
+        send("/lf/config", Management, post(native::config_update)),
+        send("/lf/model/switch", Management, post(native::model_switch)),
+        send("/lf/model/pull", Management, post(native::model_pull)),
+        send("/lf/model/unload", Management, post(native::model_unload)),
+        route(
+            Method::DELETE,
+            "/lf/model/delete/{name}",
+            Management,
+            delete(native::model_delete),
+        ),
+        send(
+            "/lf/errors/dismiss",
+            Management,
+            post(native::dismiss_error),
+        ),
+        send("/lf/storage/apply", Management, post(native::storage_apply)),
+        send(
+            "/lf/migration/cancel",
+            Management,
+            post(native::migration_cancel),
+        ),
+        send(
+            "/lf/migration/retry",
+            Management,
+            post(native::migration_retry),
+        ),
+        send("/lf/shutdown", Loopback, post(native::shutdown)),
+    ]
 }
 
 /// Locate the SvelteKit static build for the dashboard.
@@ -439,6 +508,52 @@ mod tests {
     /// Use a guard to serialise env-var mutation across tests; cargo runs
     /// tests in parallel and `set_var` is process-global.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// The tiers are an HTTP contract (docs/contracts/http-auth.md): a change
+    /// here is a change there.
+    #[test]
+    fn every_registered_route_has_the_documented_tier() {
+        let mut actual: Vec<String> = api_routes()
+            .iter()
+            .filter(|r| !r.path.starts_with("/v1/") && !r.path.starts_with("/api/"))
+            .map(|r| format!("{:?} {} {}", r.tier, r.method, r.path))
+            .collect();
+        actual.sort();
+        assert_eq!(
+            actual,
+            [
+                "Inference GET /lf/catalog",
+                "Inference GET /lf/config",
+                "Inference GET /lf/engines",
+                "Inference GET /lf/hardware",
+                "Inference GET /lf/metrics",
+                "Inference GET /lf/model/list",
+                "Inference GET /lf/status",
+                "Inference GET /lf/status/stream",
+                "Inference GET /lf/sysinfo",
+                "Loopback POST /lf/shutdown",
+                "Management DELETE /lf/model/delete/{name}",
+                "Management GET /lf/logs/list",
+                "Management GET /lf/logs/stream",
+                "Management GET /lf/logs/tail",
+                "Management POST /lf/config",
+                "Management POST /lf/errors/dismiss",
+                "Management POST /lf/migration/cancel",
+                "Management POST /lf/migration/retry",
+                "Management POST /lf/model/pull",
+                "Management POST /lf/model/switch",
+                "Management POST /lf/model/unload",
+                "Management POST /lf/storage/apply",
+                "Public GET /health",
+                "Public GET /metrics",
+            ]
+        );
+        for r in api_routes() {
+            if r.path.starts_with("/v1/") || r.path.starts_with("/api/") {
+                assert_eq!(r.tier, auth::Tier::Inference, "{}", r.path);
+            }
+        }
+    }
 
     #[test]
     fn keep_alive_accepts_durations_and_whole_seconds() {

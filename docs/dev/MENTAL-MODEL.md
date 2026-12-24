@@ -46,7 +46,7 @@ curl http://127.0.0.1:11530/v1/chat/completions -H 'Content-Type: application/js
 | Daemon doesn't come up | `lmforge start --foreground` output; `<data_dir>/logs/daemon.out.log` / `daemon.err.log` (service stdout/stderr) |
 | A model fails to load or the engine dies | `GET /lf/status` → `last_errors` ([ADR-003](../architecture/ADR-003-last-errors-surface.md)); `lmforge logs --engine --component <model>` → `logs/engine-<model>.stderr.log` |
 | Wrong engine or variant selected | `lmforge doctor` (installed variants, active one, runtime hints) |
-| 401 from a client | `trusted_networks` / `api_key` in `config.toml` ([README: auth model](../../README.md#auth-model-in-two-sentences)) |
+| 401 or 403 from a client | the `code` in the response, explained in [http-auth.md](../contracts/http-auth.md) |
 | Daemon-side errors in general | `lmforge logs [-f]` → `logs/lmforge.log*` (daily rolling) |
 
 ## 2. System map
@@ -84,7 +84,7 @@ flowchart LR
 
 | From → to | Protocol | Why this one |
 |---|---|---|
-| Clients → daemon | HTTP/JSON on `127.0.0.1:11430` by default; `bind_address` widens it | one stable API regardless of engine; auth = `trusted_networks` CIDRs or Bearer `api_key` (`src/server/auth.rs`) |
+| Clients → daemon | HTTP/JSON on `127.0.0.1:11430` by default; `bind_address` widens it | one stable API regardless of engine; who may call what: §3 Security |
 | Daemon → engines | HTTP to child processes on loopback ports (`base_engine_port` = API port + 1, `src/engine/process_pool.rs`) | engines keep their own servers; the daemon proxies and supervises instead of linking them |
 | Daemon → UI (live state) | SSE `GET /lf/status/stream` in the browser; the Tauri shell polls and re-emits as `lf:status` events | push for state changes, poll only for liveness |
 | Daemon → HF / GitHub / R2 | HTTPS downloads. Engine artifacts are sha256-verified against pins compiled into the binary (`data/engines/llamacpp/`); LFS weight files against the sha256 Hugging Face publishes (`src/model/downloader.rs`) | reproducible engine installs; a changed artifact must get a new name (§9) |
@@ -151,6 +151,39 @@ the same path on each model load.
 
 `log_level`, `default_chat_model`, `default_embed_model` and the memory and disk limits in `[resources]` are parsed
 but nothing reads them; the template lists them as without effect.
+
+### Security
+
+The idea to own: a trusted address is not a trusted caller. A web page runs on a trusted machine, and a LAN device that
+may run models should not reconfigure the daemon. So a request is judged on four things: the route's tier, the
+client's network or key, the page it came from (`Origin`) and the name it used (`Host`). Rules and codes:
+[http-auth.md](../contracts/http-auth.md); reasons: [ADR-011](../architecture/ADR-011-api-authorization-tiers.md).
+
+```mermaid
+flowchart LR
+    R[request] --> T{tier}
+    T -- public --> OK[handler]
+    T -- other --> O{Origin absent or known?}
+    O -- no --> E1[403 origin_not_allowed]
+    O -- yes --> L{loopback tier<br/>from elsewhere?}
+    L -- yes --> E2[403 loopback_only]
+    L -- no --> K{valid key?}
+    K -- yes --> OK
+    K -- no --> N{networks allow the tier?}
+    N -- no --> E3[401]
+    N -- yes --> H{Host known?}
+    H -- no --> E4[403 host_not_allowed]
+    H -- yes --> OK
+```
+
+| File | Role |
+|---|---|
+| `src/server/mod.rs` | `api_routes`: every route with its tier; `cors_layer` |
+| `src/server/auth.rs` | `AuthPolicy::check`, `RouteTiers`, `Denial` (status, code, message) |
+| `src/server/origin.rs` | which `Origin` and `Host` values are accepted |
+| `src/server/native.rs` | `config_get` hides the key; `keep_file_only_settings` protects the settings above |
+
+The middleware is added with `Router::layer`, which runs it after routing; that is how it knows the matched route.
 
 ## 4. Flows
 
@@ -295,6 +328,11 @@ daemon answers `/health`.
 | Leftover engines of this instance are still cleaned up | `startup_kills_its_own_leftover_engine`, `a_recorded_process_using_the_data_dir_is_owned` |
 | `~/.lmforge` does not claim processes of `~/.lmforge-dev` | `a_directory_whose_name_only_starts_like_ours_is_not_owned` |
 | Every llama.cpp wording for an over-long input becomes 400 `input_too_long` | `an_embedding_over_the_context_is_reported_as_input_too_long`, `a_pair_over_the_context_is_reported_as_input_too_long`, `llama_server_oversize_errors_are_recognised` |
+| A LAN client can run models but not manage or stop the daemon without the key | `lan_client_may_run_models_and_read_state_without_key`, `lan_client_needs_key_for_management`, `shutdown_is_refused_to_other_machines_even_with_the_key` |
+| A web page of another origin can neither read from the daemon nor change it | `only_known_pages_may_read_responses`, `text_plain_post_from_a_foreign_page_is_refused_and_changes_nothing` |
+| DNS rebinding does not get around that | `a_rebound_domain_cannot_read_anything_without_the_key` |
+| The API never returns the key and cannot widen access to itself | `config_get_never_returns_the_api_key`, `config_post_cannot_change_who_may_call_the_daemon` |
+| Saving settings writes to the config file the daemon loaded | `config_round_trip_changes_the_setting_and_keeps_the_key` |
 
 ## 8. Decisions index
 
@@ -310,11 +348,11 @@ daemon answers `/health`.
 | "Pool" is a residency strategy, not a subsystem | [ADR-008](../architecture/ADR-008-pool-residency.md) |
 | Low-VRAM discrete GPU admission and offload | [ADR-009](../architecture/proposals/ADR-009-low-vram-discrete-admission.md) (proposed) |
 | The Linux user service starts at boot via systemd linger, enabled without sudo when polkit allows | [ADR-010](../architecture/ADR-010-linux-service-starts-at-boot.md) |
+| Routes have authorization tiers; `Origin` and `Host` are checked; access settings change only in the file | [ADR-011](../architecture/ADR-011-api-authorization-tiers.md) |
 | Versions are pinned and recorded; upgrades are separate changes | [versions.md](../versions.md) |
 
 **Open decisions**
 
-- Authorization tiers: inference vs management routes; browser `Origin`/`Host` checks.
 - Desktop and browser UI connecting to remote daemons; where API keys are held.
 - Separate admin key from inference key.
 - Built-in TLS versus a documented reverse proxy or tailnet.
@@ -327,6 +365,7 @@ daemon answers `/health`.
 | A new Rust release turns `main` red with no code change | new clippy lints fire on code that used to pass; CI used to install the latest stable | the compiler is pinned in `rust-toolchain.toml`; upgrade it deliberately and fix new lints in the same change |
 | `swiftc` ignores `MACOSX_DEPLOYMENT_TARGET` | it targets the build host's OS unless given `-target`, so the GPU probe silently required the build machine's macOS | `build.rs` derives `-target` from the variable (default 12.0, the probe's API floor); check with `vtool -show-build` |
 | A headless Linux host has no API after reboot | the user unit runs only while the user's service manager does, which needs a login session unless linger is on | `lmforge service status` shows `Linger`; run the printed `sudo loginctl enable-linger <user>` |
+| A test writes to the developer's real `~/.lmforge` | code that builds an `LmForgeConfig` without `config_path` falls back to the default file, so `save()` lands there | point `LMFORGE_CONFIG` and `LMFORGE_DATA_DIR` at a temp dir in every test binary that can reach `save()`, as `tests/access_control.rs` and `tests/storage_apply.rs` do |
 | A PID file names a process that is not LMForge's | PID files survive a crash or power cut and PIDs are reused; services started at boot get nearly the same PIDs every time, so the file can even name the new daemon itself | never kill on a PID file alone: `util::pid_file::owned_process` also requires that it is another process, older than the file, with a command line of this instance |
 | A Homebrew formula prompt aborts `lmforge init` on macOS | `brew install` runs with a closed stdin, and oMLX ≥ 0.8 asks whether to skip its custom kernels | answer reviewed prompts per engine with `brew_install_answer` in `data/engines.toml`; never answer blindly |
 | Republishing an engine tarball under the same name breaks existing installs | sha256 pins are compiled into each released binary (`data/engines/llamacpp/variants-manifest.json`, `SHA256SUMS`) | bump `bundle_revision` in `scripts/llamacpp-cuda/variants.conf` (publishes as `<tag>rN`); `publish-r2.sh` and the CUDA workflow refuse to overwrite a key |
@@ -337,6 +376,7 @@ daemon answers `/health`.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-25 | PR-04 | Routes have authorization tiers; `Origin` and `Host` checks; `/lf/config` hides the key and refuses access settings; settings saved over the API go to the loaded config file |
 | 2026-12-25 | PR-03a | Stale PID files no longer get unrelated processes killed; look-alike data dirs are told apart; b9861's context-size error maps to `input_too_long`; a fractional `keep_alive` is a 400 |
 | 2026-12-25 | PR-03 | `init` writes a commented default `config.toml` when there is none; `[speculative]` is read from the loaded config file instead of `<data_dir>/config.toml` |
 | 2026-12-23 | PR-02 | Linux service starts at boot: `service install` enables systemd linger without sudo or prints the one admin command; status, doctor and installer report it |

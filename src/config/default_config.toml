@@ -23,9 +23,22 @@ schema_version = 2
 # Set to [] to require the key from every client, this machine included.
 #trusted_networks = ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10"]
 
-# Key for clients outside trusted_networks, sent as `Authorization: Bearer <key>`. Unset: they are rejected.
+# Key for all other clients, sent as `Authorization: Bearer <key>`. Unset: they are rejected.
 # LMFORGE_API_KEY wins and keeps the key out of this file.
 #api_key = "change-me"
+
+# Clients that may also manage the daemon without the key: change settings, pull, switch and delete models, read
+# logs. Default: this machine. They must be in trusted_networks too. A daemon in Docker sees its host as the bridge
+# network, for example "172.17.0.0/16".
+#management_networks = ["127.0.0.0/8", "::1/128"]
+
+# Web pages that may call the API, besides the dashboard and the desktop app. Example: ["https://tools.example.com"]
+#cors_allowed_origins = []
+
+# DNS names this daemon is reached by. IP addresses, this machine's name, single-word names and names ending in
+# .local, .internal or .localhost always work; any other name needs an entry here or the key.
+# Example: ["llm.example.com"]
+#allowed_hosts = []
 
 # Turns authentication off for every client. Local development only.
 #unsafe_disable_auth = false
