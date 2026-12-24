@@ -59,6 +59,7 @@ scratch/
 ui/node_modules/
 ui/.svelte-kit/
 ui/build/
+ui/build-web/
 ui/dist/
 
 # ── Release artifacts (local packaging) ───────────────────────────────────────

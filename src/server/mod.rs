@@ -26,7 +26,7 @@ use futures::StreamExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use tokio::sync::RwLock;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::engine::adapter::EngineAdapterInstance;
 use crate::engine::manager::{EngineState, ManagerCommand, ModelHandle};
@@ -309,6 +309,13 @@ pub fn build_router(
     let ui_dir = resolve_ui_dir();
     if let Some(d) = &ui_dir {
         info!(ui_dir = %d.display(), "Serving dashboard UI at /ui");
+        if !is_built_for_ui(d) {
+            warn!(
+                ui_dir = %d.display(),
+                "This dashboard bundle was not built for /ui and will show a blank page; \
+                 build it with `npm run build:web`"
+            );
+        }
     } else {
         info!("No UI build found; /ui route disabled (set LMFORGE_UI_DIR or run from repo root)");
     }
@@ -466,8 +473,8 @@ fn api_routes() -> Vec<ApiRoute> {
 ///
 /// Resolution order:
 ///   1. `LMFORGE_UI_DIR` env var (used by the Docker image to point at
-///      `/usr/local/share/lmforge/ui` after the multi-stage `npm run build`).
-///   2. `$CARGO_MANIFEST_DIR/ui/build` for `cargo run` from the repo root.
+///      `/usr/local/share/lmforge/ui` after the multi-stage `npm run build:web`).
+///   2. `$CARGO_MANIFEST_DIR/ui/build-web` for `cargo run` from the repo root.
 ///
 /// Returns `None` when neither path resolves to a directory containing
 /// `index.html` — the `/ui` route is then skipped entirely so the daemon
@@ -481,11 +488,17 @@ pub fn resolve_ui_dir() -> Option<std::path::PathBuf> {
     }
     let dev = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("ui")
-        .join("build");
+        .join("build-web");
     if dev.join("index.html").is_file() {
         return Some(dev);
     }
     None
+}
+
+/// Whether the bundle in `dir` loads its files from `/ui`. The desktop app's
+/// bundle (`npm run build`) loads them from the root, where the daemon has none.
+fn is_built_for_ui(dir: &std::path::Path) -> bool {
+    std::fs::read_to_string(dir.join("index.html")).is_ok_and(|html| html.contains("\"/ui/_app/"))
 }
 
 /// Resolve the effective request body cap in bytes from config + env.
@@ -508,6 +521,20 @@ mod tests {
     /// Use a guard to serialise env-var mutation across tests; cargo runs
     /// tests in parallel and `set_var` is process-global.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn a_bundle_built_for_the_root_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = |base: &str| {
+            let html =
+                format!(r#"<script>import("{base}/_app/immutable/entry/start.js")</script>"#);
+            std::fs::write(dir.path().join("index.html"), html).unwrap();
+        };
+        index("");
+        assert!(!is_built_for_ui(dir.path()));
+        index("/ui");
+        assert!(is_built_for_ui(dir.path()));
+    }
 
     /// The tiers are an HTTP contract (docs/contracts/http-auth.md): a change
     /// here is a change there.

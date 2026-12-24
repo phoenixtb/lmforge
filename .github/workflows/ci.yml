@@ -85,6 +85,30 @@ jobs:
       - name: CUDA bundle dependency gate self-test
         run: bash scripts/llamacpp-cuda/test-check-bundle-deps.sh
 
+  # ── Dashboard: types, component tests, and both bundles ───────────────────
+  dashboard:
+    name: Dashboard
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: ui/package-lock.json
+
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check
+      - run: npm test
+      - name: Build for the desktop app
+        run: npm run build
+      - name: Build for the daemon (/ui)
+        run: npm run build:web
+
   # ── Core unit + integration tests (macOS + Linux + Windows) ───────────────
   test:
     name: Tests — ${{ matrix.os }}

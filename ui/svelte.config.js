@@ -5,13 +5,20 @@
 import adapter from "@sveltejs/adapter-static";
 import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 
+// The desktop app loads the bundle from the root of its own origin; the daemon
+// serves it under /ui. A single-page bundle holds absolute URLs, so each needs
+// its own build. `npm run build:web` sets this variable.
+const web = process.env.LMFORGE_UI_TARGET === "web";
+
 /** @type {import('@sveltejs/kit').Config} */
 const config = {
   preprocess: vitePreprocess(),
   kit: {
     adapter: adapter({
+      pages: web ? "build-web" : "build",
       fallback: "index.html",
     }),
+    paths: { base: web ? "/ui" : "" },
   },
 };
 

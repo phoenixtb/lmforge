@@ -1,5 +1,6 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
+  import { resolve } from '$app/paths';
   import { onMount, onDestroy } from 'svelte';
   import { statusStore, isOnline } from '$lib/stores/status';
   import { hardwareStore } from '$lib/stores/hardware';
@@ -222,7 +223,7 @@
             <div class="ei">🧩</div>
             <p class="et">No model processes running</p>
             <p class="ed">Models load on first request and stay warm in VRAM.<br>
-              <a href="/models" onclick={(e)=>{e.preventDefault();goto('/models');}}>Open Library →</a>
+              <a href={resolve('/models')} onclick={(e)=>{e.preventDefault();goto(resolve('/models'));}}>Open Library →</a>
             </p>
           </div>
         {:else}

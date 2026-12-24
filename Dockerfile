@@ -21,8 +21,8 @@ WORKDIR /ui
 COPY ui/package.json ui/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY ui/ ./
-# adapter-static writes the bundle to /ui/build
-RUN npm run build
+# The bundle for /ui goes to /ui/build-web
+RUN npm run build:web
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Stage 1 — build the lmforge binary
@@ -102,7 +102,7 @@ COPY --from=builder /usr/local/bin/lmforge /usr/local/bin/lmforge
 # Dashboard static bundle. Mounted at /ui by the daemon when LMFORGE_UI_DIR
 # resolves to a directory containing index.html. Path matches the env var
 # below — change both together.
-COPY --from=ui-builder /ui/build /usr/local/share/lmforge/ui
+COPY --from=ui-builder /ui/build-web /usr/local/share/lmforge/ui
 ENV LMFORGE_UI_DIR=/usr/local/share/lmforge/ui
 
 # Persistent state mount point. Models, logs, hardware probe, models.json,
