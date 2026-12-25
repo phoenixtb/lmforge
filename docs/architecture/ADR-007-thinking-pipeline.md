@@ -164,6 +164,11 @@ oMLX + llama.cpp; SGLang/vLLM are opt-in, not first-class):
   or stalled Call-1 can neither hang the stream nor balloon memory. Tripping the cap
   is treated as `length` so Call-2 still recovers an answer. `[DONE]` now stops the
   whole accumulator (was inner-loop only).
+- **Limits that keep the answer** (v0.3.0). The budget is lowered to what the loaded
+  context can hold next to the prompt and an answer (llama-server only). In a
+  non-streaming chat, thinking also stops after 90 s; Call-2 then answers from the
+  reasoning so far. Without either, a machine with no GPU spent the whole context or
+  the whole request timeout on thinking and returned an error.
 - **Ollama native-reasoning dedup parity (Fix #5a).** `/api/chat` streaming now
   routes native-reasoning oMLX models through `proxy_stream_dedup_native_reasoning`,
   matching the OpenAI path; previously the truncation echo could reach

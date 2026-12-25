@@ -316,6 +316,7 @@ daemon answers `/health`.
 | Existing installs fetch a rebuilt bundle exactly once | `install_short_circuits_only_when_tag_and_revision_match` |
 | One dropped connection between the thinking and answer requests does not fail a chat request, streaming or not | `non_streaming_call2_answers_after_one_dropped_connection`, `call2_transport_error_after_retry_still_emits_terminal_finish_reason` |
 | Thinking never uses up the context the answer needs, whatever budget is asked for | `tests/thinking_budget_context.rs` |
+| Slow thinking in a non-streaming chat ends after 90 s and is answered; an answer that has begun is not cut off | `thinking_that_runs_out_of_time_ends_like_an_exhausted_budget`, `an_answer_that_has_begun_is_not_cut_off_by_the_thinking_time_limit` |
 | An engine killed by the loader reports the missing library and its package as `user_error` | `health_wait_reports_missing_library_when_engine_exits_127`, `early_exit_with_loader_error_is_a_typed_missing_library` |
 | A loader line left in the appended log by an earlier run does not misclassify a later failure | `loader_line_from_an_earlier_run_does_not_classify_a_non_127_exit` |
 | A missing library never triggers the spec-off retry or a broken-pair record | `spec_off_retry_only_for_an_untyped_early_crash_with_spec_on` |
@@ -387,6 +388,7 @@ daemon answers `/health`.
 | 2026-12-25 | PR-05 | v0.3.0 release notes complete; oMLX 0.8.9 is the validated version; the installers print an upgrade command that works (`curl … \| LMFORGE_UPGRADE=1 bash`) |
 | 2026-12-25 | PR-05a | Thinking chats keep their answer: the thinking budget is lowered to fit the loaded context (llama.cpp), and the non-streaming path retries a dropped answer request once |
 | 2026-12-25 | PR-05b | The E2E thinking gate finds `lmforge` in the installer's folders, so it also runs right after a first install |
+| 2026-12-25 | PR-05c | Non-streaming chats: thinking stops after 90 s and the answer follows; the total limit is 300 s, as without thinking (was 120 s) |
 | 2026-12-25 | PR-04b | The container image builds again, stays up, and runs the pinned llama.cpp from the image; CI builds and tests it |
 | 2026-12-25 | PR-04a | The dashboard loads at `/ui`: a separate web bundle with base path `/ui`; dashboard checks, tests and browser tests run in CI |
 | 2026-12-25 | PR-04 | Routes have authorization tiers; `Origin` and `Host` checks; `/lf/config` hides the key and refuses access settings; settings saved over the API go to the loaded config file |

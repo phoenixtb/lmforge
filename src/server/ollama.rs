@@ -170,7 +170,7 @@ pub async fn chat(State(state): State<AppState>, body: Bytes) -> impl IntoRespon
     } else if has_think {
         // Non-streaming + think: assemble stream internally, then translate to Ollama format
         match tokio::time::timeout(
-            std::time::Duration::from_secs(120),
+            proxy::NON_STREAM_TIMEOUT,
             proxy::proxy_request_assembling_stream(
                 &client,
                 engine_port,
@@ -197,7 +197,7 @@ pub async fn chat(State(state): State<AppState>, body: Bytes) -> impl IntoRespon
                 .status(StatusCode::GATEWAY_TIMEOUT)
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
-                    r#"{"error":{"message":"Inference timed out after 120 seconds","type":"server_error"}}}"#,
+                    r#"{"error":{"message":"Inference timed out after 300 seconds","type":"server_error"}}"#,
                 ))
                 .unwrap(),
         }

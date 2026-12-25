@@ -8,10 +8,18 @@ use tracing::{debug, error, info, warn};
 
 use crate::server::thinking::ThinkSplitter;
 
+/// Longest a non-streaming request may take, thinking included.
+pub const NON_STREAM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Longest the thinking phase of a non-streaming chat may take. On a machine
+/// without a GPU the token budget alone can take minutes; stopping here leaves
+/// time for the answer (Windows E2E 2026-12-25: 504 with nothing to show).
+const THINKING_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(90);
+
 /// Shared HTTP client for proxying to the engine backend
 pub fn build_proxy_client() -> Client {
     Client::builder()
-        .timeout(std::time::Duration::from_secs(300)) // 5 min for long inference
+        .timeout(NON_STREAM_TIMEOUT)
         .pool_max_idle_per_host(10)
         // llama-server (cpp-httplib) drops idle keep-alive sockets after 5 s;
         // reusing one it already closed fails the send. Expire ours first.
@@ -1012,11 +1020,14 @@ fn call1_finished_with_answer(finish_reason: Option<&str>, has_content: bool) ->
 ///   - Returns (reasoning_buf, content_buf, completion_id, model_name, finish_reason).
 ///   - `finish_reason == "length"` means the thinking budget was exhausted → trigger Call 2.
 ///   - Any other finish_reason (e.g. "stop") means the model finished naturally.
+///   - With `thinking_time_limit`, thinking that is still going then ends as
+///     `"length"`; returning drops the connection, which stops the engine.
 async fn stream_call1_accumulate(
     resp: reqwest::Response,
     thinking_budget: u32,
     tx: Option<tokio::sync::mpsc::Sender<Bytes>>,
     inline_think: bool,
+    thinking_time_limit: Option<std::time::Duration>,
 ) -> Result<
     (
         String,         // reasoning_buf
@@ -1060,8 +1071,22 @@ async fn stream_call1_accumulate(
     const CALL1_MAX_DATA_LINES: usize = 16384;
     const CALL1_MAX_TOTAL_BYTES: usize = 1024 * 1024; // 1 MB reasoning+content
     let mut data_line_count: usize = 0;
+    let started = tokio::time::Instant::now();
 
     'outer: loop {
+        // Only thinking is cut short: once the answer has begun, let it finish.
+        if thinking_time_limit.is_some_and(|limit| started.elapsed() >= limit)
+            && !reasoning_buf.is_empty()
+            && content_buf.is_empty()
+        {
+            info!(
+                elapsed_secs = started.elapsed().as_secs(),
+                reasoning_len = reasoning_buf.len(),
+                "Thinking time limit reached — asking for the answer now"
+            );
+            finish_reason = Some("length".to_string());
+            break;
+        }
         let next = match tokio::time::timeout(STREAM_IDLE_TIMEOUT, stream.next()).await {
             Ok(n) => n,
             Err(_) => {
@@ -1348,6 +1373,7 @@ pub async fn proxy_stream_with_thinking_budget(
         thinking_budget,
         tx_opt,
         inline_think,
+        None,
     ));
 
     let original_body_c = original_body.clone();
@@ -1752,9 +1778,15 @@ pub async fn proxy_nonstream_with_thinking_budget(
     }
 
     let (reasoning_buf, content_buf_call1, completion_id, model_name, finish_reason) =
-        stream_call1_accumulate(resp1, thinking_budget, None, inline_think)
-            .await
-            .map_err(|e| (500u16, e))?;
+        stream_call1_accumulate(
+            resp1,
+            thinking_budget,
+            None,
+            inline_think,
+            Some(THINKING_TIME_LIMIT),
+        )
+        .await
+        .map_err(|e| (500u16, e))?;
 
     // Natural finish — assemble from call-1 only
     if finish_reason.as_deref() != Some("length") {
@@ -1852,7 +1884,7 @@ pub async fn proxy_nonstream_with_thinking_budget(
     // Accumulate Call 2 content. Call-2 runs with enable_thinking:false so it
     // should emit plain answer content; inline_think is harmless (no tags to split).
     let (_, content_buf_call2, comp_id2, model2, finish2) =
-        stream_call1_accumulate(resp2, u32::MAX, None, inline_think)
+        stream_call1_accumulate(resp2, u32::MAX, None, inline_think, None)
             .await
             .map_err(|e| (500u16, e))?;
 
@@ -2440,6 +2472,61 @@ mod tests {
             serde_json::from_str(result.strip_prefix("data: ").unwrap()).unwrap();
         assert_eq!(parsed["choices"][0]["delta"]["content"], "The answer is 4");
         assert!(parsed["choices"][0]["delta"]["reasoning_content"].is_null());
+    }
+
+    // ── stream_call1_accumulate: time limit ──────────────────────────────────
+    /// Serves `head`, then repeats `tail` for as long as the client reads.
+    async fn spawn_sse(head: &'static str, tail: &'static str) -> reqwest::Response {
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::get(move || async move {
+                let first = futures::stream::iter([head]);
+                let rest = futures::stream::repeat(tail).take(if tail.is_empty() {
+                    0
+                } else {
+                    usize::MAX
+                });
+                Body::from_stream(first.chain(rest).map(Ok::<_, std::io::Error>))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        build_proxy_client().get(url).send().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn thinking_that_runs_out_of_time_ends_like_an_exhausted_budget() {
+        let thought = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm \"}}]}\n\n";
+        let resp = spawn_sse(thought, thought).await;
+        let limit = Some(std::time::Duration::from_millis(20));
+        let (reasoning, content, _, _, finish) =
+            stream_call1_accumulate(resp, 2048, None, true, limit)
+                .await
+                .unwrap();
+        assert!(reasoning.starts_with("hm "));
+        assert_eq!(content, "");
+        assert_eq!(finish.as_deref(), Some("length"));
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_has_begun_is_not_cut_off_by_the_thinking_time_limit() {
+        let resp = spawn_sse(
+            concat!(
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"five \"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"cents\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            ),
+            "",
+        )
+        .await;
+        let limit = Some(std::time::Duration::ZERO);
+        let (_, content, _, _, finish) = stream_call1_accumulate(resp, 2048, None, true, limit)
+            .await
+            .unwrap();
+        assert_eq!(content, "five cents");
+        assert_eq!(finish.as_deref(), Some("stop"));
     }
 
     // ── thinking_budget_for_context ──────────────────────────────────────────
