@@ -389,11 +389,11 @@ pub async fn chat_completions(State(state): State<AppState>, body: Bytes) -> imp
         // Non-streaming + thinking routing:
         //   1. think + budget + supported engine → two-call orchestrator
         //   2. think, no budget (or unsupported engine) → assembling-stream fallback
-        // Hard 120-second timeout prevents runaway reasoning from blocking.
+        // The timeout stops a runaway request; thinking has its own, shorter limit.
         let result = match (can_use_budget, thinking_budget) {
             (true, Some(budget)) => {
                 tokio::time::timeout(
-                    std::time::Duration::from_secs(120),
+                    proxy::NON_STREAM_TIMEOUT,
                     proxy::proxy_nonstream_with_thinking_budget(
                         &client,
                         engine_port,
@@ -417,7 +417,7 @@ pub async fn chat_completions(State(state): State<AppState>, body: Bytes) -> imp
                     }
                 };
                 tokio::time::timeout(
-                    std::time::Duration::from_secs(120),
+                    proxy::NON_STREAM_TIMEOUT,
                     proxy::proxy_request_assembling_stream(
                         &client,
                         engine_port,
@@ -443,7 +443,7 @@ pub async fn chat_completions(State(state): State<AppState>, body: Bytes) -> imp
                 .status(StatusCode::GATEWAY_TIMEOUT)
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
-                    r#"{"error":{"message":"Inference timed out after 120 seconds","type":"server_error","param":null,"code":null}}"#,
+                    r#"{"error":{"message":"Inference timed out after 300 seconds","type":"server_error","param":null,"code":null}}"#,
                 ))
                 .unwrap(),
         }

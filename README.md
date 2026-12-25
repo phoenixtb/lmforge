@@ -584,7 +584,7 @@ deployment.
 | 413 | (axum default body) | Request body > `max_request_body_mb` (default 32 MB). Compress images, reduce DPI, or raise via `LMFORGE_MAX_BODY_MB`. |
 | 503 | `concurrency_limit` | At capacity — back off (`Retry-After: 1`) and retry. |
 | 503 | (no code) | Engine starting / model loading. /health distinguishes the two. |
-| 504 | (server) | Inference exceeded the 120 s wall-clock guard (thinking-mode runaway). |
+| 504 | (server) | A non-streaming chat with thinking on took longer than 300 s. |
 
 ### Observability for client-side dashboards
 
