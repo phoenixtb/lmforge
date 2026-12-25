@@ -193,7 +193,7 @@ echo ""
 # only guards the plain published-release path, where re-downloading is wasteful.
 if [[ "$OS" == "Darwin" && -d "$APP_BUNDLE" && -z "${LMFORGE_UI_LOCAL:-}" && "${LMFORGE_UPGRADE:-0}" != "1" ]]; then
     warn "LMForge.app already installed at $APP_BUNDLE"
-    warn "To update in place: LMFORGE_UPGRADE=1 curl -fsSL https://github.com/$REPO/releases/latest/download/install-ui.sh | bash"
+    warn "To update in place: curl -fsSL https://github.com/$REPO/releases/latest/download/install-ui.sh | LMFORGE_UPGRADE=1 bash"
     warn "To reinstall clean: curl -fsSL https://github.com/$REPO/releases/latest/download/uninstall-ui.sh | bash"
     warn "Opening existing app..."
     open "$APP_BUNDLE" 2>/dev/null || true

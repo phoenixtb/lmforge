@@ -60,7 +60,7 @@ updates this file in the same commit. The lockfiles are authoritative for everyt
 |---|---|---|
 | llama.cpp (upstream builds: macOS, Windows, Linux cpu/vulkan) | b9861 | `data/engines.toml` (`release_url`), `data/engines/llamacpp/SHA256SUMS` |
 | llama.cpp (LMForge CUDA bundles `cuda12`/`cuda13`) | b9861 | `data/engines/llamacpp/variants-manifest.json` |
-| oMLX | 0.7.0 (min 0.4.4) | `data/engines.toml` |
+| oMLX | 0.8.9 (min 0.4.4) | `data/engines.toml` |
 | SGLang | 0.5.10.post1 | `data/engines.toml` |
 | vLLM | 0.21.0 | `data/engines.toml` |
 | TabbyAPI / exllamav3 | 0.0.37 (git HEAD of TabbyAPI) | `data/engines.toml` |
