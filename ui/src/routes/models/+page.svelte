@@ -4,6 +4,7 @@
   import { statusStore } from '$lib/stores/status';
   import { hardwareStore } from '$lib/stores/hardware';
   import { toast } from '$lib/stores/toasts';
+  import { onKeyEntered } from '$lib/auth';
   import { dragOnEmpty } from '$lib/drag';
   import ModelCard from '$lib/components/ModelCard.svelte';
   import CatalogCard from '$lib/components/CatalogCard.svelte';
@@ -31,7 +32,13 @@
     }
   }
 
-  onMount(fetchModels);
+  onMount(() => {
+    fetchModels();
+    return onKeyEntered(() => {
+      if (modelsError) fetchModels();
+      if (catalogError) fetchCatalog();
+    });
+  });
 
   function onModelDeleted(id: string) {
     models = models.filter((m) => m.id !== id);

@@ -55,8 +55,8 @@ impl OriginPolicy {
         if APP_ORIGINS.contains(&origin.as_str()) || self.allowed_origins.contains(&origin) {
             return true;
         }
-        // A page the daemon served itself (`/ui`). The dashboard always calls
-        // `localhost`, also when it was opened as `127.0.0.1`.
+        // A page the daemon served itself (`/ui`). Dashboards up to 0.3.0 call
+        // `localhost` also when they were opened as `127.0.0.1`.
         let served_from = origin
             .strip_prefix("http://")
             .or_else(|| origin.strip_prefix("https://"));

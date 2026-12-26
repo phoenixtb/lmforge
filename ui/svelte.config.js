@@ -10,6 +10,26 @@ import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 // its own build. `npm run build:web` sets this variable.
 const web = process.env.LMFORGE_UI_TARGET === "web";
 
+// What the dashboard may load and run. SvelteKit writes it into index.html,
+// because it alone knows the hash of the inline script that starts the page; the
+// daemon adds the parts a <meta> policy cannot express (src/server/mod.rs).
+/** @type {import('@sveltejs/kit').KitConfig['csp']} */
+const dashboardPolicy = {
+  mode: "hash",
+  directives: {
+    "default-src": ["self"],
+    "script-src": ["self"],
+    // Style attributes: app.html and Svelte's `style:` directives.
+    "style-src": ["self", "unsafe-inline"],
+    // The playground shows images the user gives by URL.
+    "img-src": ["self", "data:", "blob:", "https:", "http:"],
+    // Model search and download sizes come from Hugging Face.
+    "connect-src": ["self", "https://huggingface.co"],
+    "object-src": ["none"],
+    "base-uri": ["none"],
+  },
+};
+
 /** @type {import('@sveltejs/kit').Config} */
 const config = {
   preprocess: vitePreprocess(),
@@ -19,6 +39,7 @@ const config = {
       fallback: "index.html",
     }),
     paths: { base: web ? "/ui" : "" },
+    csp: web ? dashboardPolicy : undefined,
   },
 };
 
