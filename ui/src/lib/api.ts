@@ -1,11 +1,14 @@
 /**
  * LMForge API Client — typed wrappers for all /lf/* endpoints.
  *
- * All Svelte components import from here — no raw fetch() anywhere else.
+ * All Svelte components import from here. Requests to the daemon go through
+ * `request()`, which knows its address and the API key; plain fetch() is for
+ * huggingface.co only, which must never see the key.
  * Mirrors the Rust structs in src/engine/manager.rs and src/server/native.rs.
  */
 
-const BASE = 'http://localhost:11430';
+import { errorFrom, request } from '$lib/http';
+import { follow, readEvents } from '$lib/sse';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -227,40 +230,53 @@ export interface ModelEntry {
 
 // ─── REST helpers ─────────────────────────────────────────────────────────────
 
-async function get<T>(path: string): Promise<T> {
-  const res = await fetch(`${BASE}${path}`);
-  if (!res.ok) throw new Error(`LF API ${path}: ${res.status}`);
+async function json<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await request(path, init);
+  if (!res.ok) throw await errorFrom(res);
   return res.json() as Promise<T>;
 }
 
-async function post<T>(path: string, body?: unknown): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
+const get = <T>(path: string): Promise<T> => json(path);
+
+const post = <T>(path: string, body?: unknown): Promise<T> =>
+  json(path, {
     method: 'POST',
     headers: body ? { 'Content-Type': 'application/json' } : {},
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (!res.ok) throw new Error(`LF API ${path}: ${res.status}`);
-  return res.json() as Promise<T>;
-}
 
-async function del<T>(path: string): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, { method: 'DELETE' });
-  if (!res.ok) throw new Error(`LF API ${path}: ${res.status}`);
-  return res.json() as Promise<T>;
-}
+const del = <T>(path: string): Promise<T> => json(path, { method: 'DELETE' });
 
 // ─── Typed endpoint wrappers ──────────────────────────────────────────────────
 
 /** GET /health — daemon reachability + core semver (version present even when not ready) */
 export async function getHealth(): Promise<HealthInfo> {
-  const res = await fetch(`${BASE}/health`);
+  const res = await request('/health');
   const body = (await res.json()) as HealthInfo;
   if (!body.version) throw new Error(`LF API /health: ${res.status}`);
   return body;
 }
 
+/** Whether the daemon answers GET /health with success. */
+export const isReachable = (): Promise<boolean> =>
+  request('/health', { cache: 'no-store' }).then((res) => res.ok, () => false);
+
 /** GET /lf/status — one-shot snapshot (use Tauri Event listener for live updates) */
 export const getStatus = (): Promise<LfStatus> => get('/lf/status');
+
+/** GET /lf/status/stream — live snapshots until the returned function is called. */
+export const followStatus = (onStatus: (status: LfStatus) => void): (() => void) =>
+  follow(
+    (signal) => request('/lf/status/stream', { signal, cache: 'no-store' }),
+    ({ event, data }) => {
+      if (event !== 'message') return; // heartbeat
+      try {
+        onStatus(normalizeStatus(JSON.parse(data)));
+      } catch {
+        // ignore malformed frames
+      }
+    },
+  );
 
 /** GET /lf/hardware — hardware profile (fetch once on mount, doesn't change) */
 export const getHardware = (): Promise<HardwareProfile> => get('/lf/hardware');
@@ -343,14 +359,7 @@ export interface StorageApplyResponse {
  * `exclude_from_repull` after user confirmation.
  */
 export async function applyStorage(req: StorageApplyRequest): Promise<StorageApplyResponse> {
-  const res = await fetch(`${BASE}/lf/storage/apply`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(req),
-  });
-  const body = await res.json();
-  if (!res.ok) throw Object.assign(new Error(body?.error ?? `HTTP ${res.status}`), { status: res.status, body });
-  return body as StorageApplyResponse;
+  return post('/lf/storage/apply', req);
 }
 
 /** POST /lf/migration/cancel — abort / dismiss a background re-pull migration. */
@@ -469,7 +478,7 @@ export function pullModel(
 
   (async () => {
     try {
-      const res = await fetch(`${BASE}/lf/model/pull`, {
+      const res = await request('/lf/model/pull', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ model: modelId }),
@@ -486,7 +495,7 @@ export function pullModel(
               : 'A download is already in progress. Wait for it to finish.'
           );
         } else {
-          onError(`Server error ${res.status}`);
+          onError((await errorFrom(res)).message);
         }
         return;
       }
@@ -683,23 +692,14 @@ export async function streamChat(
   if (typeof opts.frequency_penalty === 'number') body.frequency_penalty = opts.frequency_penalty;
   if (typeof opts.repetition_penalty === 'number') body.repetition_penalty = opts.repetition_penalty;
 
-  const res = await fetch(`${BASE}/v1/chat/completions`, {
+  const res = await request('/v1/chat/completions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     signal: opts.signal,
   });
 
-  if (!res.ok || !res.body) {
-    let detail = `HTTP ${res.status}`;
-    try {
-      const j = await res.json();
-      detail = (j?.error?.message as string) ?? detail;
-    } catch {
-      /* keep HTTP status */
-    }
-    throw new Error(detail);
-  }
+  if (!res.ok || !res.body) throw await errorFrom(res);
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -1031,8 +1031,8 @@ export async function tailLog(
     stream,
     lines: String(lines),
   });
-  const res = await fetch(`${BASE}/lf/logs/tail?${params}`);
-  if (!res.ok) throw new Error(`tailLog ${component}/${stream}: ${res.status}`);
+  const res = await request(`/lf/logs/tail?${params}`);
+  if (!res.ok) throw await errorFrom(res);
   return res.text();
 }
 
@@ -1047,40 +1047,29 @@ export function streamLog(
   onError: (msg: string) => void
 ): () => void {
   const params = new URLSearchParams({ component, stream });
-  const url = `${BASE}/lf/logs/stream?${params}`;
   let cancelled = false;
   const controller = new AbortController();
 
   (async () => {
     try {
-      const res = await fetch(url, { signal: controller.signal });
+      const res = await request(
+        `/lf/logs/stream?${params}`,
+        { signal: controller.signal },
+        { interactive: true },
+      );
       if (!res.ok || !res.body) {
-        onError(`Server error ${res.status}`);
+        onError((await errorFrom(res)).message);
         return;
       }
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = '';
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done || cancelled) break;
-        buf += decoder.decode(value, { stream: true });
-        const events = buf.split('\n\n');
-        buf = events.pop() ?? '';
-        for (const evt of events) {
-          for (const line of evt.split('\n')) {
-            if (!line.startsWith('data: ')) continue;
-            const payload = line.slice(6);
-            if (payload === '{}') continue; // heartbeat
-            try {
-              const obj = JSON.parse(payload);
-              if (typeof obj.line === 'string') onLine(obj.line);
-            } catch {
-              // ignore malformed events
-            }
-          }
+      await readEvents(res.body, ({ data }) => {
+        if (cancelled) return;
+        try {
+          const { line } = JSON.parse(data); // heartbeats are `{}`
+          if (typeof line === 'string') onLine(line);
+        } catch {
+          // ignore malformed events
         }
-      }
+      });
     } catch (e) {
       if (!cancelled) onError(String(e));
     }

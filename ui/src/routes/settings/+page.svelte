@@ -7,6 +7,8 @@
   import { asset } from '$app/paths';
   import { onMount } from 'svelte';
   import { type as osType, arch as osArch } from '@tauri-apps/plugin-os';
+  import { onKeyEntered } from '$lib/auth';
+  import { engineAddress, isDesktop } from '$lib/connection';
   import { dragOnEmpty } from '$lib/drag';
   import { toast } from '$lib/stores/toasts';
   import { statusStore } from '$lib/stores/status';
@@ -25,6 +27,10 @@
 
   /** Persisted restart_required — set after storage apply or config save. */
   let restartNeeded = $state(false);
+
+  /** Folder picker, service status and restart come from the desktop shell. */
+  const desktop = isDesktop();
+  let configLoaded = false;
 
   // ── Storage change flow ──────────────────────────────────────────────────────
   // Only models_dir is relocatable at runtime; data_dir is fixed at install time.
@@ -56,6 +62,7 @@
   let restartingDaemon  = $state(false);
 
   async function loadServiceStatus() {
+    if (!desktop) return;
     loadingServiceStatus = true;
     try {
       serviceStatus = await invoke<ServiceStatus>('get_service_status');
@@ -144,6 +151,7 @@
       modelsDir  = (cfg.models_dir  as string) ?? '';
       pendingModelsDir = modelsDir;
       restartNeeded = !!cfg.restart_required;
+      configLoaded = true;
     } catch (e) {
       toast.error(`Failed to load config: ${e}`);
     }
@@ -199,7 +207,7 @@
     try {
       const selected = await open({ directory: true, title });
       if (selected && typeof selected === 'string') return selected;
-    } catch { /* cancelled or unavailable in web mode */ }
+    } catch { /* cancelled */ }
     return null;
   }
 
@@ -213,6 +221,14 @@
     await loadEngines();
     await loadServiceStatus();
   });
+
+  // Only what failed: a key is often entered while a change is being saved.
+  onMount(() =>
+    onKeyEntered(() => {
+      if (!configLoaded) void loadConfig();
+      if (engineError) void loadEngines();
+    }),
+  );
 
   let lastFetchedFor = $state<string | null>(null);
   $effect(() => {
@@ -359,10 +375,12 @@
                   placeholder="(default: data_dir/models)"
                   bind:value={pendingModelsDir}
                 />
-                <button class="btn btn--ghost btn--sm" onclick={async () => {
-                  const p = await browseDir('Select models directory');
-                  if (p) pendingModelsDir = p;
-                }}>Browse…</button>
+                {#if desktop}
+                  <button class="btn btn--ghost btn--sm" onclick={async () => {
+                    const p = await browseDir('Select models directory');
+                    if (p) pendingModelsDir = p;
+                  }}>Browse…</button>
+                {/if}
                 {#if modelsDir && pendingModelsDir !== ''}
                   <button
                     class="btn btn--ghost btn--sm"
@@ -486,16 +504,23 @@
                   them and the app stays usable while they download.
                 {/if}
               </p>
+              {#if !desktop}
+                <p class="modal-body">
+                  Run <code>lmforge service restart</code> on the machine the daemon runs on.
+                </p>
+              {/if}
               <div class="modal-actions modal-actions--col">
-                <button
-                  class="btn btn--primary btn--sm"
-                  onclick={doRestartDaemon}
-                  disabled={restartingDaemon}
-                >
-                  {restartingDaemon ? 'Restarting…' : 'Restart daemon'}
-                </button>
+                {#if desktop}
+                  <button
+                    class="btn btn--primary btn--sm"
+                    onclick={doRestartDaemon}
+                    disabled={restartingDaemon}
+                  >
+                    {restartingDaemon ? 'Restarting…' : 'Restart daemon'}
+                  </button>
+                {/if}
                 <button class="btn btn--ghost btn--sm" onclick={ackRestart}>
-                  I'll restart later
+                  {desktop ? "I'll restart later" : 'Close'}
                 </button>
               </div>
             </div>
@@ -528,9 +553,11 @@
                   placeholder="(default built-in)"
                   bind:value={catalogDir}
                 />
-                <button class="btn btn--ghost btn--sm" onclick={browseCatalogDir}>
-                  Browse…
-                </button>
+                {#if desktop}
+                  <button class="btn btn--ghost btn--sm" onclick={browseCatalogDir}>
+                    Browse…
+                  </button>
+                {/if}
               </div>
               <div class="setting-actions">
                 {#if catalogDir.trim()}
@@ -697,12 +724,18 @@
         <section class="settings-section">
           <div class="row-spread">
             <h2 class="section-title">Daemon &amp; Service</h2>
-            <button class="btn btn--ghost btn--sm" onclick={loadServiceStatus} disabled={loadingServiceStatus}>
-              {loadingServiceStatus ? 'Refreshing…' : 'Refresh'}
-            </button>
+            {#if desktop}
+              <button class="btn btn--ghost btn--sm" onclick={loadServiceStatus} disabled={loadingServiceStatus}>
+                {loadingServiceStatus ? 'Refreshing…' : 'Refresh'}
+              </button>
+            {/if}
           </div>
           <p class="section-desc">
-            Control the LMForge daemon process and, if installed, the system service.
+            {#if desktop}
+              Control the LMForge daemon process and, if installed, the system service.
+            {:else}
+              A browser cannot restart the daemon. Use the commands below on the machine it runs on.
+            {/if}
             Restarting picks up config changes that require a restart (storage dirs, port, etc.).
           </p>
 
@@ -744,19 +777,21 @@
             </div>
           {/if}
 
-          <div class="daemon-actions">
-            <button
-              class="btn btn--primary btn--sm"
-              onclick={doRestartDaemon}
-              disabled={restartingDaemon}
-            >
-              {restartingDaemon ? 'Restarting…' : 'Restart daemon'}
-            </button>
-          </div>
+          {#if desktop}
+            <div class="daemon-actions">
+              <button
+                class="btn btn--primary btn--sm"
+                onclick={doRestartDaemon}
+                disabled={restartingDaemon}
+              >
+                {restartingDaemon ? 'Restarting…' : 'Restart daemon'}
+              </button>
+            </div>
+          {/if}
 
           <div class="info-card">
             <div class="info-card-title">CLI commands</div>
-            <p class="info-card-body">You can also manage the daemon from the terminal:</p>
+            {#if desktop}<p class="info-card-body">You can also manage the daemon from the terminal:</p>{/if}
             <pre class="info-code">{`lmforge stop && lmforge start   # restart foreground daemon
 lmforge service restart         # restart via service manager
 lmforge service status          # show installation status`}</pre>
@@ -801,7 +836,7 @@ lmforge service status          # show installation status`}</pre>
                 <dt>Platform</dt>
                 <dd>{platformLabel}</dd>
                 <dt>API</dt>
-                <dd class="selectable">http://127.0.0.1:11430</dd>
+                <dd class="selectable">{engineAddress()}</dd>
                 <dt>Daemon</dt>
                 <dd>{$statusStore.overall_status}</dd>
                 {#if aboutHardware}

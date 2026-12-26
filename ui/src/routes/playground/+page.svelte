@@ -6,6 +6,7 @@
 <script lang="ts">
   import { onMount, onDestroy, tick } from 'svelte';
   import { isOnline } from '$lib/stores/status';
+  import { onKeyEntered } from '$lib/auth';
   import { dragOnEmpty } from '$lib/drag';
   import {
     listModels,
@@ -112,7 +113,10 @@
   $: chatModels = models.filter(isChatCapable);
   $: canSend = !busy && !!selected && (input.trim().length > 0 || pendingImages.length > 0);
 
-  onMount(loadModels);
+  onMount(() => {
+    loadModels();
+    return onKeyEntered(() => { if (modelsError) loadModels(); });
+  });
   onDestroy(() => abort?.abort());
 
   async function loadModels() {

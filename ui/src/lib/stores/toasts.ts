@@ -21,8 +21,12 @@ export interface Toast {
 
 export const toasts = writable<Toast[]>([]);
 
+// Not `crypto.randomUUID()`: browsers have it on https pages and localhost only,
+// and the dashboard is also opened as http://<lan address>.
+let lastId = 0;
+
 function add(kind: ToastKind, message: string, duration = 4000): void {
-  const id = crypto.randomUUID();
+  const id = String(++lastId);
   toasts.update((ts) => [...ts, { id, kind, message, duration }]);
   setTimeout(() => dismiss(id), duration);
 }

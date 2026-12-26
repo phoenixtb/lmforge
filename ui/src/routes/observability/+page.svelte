@@ -8,6 +8,7 @@
     stopMetricsPolling,
   } from '$lib/stores/metrics';
   import { listLogs, tailLog, streamLog, fmtUptime, type LogIndex } from '$lib/api';
+  import { onKeyEntered } from '$lib/auth';
   import { dragOnEmpty } from '$lib/drag';
 
   // ── Metrics ─────────────────────────────────────────────────────────────
@@ -31,6 +32,7 @@
   async function refreshLogIndex() {
     try {
       logIndex = await listLogs();
+      logError = null;
       // Auto-select first non-daemon component on first load
       if (!selectedComponent && logIndex.components.length > 0) {
         const first = logIndex.components.find(c => c.component !== 'daemon')
@@ -100,6 +102,7 @@
   onMount(() => {
     startMetricsPolling();
     refreshLogIndex();
+    return onKeyEntered(() => { if (logError) refreshLogIndex(); });
   });
   onDestroy(() => {
     stopMetricsPolling();

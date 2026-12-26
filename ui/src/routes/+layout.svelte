@@ -5,24 +5,19 @@
   import Sidebar from '$lib/components/Sidebar.svelte';
   import ToastContainer from '$lib/components/ToastContainer.svelte';
   import MigrationBanner from '$lib/components/MigrationBanner.svelte';
+  import KeyBanner from '$lib/components/KeyBanner.svelte';
+  import KeyDialog from '$lib/components/KeyDialog.svelte';
   import { statusStore, daemonOnline, isConnecting } from '$lib/stores/status';
   import { loadHardware } from '$lib/stores/hardware';
   import { startSysInfoPolling, stopSysInfoPolling } from '$lib/stores/sysinfo';
-  import { normalizeStatus } from '$lib/api';
-
-  // Tauri runtime detection. Set on window by the Tauri webview before any
-  // user JS runs. Absent in plain browsers (vite dev tab, /ui Docker route),
-  // so we fall back to HTTP polling + SSE for status.
-  function isTauri(): boolean {
-    if (typeof window === 'undefined') return false;
-    const w = window as unknown as Record<string, unknown>;
-    return '__TAURI_INTERNALS__' in w || '__TAURI__' in w;
-  }
+  import { followStatus, isReachable, normalizeStatus } from '$lib/api';
+  import { onKeyEntered } from '$lib/auth';
+  import { engineAddress, isDesktop } from '$lib/connection';
 
   let unlistenHealth: (() => void) | null = null;
   let unlistenStatus: (() => void) | null = null;
   let healthPollTimer: ReturnType<typeof setInterval> | null = null;
-  let statusEs: EventSource | null = null;
+  let closeStatusStream: (() => void) | null = null;
   let hwRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let destroyed = false;
   let starting = false;
@@ -31,12 +26,13 @@
   // available in a plain browser, so the fallback CLI hint is all we can
   // offer.
   let canStartEngine = false;
+  let hardwareLoaded = false;
 
   $: online = $daemonOnline;
   $: connecting = $isConnecting;
 
   async function tryLoadHardware(attempts = 0): Promise<void> {
-    try { await loadHardware(); }
+    try { await loadHardware(); hardwareLoaded = true; }
     catch {
       if (!destroyed && attempts < 5) {
         const delay = Math.min(1000 * 2 ** attempts, 16000);
@@ -84,70 +80,37 @@
   }
 
   // ── Browser-mode wiring (vite dev tab or /ui served by daemon) ──────────
-  // Mirrors the rust-side Tauri loop: poll GET /health every 2 s, subscribe
-  // to GET /lf/status/stream for live engine state. SSE auto-reconnects via
-  // the browser's built-in EventSource backoff.
+  // Mirrors the rust-side Tauri loop: poll GET /health every 2 s, and follow
+  // GET /lf/status/stream for live engine state.
   function setupBrowserMode() {
-    const BASE = window.location.origin === 'http://localhost:1420'
-      ? 'http://localhost:11430'   // vite dev → daemon on the conventional port
-      : window.location.origin;     // /ui served by the daemon → same origin
-
-    const pollHealth = async () => {
-      try {
-        const res = await fetch(`${BASE}/health`, { cache: 'no-store' });
-        const wasOnline = $daemonOnline === true;
-        const nowOnline = res.ok;
-        daemonOnline.set(nowOnline);
-        if (nowOnline) {
-          // loadHardware + startPolling only on first online transition, not every tick
-          if (!wasOnline) {
-            tryLoadHardware();
-            startSysInfoPolling();
-            openStatusStream(BASE);
-          }
-        } else {
-          stopSysInfoPolling();
-          closeStatusStream();
-        }
-      } catch {
-        daemonOnline.set(false);
+    const setOnline = (nowOnline: boolean) => {
+      const wasOnline = $daemonOnline === true;
+      daemonOnline.set(nowOnline);
+      if (nowOnline === wasOnline) return;
+      if (nowOnline) {
+        tryLoadHardware();
+        startSysInfoPolling();
+        closeStatusStream = followStatus((status) => statusStore.set(status));
+      } else {
         stopSysInfoPolling();
-        closeStatusStream();
+        closeStatusStream?.();
+        closeStatusStream = null;
       }
+    };
+    const pollHealth = async () => {
+      const reachable = await isReachable();
+      if (!destroyed) setOnline(reachable);
     };
     pollHealth();
     healthPollTimer = setInterval(pollHealth, 2000);
   }
 
-  function openStatusStream(base: string) {
-    closeStatusStream();
-    try {
-      statusEs = new EventSource(`${base}/lf/status/stream`);
-      statusEs.onmessage = (evt) => {
-        try {
-          const raw = JSON.parse(evt.data);
-          statusStore.set(normalizeStatus(raw));
-        } catch {
-          // ignore malformed frames
-        }
-      };
-      statusEs.onerror = () => {
-        // EventSource auto-reconnects; nothing to do here.
-      };
-    } catch {
-      // EventSource unsupported — health polling still works.
-    }
-  }
-
-  function closeStatusStream() {
-    if (statusEs) {
-      statusEs.close();
-      statusEs = null;
-    }
-  }
+  const stopWaitingForKey = onKeyEntered(() => {
+    if (!hardwareLoaded) tryLoadHardware();
+  });
 
   onMount(async () => {
-    if (isTauri()) {
+    if (isDesktop()) {
       await setupTauriMode();
     } else {
       setupBrowserMode();
@@ -160,7 +123,8 @@
     unlistenStatus?.();
     if (hwRetryTimer) clearTimeout(hwRetryTimer);
     if (healthPollTimer) clearInterval(healthPollTimer);
-    closeStatusStream();
+    closeStatusStream?.();
+    stopWaitingForKey();
     stopSysInfoPolling();
   });
 </script>
@@ -184,8 +148,9 @@
       <h1>LMForge</h1>
       <p class="status-line offline">Engine not running</p>
       <p class="hint">
-        The LMForge engine is not reachable at <code>localhost:11430</code>.<br>
-        Start it below, or run <code>lmforge start</code> in a terminal.
+        The LMForge engine is not reachable at <code>{engineAddress()}</code>.<br>
+        {#if canStartEngine}Start it below, or run{:else}Run{/if} <code>lmforge start</code> in a terminal
+        {#if !canStartEngine}on that machine{/if}.
       </p>
 
       {#if startError}
@@ -218,12 +183,15 @@
   <div class="app-shell">
     <Sidebar />
     <div class="content-region">
+      <KeyBanner />
       <MigrationBanner />
       <slot />
     </div>
     <ToastContainer />
   </div>
 {/if}
+
+<KeyDialog />
 
 <style>
   /* ── App shell (normal state) ─────────────────────────────────── */
