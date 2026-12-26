@@ -331,12 +331,9 @@ pub fn build_router(
     // Optional static dashboard mount. Only when a real ui/build directory
     // is present (env override, repo-relative path in dev, or copied into
     // the container image at /usr/local/share/lmforge/ui).
-    let router = if let Some(dir) = ui_dir {
-        let serve = tower_http::services::ServeDir::new(&dir)
-            .fallback(tower_http::services::ServeFile::new(dir.join("index.html")));
-        router.nest_service("/ui", serve)
-    } else {
-        router
+    let router = match ui_dir {
+        Some(dir) => serve_dashboard(router, &dir),
+        None => router,
     };
 
     router
@@ -364,6 +361,33 @@ pub fn build_router(
         // with 413 before the request even reaches our middleware stack.
         .layer(axum::extract::DefaultBodyLimit::max(max_body_bytes))
         .layer(cors_layer(auth_policy))
+}
+
+/// Serve the dashboard bundle in `dir` at `/ui`. Paths that are not files are
+/// pages of the dashboard, so they get `index.html`.
+fn serve_dashboard(router: Router, dir: &std::path::Path) -> Router {
+    let files = tower_http::services::ServeDir::new(dir)
+        .fallback(tower_http::services::ServeFile::new(dir.join("index.html")));
+    let dashboard = Router::new()
+        .fallback_service(files)
+        .layer(axum::middleware::map_response(protect_dashboard));
+    router.nest_service("/ui", dashboard)
+}
+
+/// Headers for the dashboard's files. What the page may load is in a policy
+/// that its build writes into `index.html` (`ui/svelte.config.js`); a page
+/// cannot forbid its own framing there.
+async fn protect_dashboard(mut response: axum::response::Response) -> axum::response::Response {
+    use axum::http::{HeaderValue, header};
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "no-referrer"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    response
 }
 
 /// Lets pages of the origins [`auth_layer`](auth::auth_layer) accepts read
@@ -534,6 +558,36 @@ mod tests {
         assert!(!is_built_for_ui(dir.path()));
         index("/ui");
         assert!(is_built_for_ui(dir.path()));
+    }
+
+    #[tokio::test]
+    async fn dashboard_responses_forbid_framing() {
+        use axum::http::header;
+        use tower::ServiceExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("index.html"), "<html></html>").unwrap();
+        let router =
+            serve_dashboard(Router::new(), dir.path()).route("/health", get(|| async { "ok" }));
+        let headers = async |path: &str| {
+            let request = axum::http::Request::get(path)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), axum::http::StatusCode::OK, "{path}");
+            response.headers().clone()
+        };
+        for path in ["/ui", "/ui/", "/ui/index.html", "/ui/models"] {
+            let headers = headers(path).await;
+            assert_eq!(
+                headers[header::CONTENT_SECURITY_POLICY],
+                "frame-ancestors 'none'",
+                "{path}"
+            );
+            assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+            assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+        }
+        let api = headers("/health").await;
+        assert!(!api.contains_key(header::CONTENT_SECURITY_POLICY));
     }
 
     /// The tiers are an HTTP contract (docs/contracts/http-auth.md): a change
