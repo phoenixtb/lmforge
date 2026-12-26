@@ -900,7 +900,7 @@ embed_batch_size  = 32            # max inputs per engine call for /v1/embedding
 - `GET /lf/logs/list` — discover available log streams (daemon + per-model engines).
 - `GET /lf/logs/tail?component=<id>&stream=stdout|stderr|main&lines=200` — last N lines as plain text. Bounded at 5000 lines / 2 MB.
 - `GET /lf/logs/stream?component=<id>&stream=…` — SSE follow that emits each new appended line. Detects rotation and resumes from the new file.
-- `GET /ui/` — embedded SvelteKit dashboard. Serves an Observability page with live KPIs, per-endpoint latency table, and an in-browser log tail. Auth-bypassed (static assets only); `/lf/*` and `/v1/*` calls from the page still go through the same Bearer/CIDR rules.
+- `GET /ui/` — the dashboard: overview, models, playground, logs and settings in a browser, also from another machine. Part of the container image and of source builds (`npm run build:web`); the install scripts do not include it yet, and `/ui` then answers 404. The files are public; what the page does goes through the same rules as any other client, so managing the daemon from another machine asks for the API key. The page keeps the key in memory until it is reloaded. Over plain `http` the key crosses the network unencrypted.
 - `~/.lmforge/logs/engine-<model>.{stdout,stderr}.log` — one file per model id (sanitized: `:` and `/` → `_`); rotated when files exceed `LMFORGE_ENGINE_LOG_MAX_MB`. Older copies are `.1`, `.2`, … and pruned beyond `LMFORGE_ENGINE_LOG_KEEP`.
 - `lmforge clean --logs --max-mb 100` — deletes oldest log files until total size ≤ 100 MB. Without `--max-mb` the legacy behaviour (truncate-all) still applies.
 
@@ -1034,7 +1034,8 @@ For anything beyond a single-host home setup:
 - Set `LMFORGE_API_KEY` (or `api_key` in `config.toml`) — non-trusted
   sources then need `Authorization: Bearer <key>`.
 - Managing the daemon (dashboard settings, pull, delete, logs) needs the key,
-  also from the Docker host, whose requests arrive from the bridge network. To
+  also from the Docker host, whose requests arrive from the bridge network. The
+  dashboard asks for it. To
   allow the host without a key, mount a `config.toml` with that network added,
   for example `management_networks = ["127.0.0.0/8", "::1/128", "172.17.0.0/16"]`.
   `docker exec lmforge lmforge …` is not affected.
@@ -1358,7 +1359,7 @@ npm run build:web                        # writes ui/build-web
 cd .. && cargo run -- start --foreground # picks it up; open http://localhost:11430/ui/
 ```
 
-Browser tests run against a real daemon with a temporary home. They need port 11430, so stop your own daemon first.
+Browser tests run against real daemons with temporary homes, on ports 11530 to 11561. Your own daemon can keep running.
 
 ```bash
 cargo build && cd ui && npm run build:web

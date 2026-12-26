@@ -46,6 +46,7 @@ curl http://127.0.0.1:11530/v1/chat/completions -H 'Content-Type: application/js
 | Daemon doesn't come up | `lmforge start --foreground` output; `<data_dir>/logs/daemon.out.log` / `daemon.err.log` (service stdout/stderr) |
 | A model fails to load or the engine dies | `GET /lf/status` → `last_errors` ([ADR-003](../architecture/ADR-003-last-errors-surface.md)); `lmforge logs --engine --component <model>` → `logs/engine-<model>.stderr.log` |
 | Wrong engine or variant selected | `lmforge doctor` (installed variants, active one, runtime hints) |
+| The dashboard keeps asking for a key | §4 "Use the dashboard from another machine" |
 | 401 or 403 from a client | the `code` in the response, explained in [http-auth.md](../contracts/http-auth.md) |
 | Daemon-side errors in general | `lmforge logs [-f]` → `logs/lmforge.log*` (daily rolling) |
 
@@ -59,6 +60,7 @@ flowchart LR
     subgraph Clients
         CLI["lmforge CLI<br/>(run, status, models unload…)"]
         UI["Desktop UI<br/>Tauri shell + SvelteKit SPA"]
+        WEB["Dashboard at /ui<br/>same SPA in a browser, on any machine"]
         APPS["Consumers<br/>DocIntel · CodeForge · IDEs · SDKs"]
     end
     D["lmforge daemon<br/>:11430"]
@@ -72,7 +74,8 @@ flowchart LR
     R2[(Cloudflare R2)]
 
     CLI -- HTTP --> D
-    UI -- "HTTP + SSE" --> D
+    UI -- "HTTP" --> D
+    WEB -- "HTTP + SSE" --> D
     APPS -- "HTTP (OpenAI / Ollama API)" --> D
     D -- "spawn · supervise · HTTP proxy" --> Engines
     D -- "model weights" --> HF
@@ -86,7 +89,7 @@ flowchart LR
 |---|---|---|
 | Clients → daemon | HTTP/JSON on `127.0.0.1:11430` by default; `bind_address` widens it | one stable API regardless of engine; who may call what: §3 Security |
 | Daemon → engines | HTTP to child processes on loopback ports (`base_engine_port` = API port + 1, `src/engine/process_pool.rs`) | engines keep their own servers; the daemon proxies and supervises instead of linking them |
-| Daemon → UI (live state) | SSE `GET /lf/status/stream` in the browser; the Tauri shell polls and re-emits as `lf:status` events | push for state changes, poll only for liveness |
+| Daemon → UI (live state) | SSE `GET /lf/status/stream` in the browser, read with `fetch` so that it can carry the key; the Tauri shell polls and re-emits as `lf:status` events | push for state changes, poll only for liveness |
 | Daemon → HF / GitHub / R2 | HTTPS downloads. Engine artifacts are sha256-verified against pins compiled into the binary (`data/engines/llamacpp/`); LFS weight files against the sha256 Hugging Face publishes (`src/model/downloader.rs`) | reproducible engine installs; a changed artifact must get a new name (§9) |
 
 Rule of thumb: requests go client → daemon → engine over HTTP; state changes travel back by broadcast (SSE or
@@ -111,7 +114,7 @@ lmforge/
 ├── data/                    compiled-in data: engines.toml, catalogs/, engines/llamacpp/ (manifest, SHA256SUMS), draft_pairs.toml
 ├── ui/                      desktop UI and dashboard, built separately
 │   ├── src/                 SvelteKit SPA; `build` → build/ for the desktop app, `build:web` → build-web/ for the daemon's /ui
-│   ├── e2e/                 Playwright tests of /ui against a real daemon
+│   ├── e2e/                 Playwright tests of /ui against real daemons, local and remote
 │   └── src-tauri/           Tauri 2 shell: tray, polling, service commands (HTTP client only)
 ├── gpu_probe/               Swift GPU probe compiled by build.rs on macOS
 ├── scripts/                 install/uninstall (sh + ps1), lmforge.sh/ps1 dev menus
@@ -185,6 +188,11 @@ flowchart LR
 | `src/server/native.rs` | `config_get` hides the key; `keep_file_only_settings` protects the settings above |
 
 The middleware is added with `Router::layer`, which runs it after routing; that is how it knows the matched route.
+
+The dashboard's own protection has two halves ([ADR-012](../architecture/ADR-012-ui-remote-connections.md)). What the
+page may load and run is a policy inside `index.html`, written by the build (`ui/svelte.config.js`) because it contains
+the hash of the page's inline script. What a page cannot say about itself, such as "do not put me in a frame", is a
+header from the daemon (`protect_dashboard` in `src/server/mod.rs`).
 
 ## 4. Flows
 
@@ -308,6 +316,58 @@ sequenceDiagram
 shows `Linger`. With linger on and no session, `loginctl list-sessions` shows only the `manager` session while the
 daemon answers `/health`.
 
+### Use the dashboard from another machine
+
+**Trigger:** a browser opens `http://<daemon>:11430/ui`. The page talks to the daemon it came from. Looking needs no key
+inside `trusted_networks`; changing something, and reading logs, does. The key lives in the page's memory, so a reload
+forgets it ([ADR-012](../architecture/ADR-012-ui-remote-connections.md)).
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant P as Page (request())
+    participant K as Key dialog
+    participant D as Daemon
+    U->>P: Save setting
+    P->>D: POST /lf/config
+    D-->>P: 401 management_key_required
+    P->>K: askForKey()
+    K->>D: GET /lf/config (has it a key at all?)
+    U->>K: types the key
+    K->>D: GET /lf/logs/list with the key
+    D-->>K: 200: accepted
+    K-->>P: key set, reads that had failed run again
+    P->>D: POST /lf/config with the key
+    D-->>P: 200
+```
+
+1. `request()` adds the address and the key. On 401 it asks for a key only when the user is waiting for the result, which
+   is everything but GET unless the caller says otherwise. A read that runs by itself raises the banner.
+2. Requests refused at the same time share one dialog. Each is repeated once, never twice.
+3. The dialog checks a key before accepting it, on a read that needs one.
+4. The status stream reconnects after 1 to 30 s, and after 45 s of silence (the daemon pings every 15 s). After a 401 it
+   waits for a key.
+5. Pages reload only what had failed. Loading everything again would overwrite a setting that is being saved.
+
+| File | Role |
+|---|---|
+| `ui/src/lib/connection.ts` | address of the daemon; `isDesktop()` |
+| `ui/src/lib/auth.ts` | the key, the shared question for it, `onKeyEntered`, `keyNeeded` |
+| `ui/src/lib/http.ts` | `request()`, `ApiError` with the daemon's explanation, key check |
+| `ui/src/lib/sse.ts` | event parser, reconnecting `follow()` |
+| `ui/src/lib/components/KeyDialog.svelte`, `KeyBanner.svelte` | asking for the key |
+| `ui/src/routes/+layout.svelte` | mounts both; health poll and status stream in the browser |
+
+| When things go wrong | Cause | Fix |
+|---|---|---|
+| "has no API key" in the dialog | the daemon has none, so nobody can manage it from elsewhere | set `api_key` in its `config.toml`, restart it |
+| Banner on every page | the browser's address is outside `trusted_networks` | enter the key, or add the network |
+| "Forbidden" for everything without a key | the daemon does not know the host name in the address bar | use its IP address, or add the name to `allowed_hosts` |
+| Something works on `localhost` only | the code uses an API that browsers keep for secure pages | see §9 |
+
+**Demo.** Start a daemon with `LMFORGE_API_KEY=demo` and `bind_address = "0.0.0.0"`, open `/ui` from another machine, and
+save a setting. On one machine: `npm run test:e2e` in `ui/`, which gives the daemon a second host name.
+
 ## 7. What proves what
 
 | Claim | Proof |
@@ -339,6 +399,11 @@ daemon answers `/health`.
 | The container image starts without network, serves `/ui`, runs its own engine, and keeps its data across a restart | `scripts/util/test-docker-image.sh` (E2E workflow) |
 | The daemon uses the engine `LMFORGE_LLAMACPP_BIN` names instead of installing one | `an_engine_named_by_the_environment_counts_as_installed` |
 | The dashboard loads, navigates and saves settings under `/ui` | `ui/e2e/dashboard.spec.ts` (E2E workflow, Chromium against a real daemon) |
+| The dashboard talks only to the daemon that served it, and works from an address browsers call insecure | `every page works without a key, except for the logs`, `the page is as insecure as one from another machine` (`ui/e2e/remote.spec.ts`) |
+| A change from another machine asks for the key, refuses a wrong one, and changes nothing when cancelled | `saving a setting asks for the key, refuses a wrong one, then saves`, `cancelling changes nothing and does not ask again by itself` (`ui/e2e/remote.spec.ts`) |
+| The dashboard never stores the key or puts it in a URL, and never sends it to Hugging Face | `the key fills in what was refused, and is gone after a reload` (`ui/e2e/remote.spec.ts`), `never goes to Hugging Face` (`ui/src/lib/http.test.ts`) |
+| The dashboard's status stream recovers from a lost or silent connection | `ui/src/lib/sse.test.ts` |
+| Other sites cannot put the dashboard in a frame | `dashboard_responses_forbid_framing` |
 | Saving settings writes to the config file the daemon loaded | `config_round_trip_changes_the_setting_and_keeps_the_key` |
 
 ## 8. Decisions index
@@ -356,11 +421,13 @@ daemon answers `/health`.
 | Low-VRAM discrete GPU admission and offload | [ADR-009](../architecture/proposals/ADR-009-low-vram-discrete-admission.md) (proposed) |
 | The Linux user service starts at boot via systemd linger, enabled without sudo when polkit allows | [ADR-010](../architecture/ADR-010-linux-service-starts-at-boot.md) |
 | Routes have authorization tiers; `Origin` and `Host` are checked; access settings change only in the file | [ADR-011](../architecture/ADR-011-api-authorization-tiers.md) |
+| The browser dashboard talks to the daemon that served it and keeps the API key in memory only | [ADR-012](../architecture/ADR-012-ui-remote-connections.md) |
 | Versions are pinned and recorded; upgrades are separate changes | [versions.md](../versions.md) |
 
 **Open decisions**
 
-- Desktop and browser UI connecting to remote daemons; where API keys are held.
+- The desktop app connecting to daemons on other machines; where it keeps their keys.
+- How the dashboard gets into normal installs.
 - Separate admin key from inference key.
 - Built-in TLS versus a documented reverse proxy or tailnet.
 
@@ -374,6 +441,7 @@ daemon answers `/health`.
 | A headless Linux host has no API after reboot | the user unit runs only while the user's service manager does, which needs a login session unless linger is on | `lmforge service status` shows `Linger`; run the printed `sudo loginctl enable-linger <user>` |
 | A container exits right after "LMForge started" | `lmforge start` detaches, and a container ends with its first process | always pass `--foreground` when overriding the image's command |
 | `/ui` is a blank page | SvelteKit writes absolute URLs into a single-page bundle, so one built for the desktop app asks the daemon for `/_app/…` | build with `npm run build:web`; the daemon warns at startup about the wrong bundle. In UI code, wrap links in `resolve()` and static files in `asset()` from `$app/paths`, and compare `page.route.id`, not the URL |
+| UI code works on `localhost` and fails from another machine | a page opened as `http://<address>` is not a secure context: `crypto.randomUUID`, `navigator.clipboard` and others do not exist there | avoid them or fall back; the remote browser tests run on such a page |
 | A test writes to the developer's real `~/.lmforge` | code that builds an `LmForgeConfig` without `config_path` falls back to the default file, so `save()` lands there | point `LMFORGE_CONFIG` and `LMFORGE_DATA_DIR` at a temp dir in every test binary that can reach `save()`, as `tests/access_control.rs` and `tests/storage_apply.rs` do |
 | A PID file names a process that is not LMForge's | PID files survive a crash or power cut and PIDs are reused; services started at boot get nearly the same PIDs every time, so the file can even name the new daemon itself | never kill on a PID file alone: `util::pid_file::owned_process` also requires that it is another process, older than the file, with a command line of this instance |
 | A Homebrew formula prompt aborts `lmforge init` on macOS | `brew install` runs with a closed stdin, and oMLX ≥ 0.8 asks whether to skip its custom kernels | answer reviewed prompts per engine with `brew_install_answer` in `data/engines.toml`; never answer blindly |
@@ -385,6 +453,7 @@ daemon answers `/health`.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-27 | PR-06 | The dashboard at `/ui` works from another machine: it calls the daemon that served it, asks for the API key when one is needed, and carries a content security policy |
 | 2026-12-25 | PR-05 | v0.3.0 release notes complete; oMLX 0.8.9 is the validated version; the installers print an upgrade command that works (`curl … \| LMFORGE_UPGRADE=1 bash`) |
 | 2026-12-25 | PR-05a | Thinking chats keep their answer: the thinking budget is lowered to fit the loaded context (llama.cpp), and the non-streaming path retries a dropped answer request once |
 | 2026-12-25 | PR-05b | The E2E thinking gate finds `lmforge` in the installer's folders, so it also runs right after a first install |

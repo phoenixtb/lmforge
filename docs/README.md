@@ -40,6 +40,7 @@ Pinned versions: [versions.md](./versions.md). HTTP contracts: [contracts/](./co
 | [ADR-007](./architecture/ADR-007-thinking-pipeline.md) | Accepted | Thinking pipeline |
 | [ADR-008](./architecture/ADR-008-pool-residency.md) | Accepted | Pool residency + validation matrix |
 | [ADR-011](./architecture/ADR-011-api-authorization-tiers.md) | Accepted | API authorization tiers, `Origin` and `Host` checks |
+| [ADR-012](./architecture/ADR-012-ui-remote-connections.md) | Accepted | Dashboard on another machine: where the API key lives, live updates, content security policy |
 
 ### Proposals (not Accepted)
 
