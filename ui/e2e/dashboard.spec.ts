@@ -1,16 +1,8 @@
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-
-const PAGES = [
-  { path: '/ui', nav: 'Overview' },
-  { path: '/ui/', nav: 'Overview' },
-  { path: '/ui/models', nav: 'Library' },
-  { path: '/ui/playground', nav: 'Playground' },
-  { path: '/ui/observability', nav: 'Observability' },
-  { path: '/ui/settings', nav: 'Open settings' },
-];
+import { configFile, DAEMONS } from './daemons';
+import { navItem, PAGES, watch } from './support';
 
 /** Accessibility rules the dashboard broke before this test existed. Only remove entries. */
 const KNOWN_VIOLATIONS = [
@@ -23,27 +15,10 @@ const KNOWN_VIOLATIONS = [
   '/ui/settings color-contrast',
 ];
 
-/** Collects everything that went wrong on the page, and keeps it off the public network. */
-async function watch(page: Page): Promise<string[]> {
-  const problems: string[] = [];
-  await page.route(
-    (url) => url.hostname !== 'localhost',
-    (route) => route.fulfill({ json: [] }),
-  );
-  page.on('pageerror', (error) => problems.push(`uncaught: ${error.message}`));
-  page.on('response', (response) => {
-    if (response.status() >= 400) problems.push(`${response.status()} ${response.url()}`);
-  });
-  return problems;
-}
-
-const navItem = (page: Page, name: string) =>
-  page.getByRole('link', { name, exact: true }).or(page.getByRole('button', { name, exact: true }));
-
 test.describe('every page opens from its own URL', () => {
   for (const { path, nav } of PAGES) {
     test(path, async ({ page }) => {
-      const problems = await watch(page);
+      const problems = await watch(page, DAEMONS.local.url);
       await page.goto(path);
       await expect(navItem(page, nav)).toHaveClass(/active/);
       await expect(page.locator('.footer-status')).toHaveText('Ready');
@@ -56,7 +31,7 @@ test.describe('every page opens from its own URL', () => {
 });
 
 test('navigation stays under /ui and marks the current page', async ({ page }) => {
-  const problems = await watch(page);
+  const problems = await watch(page, DAEMONS.local.url);
   await page.goto('/ui/');
   for (const { path, nav } of PAGES.slice(1).reverse()) {
     await navItem(page, nav).click();
@@ -68,19 +43,19 @@ test('navigation stays under /ui and marks the current page', async ({ page }) =
 });
 
 test('saving a setting writes it to the config file', async ({ page }) => {
-  const problems = await watch(page);
+  const problems = await watch(page, DAEMONS.local.url);
   await page.goto('/ui/settings');
   await page.locator('.snav-item', { hasText: 'Catalog' }).click();
   await page.getByLabel('Catalog directory').fill('/tmp/e2e-catalogs');
   await page.locator('.setting-actions .btn--primary').click();
   await expect(page.getByText('Catalog directory updated')).toBeVisible();
-  const config = readFileSync(join(process.env.LMFORGE_E2E_HOME!, '.lmforge/config.toml'), 'utf8');
+  const config = readFileSync(configFile('local'), 'utf8');
   expect(config).toContain('catalogs_dir = "/tmp/e2e-catalogs"');
   expect(problems).toEqual([]);
 });
 
 test('no page adds a serious accessibility violation', async ({ page }) => {
-  await watch(page);
+  await watch(page, DAEMONS.local.url);
   const found = new Set<string>();
   for (const { path, nav } of PAGES.slice(1)) {
     await page.goto(path);
