@@ -2,7 +2,7 @@ name: E2E
 
 # Full install lifecycle on all three platforms using the real installer
 # scripts and a locally built binary:
-#   install → health → sysinfo → service registration → uninstall
+#   install → health → sysinfo → dashboard → service registration → uninstall
 #
 # Runs on every push/PR to main and is reusable (workflow_call) so the
 # release workflow can gate publishing on it.
@@ -20,8 +20,36 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  # One bundle for every platform: its security policy holds hashes of the
+  # page's script, so all binaries must contain the same bytes.
+  dashboard-bundle:
+    name: Dashboard bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Build
+        working-directory: ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build:web
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: dashboard-bundle
+          path: ui/build-web
+          if-no-files-found: error
+          retention-days: 1
+
   e2e:
     name: E2E — ${{ matrix.os }}
+    needs: dashboard-bundle
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -48,8 +76,18 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y pkg-config libssl-dev
 
+      - name: Download the dashboard bundle
+        uses: actions/download-artifact@v7
+        with:
+          name: dashboard-bundle
+          path: ui/build-web
+
+      # Without the folder, only the copy inside the binary can pass.
       - name: Build release binary
-        run: cargo build --release --bin lmforge
+        shell: bash
+        run: |
+          cargo build --release --bin lmforge --features dashboard
+          rm -r ui/build-web
 
       # GitHub's Linux runners execute as a service user without a user
       # systemd session by default. Lingering starts user@UID and gives
@@ -118,15 +156,20 @@ jobs:
       - name: Install Linux deps
         run: sudo apt-get update -qq && sudo apt-get install -y pkg-config libssl-dev
 
-      - name: Build the daemon
-        run: cargo build --bin lmforge
-
       - name: Build the dashboard and install the browser
         working-directory: ui
         run: |
           npm ci --no-audit --no-fund
           npm run build:web
           npx playwright install --with-deps chromium
+
+      - name: Build the daemon with the dashboard inside
+        run: cargo build --bin lmforge --features dashboard
+
+      - name: Lint and test the built-in dashboard
+        run: |
+          cargo clippy --all-targets --features dashboard -- -D warnings
+          cargo test --lib --features dashboard dashboard
 
       - name: Run the browser tests
         working-directory: ui

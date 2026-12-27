@@ -243,8 +243,8 @@ and `~/.lmforge` data) → install → lifecycle → `multi_model_e2e` (all suit
 default; optional probes → `SKIP` when model/engine unavailable) → **full purge**
 (binary, service, UI, models) — unless `--keep-install` / `-KeepInstall`.
 
-- `--source local` **builds core + UI from this checkout** (`cargo build --release`
-  and `npm run tauri build` via `build-ui-local.{sh,ps1}`), then installs both. This
+- `--source local` **builds core + UI from this checkout** (`npm run build:web`,
+  `cargo build --release --features dashboard`, and `npm run tauri build` via `build-ui-local.{sh,ps1}`), then installs both. This
   is the full pre-release cycle. `--no-build` reuses an existing `target/release`
   binary (core only).
 - `--source release[:TAG]` installs a published release. `--verify-assets` adds the

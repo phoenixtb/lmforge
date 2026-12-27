@@ -33,6 +33,7 @@ updates this file in the same commit. The lockfiles are authoritative for everyt
 | sysinfo | 0.38 | 0.38.4 | hardware probe |
 | nix | 0.30 | 0.30.1 | Unix signals and process control |
 | ipnetwork | 0.20 | 0.20.0 | `trusted_networks` CIDRs |
+| rust-embed (feature `dashboard`) | 8.14 | 8.14.0 | dashboard files inside the binary |
 | wiremock (dev) | 0.6 | 0.6.5 | HTTP stubs in tests |
 | tempfile (dev) | 3.19 | 3.19.1 | test fixtures |
 

@@ -12,7 +12,7 @@ Workflows involved:
 | Workflow | Trigger | Purpose |
 |---|---|---|
 | `ci.yml` | push / PR to main | fmt, clippy (`-D warnings`), `cargo test` on ubuntu/macos/windows |
-| `e2e.yml` | push / PR to main | install → health → sysinfo → service → uninstall lifecycle, all 3 OSes, local build |
+| `e2e.yml` | push / PR to main | install → health → sysinfo → dashboard → service → uninstall lifecycle, all 3 OSes, local build |
 | `release.yml` | tag push `v*` | build artifacts → **e2e-gate against the exact artifacts** → create **draft** release |
 
 ---

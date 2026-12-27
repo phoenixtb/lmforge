@@ -46,11 +46,12 @@ RUN mkdir -p ui/src-tauri/src && touch ui/src-tauri/src/lib.rs \
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY data ./data
 COPY src ./src
+COPY --from=ui-builder /ui/build-web ui/build-web
 
 # The cache mounts keep compiled dependencies between builds.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked --bin lmforge \
+    cargo build --release --locked --bin lmforge --features dashboard \
  && cp target/release/lmforge /usr/local/bin/lmforge
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -99,12 +100,6 @@ COPY --from=engine /opt/llamacpp /opt/llamacpp
 ENV LMFORGE_LLAMACPP_BIN=/opt/llamacpp/llama-server
 
 COPY --from=builder /usr/local/bin/lmforge /usr/local/bin/lmforge
-
-# Dashboard static bundle. Mounted at /ui by the daemon when LMFORGE_UI_DIR
-# resolves to a directory containing index.html. Path matches the env var
-# below — change both together.
-COPY --from=ui-builder /ui/build-web /usr/local/share/lmforge/ui
-ENV LMFORGE_UI_DIR=/usr/local/share/lmforge/ui
 
 # Persistent state mount point. Models, logs, hardware probe, models.json,
 # and the `engines/` PID files all live here. Host should bind a volume.

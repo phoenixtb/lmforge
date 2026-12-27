@@ -12,7 +12,7 @@ KEY="image-test-key"
 step() { echo "── $*"; }
 fail() { echo "FAIL: $*" >&2; docker logs --tail 40 "$NAME" >&2 2>&1 || true; exit 1; }
 cleanup() {
-    docker rm -f "$NAME" >/dev/null 2>&1 || true
+    docker rm -f -v "$NAME" >/dev/null 2>&1 || true
     docker volume rm "$NAME" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -45,7 +45,13 @@ docker build -t "$IMAGE" .
 step "starts without network"
 docker run -d --name "$NAME" --network none "$IMAGE" >/dev/null
 wait_healthy
-docker rm -f "$NAME" >/dev/null
+docker rm -f -v "$NAME" >/dev/null
+
+step "an empty LMFORGE_UI_DIR turns the dashboard off"
+docker run -d --name "$NAME" -p 127.0.0.1::11430 -e LMFORGE_UI_DIR= "$IMAGE" >/dev/null
+wait_healthy
+expect 404 "http://$(docker port "$NAME" 11430/tcp)/ui/"
+docker rm -f -v "$NAME" >/dev/null
 
 step "starts with a volume and a published port"
 docker run -d --name "$NAME" -p 127.0.0.1::11430 -v "$NAME:/root/.lmforge" -e LMFORGE_API_KEY="$KEY" "$IMAGE" >/dev/null

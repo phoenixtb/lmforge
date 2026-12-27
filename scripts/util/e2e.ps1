@@ -125,6 +125,7 @@ E2eStep "binary installed"     { E2eBinaryInstalled }
 if ($Kind -eq "release") { E2eStep "core version matches tag" { E2eCoreVersionMatches } }
 E2eStep "health"               { E2eHealthOk }
 E2eStep "sysinfo"              { E2eSysinfoOk }
+E2eStep "dashboard"            { E2eDashboardOk }
 E2eStep "service status"       { E2eServiceStatusOk }
 E2eStep "autostart registered" { E2eAutostartRegistered }
 

@@ -179,9 +179,12 @@ EOF
     return 1
 }
 
+# The binary a release would contain, so with the dashboard inside.
 e2e_build_local() {
     e2e_ensure_cargo || return 1
-    ( cd "$E2E_REPO_ROOT" && cargo build --release --bin lmforge ) || return 1
+    command -v npm >/dev/null || { echo "npm not on PATH; install Node.js (the dashboard is part of the binary)"; return 1; }
+    ( cd "$E2E_REPO_ROOT/ui" && npm ci --no-audit --no-fund && npm run build:web ) || return 1
+    ( cd "$E2E_REPO_ROOT" && cargo build --release --bin lmforge --features dashboard ) || return 1
     local b="$E2E_REPO_ROOT/target/release/lmforge"
     [[ -x "$b" ]] || { echo "build produced no binary at $b"; return 1; }
     export LMFORGE_LOCAL_BIN="$b"
@@ -254,6 +257,16 @@ e2e_sysinfo_ok() {
     body=$(curl -sf --max-time 15 "$E2E_API/lf/sysinfo") || { echo "sysinfo unreachable"; return 1; }
     [[ "$body" == *'"cpu_pct"'* ]] || { echo "no cpu_pct in: $body"; return 1; }
     echo "sysinfo ok (cpu_pct present)"
+}
+# The dashboard's page loads and names a script that loads too.
+e2e_dashboard_ok() {
+    local page script type
+    page=$(curl -sf --max-time 15 "$E2E_API/ui/") || { echo "/ui/ unreachable (binary built without the dashboard?)"; return 1; }
+    [[ "$page" =~ /ui/_app/[^\"]*\.js ]] || { echo "the page names no script under /ui"; return 1; }
+    script="${BASH_REMATCH[0]}"
+    type=$(curl -sf --max-time 15 -o /dev/null -w '%{content_type}' "$E2E_API$script") || { echo "$script unreachable"; return 1; }
+    [[ "$type" == *javascript* ]] || { echo "$script is $type"; return 1; }
+    echo "dashboard ok ($script)"
 }
 
 e2e_service_status_ok() {

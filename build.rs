@@ -8,11 +8,29 @@
 fn main() {
     emit_build_provenance();
 
+    if std::env::var_os("CARGO_FEATURE_DASHBOARD").is_some() {
+        check_dashboard_bundle();
+    }
+
     #[cfg(target_os = "macos")]
     compile_gpu_probe();
 
     #[cfg(target_os = "windows")]
     embed_windows_resources();
+}
+
+/// The feature `dashboard` builds `ui/build-web` into the binary. Without a
+/// bundle, or with the desktop app's, `/ui` would be missing or blank.
+fn check_dashboard_bundle() {
+    let bundle = "ui/build-web";
+    println!("cargo::rerun-if-changed={bundle}");
+    let index = std::fs::read_to_string(format!("{bundle}/index.html")).unwrap_or_default();
+    if !index.contains("\"/ui/_app/") {
+        println!(
+            "cargo::error=feature `dashboard` needs the dashboard bundle in {bundle}: \
+             run `npm ci && npm run build:web` in ui/ first"
+        );
+    }
 }
 
 /// Embed VERSIONINFO, icon, and an asInvoker manifest into lmforge.exe.

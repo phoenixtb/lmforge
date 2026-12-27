@@ -57,7 +57,6 @@ export function server(name: DaemonName) {
     timeout: 120_000,
     env: {
       HOME: join(homes, name),
-      LMFORGE_UI_DIR: resolve('build-web'),
       LMFORGE_LLAMACPP_VARIANT: 'cpu',
     },
   };

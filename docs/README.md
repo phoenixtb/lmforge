@@ -41,6 +41,7 @@ Pinned versions: [versions.md](./versions.md). HTTP contracts: [contracts/](./co
 | [ADR-008](./architecture/ADR-008-pool-residency.md) | Accepted | Pool residency + validation matrix |
 | [ADR-011](./architecture/ADR-011-api-authorization-tiers.md) | Accepted | API authorization tiers, `Origin` and `Host` checks |
 | [ADR-012](./architecture/ADR-012-ui-remote-connections.md) | Accepted | Dashboard on another machine: where the API key lives, live updates, content security policy |
+| [ADR-013](./architecture/ADR-013-dashboard-in-the-binary.md) | Accepted | The dashboard is part of the `lmforge` binary: how it gets there, which copy is served, caching |
 
 ### Proposals (not Accepted)
 

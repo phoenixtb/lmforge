@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod catalog;
 pub mod concurrency;
+mod dashboard;
 pub mod health;
 pub mod image_preflight;
 pub mod logs_api;
@@ -26,7 +27,7 @@ use futures::StreamExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use tokio::sync::RwLock;
-use tracing::{info, warn};
+use tracing::info;
 
 use crate::engine::adapter::EngineAdapterInstance;
 use crate::engine::manager::{EngineState, ManagerCommand, ModelHandle};
@@ -306,20 +307,6 @@ pub fn build_router(
 ) -> Router {
     info!(max_body_bytes, "Building API router");
 
-    let ui_dir = resolve_ui_dir();
-    if let Some(d) = &ui_dir {
-        info!(ui_dir = %d.display(), "Serving dashboard UI at /ui");
-        if !is_built_for_ui(d) {
-            warn!(
-                ui_dir = %d.display(),
-                "This dashboard bundle was not built for /ui and will show a blank page; \
-                 build it with `npm run build:web`"
-            );
-        }
-    } else {
-        info!("No UI build found; /ui route disabled (set LMFORGE_UI_DIR or run from repo root)");
-    }
-
     let mut router = Router::new();
     let mut tiers = auth::RouteTiers::default();
     for route in api_routes() {
@@ -328,13 +315,7 @@ pub fn build_router(
     }
     let router = router.with_state(state);
 
-    // Optional static dashboard mount. Only when a real ui/build directory
-    // is present (env override, repo-relative path in dev, or copied into
-    // the container image at /usr/local/share/lmforge/ui).
-    let router = match ui_dir {
-        Some(dir) => serve_dashboard(router, &dir),
-        None => router,
-    };
+    let router = dashboard::mount(router);
 
     router
         // Layer order from inner to outer (last applied = outermost):
@@ -361,33 +342,6 @@ pub fn build_router(
         // with 413 before the request even reaches our middleware stack.
         .layer(axum::extract::DefaultBodyLimit::max(max_body_bytes))
         .layer(cors_layer(auth_policy))
-}
-
-/// Serve the dashboard bundle in `dir` at `/ui`. Paths that are not files are
-/// pages of the dashboard, so they get `index.html`.
-fn serve_dashboard(router: Router, dir: &std::path::Path) -> Router {
-    let files = tower_http::services::ServeDir::new(dir)
-        .fallback(tower_http::services::ServeFile::new(dir.join("index.html")));
-    let dashboard = Router::new()
-        .fallback_service(files)
-        .layer(axum::middleware::map_response(protect_dashboard));
-    router.nest_service("/ui", dashboard)
-}
-
-/// Headers for the dashboard's files. What the page may load is in a policy
-/// that its build writes into `index.html` (`ui/svelte.config.js`); a page
-/// cannot forbid its own framing there.
-async fn protect_dashboard(mut response: axum::response::Response) -> axum::response::Response {
-    use axum::http::{HeaderValue, header};
-    let headers = response.headers_mut();
-    for (name, value) in [
-        (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
-        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        (header::REFERRER_POLICY, "no-referrer"),
-    ] {
-        headers.insert(name, HeaderValue::from_static(value));
-    }
-    response
 }
 
 /// Lets pages of the origins [`auth_layer`](auth::auth_layer) accepts read
@@ -493,38 +447,6 @@ fn api_routes() -> Vec<ApiRoute> {
     ]
 }
 
-/// Locate the SvelteKit static build for the dashboard.
-///
-/// Resolution order:
-///   1. `LMFORGE_UI_DIR` env var (used by the Docker image to point at
-///      `/usr/local/share/lmforge/ui` after the multi-stage `npm run build:web`).
-///   2. `$CARGO_MANIFEST_DIR/ui/build-web` for `cargo run` from the repo root.
-///
-/// Returns `None` when neither path resolves to a directory containing
-/// `index.html` — the `/ui` route is then skipped entirely so the daemon
-/// keeps booting in environments without a UI bundle.
-pub fn resolve_ui_dir() -> Option<std::path::PathBuf> {
-    if let Ok(s) = std::env::var("LMFORGE_UI_DIR") {
-        let p = std::path::PathBuf::from(s);
-        if p.join("index.html").is_file() {
-            return Some(p);
-        }
-    }
-    let dev = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("ui")
-        .join("build-web");
-    if dev.join("index.html").is_file() {
-        return Some(dev);
-    }
-    None
-}
-
-/// Whether the bundle in `dir` loads its files from `/ui`. The desktop app's
-/// bundle (`npm run build`) loads them from the root, where the daemon has none.
-fn is_built_for_ui(dir: &std::path::Path) -> bool {
-    std::fs::read_to_string(dir.join("index.html")).is_ok_and(|html| html.contains("\"/ui/_app/"))
-}
-
 /// Resolve the effective request body cap in bytes from config + env.
 /// `LMFORGE_MAX_BODY_MB`, when set, wins over the config value so ops can
 /// bump the limit without editing config.toml. Bounded to a sane minimum
@@ -545,50 +467,6 @@ mod tests {
     /// Use a guard to serialise env-var mutation across tests; cargo runs
     /// tests in parallel and `set_var` is process-global.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    #[test]
-    fn a_bundle_built_for_the_root_is_reported() {
-        let dir = tempfile::tempdir().unwrap();
-        let index = |base: &str| {
-            let html =
-                format!(r#"<script>import("{base}/_app/immutable/entry/start.js")</script>"#);
-            std::fs::write(dir.path().join("index.html"), html).unwrap();
-        };
-        index("");
-        assert!(!is_built_for_ui(dir.path()));
-        index("/ui");
-        assert!(is_built_for_ui(dir.path()));
-    }
-
-    #[tokio::test]
-    async fn dashboard_responses_forbid_framing() {
-        use axum::http::header;
-        use tower::ServiceExt;
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("index.html"), "<html></html>").unwrap();
-        let router =
-            serve_dashboard(Router::new(), dir.path()).route("/health", get(|| async { "ok" }));
-        let headers = async |path: &str| {
-            let request = axum::http::Request::get(path)
-                .body(axum::body::Body::empty())
-                .unwrap();
-            let response = router.clone().oneshot(request).await.unwrap();
-            assert_eq!(response.status(), axum::http::StatusCode::OK, "{path}");
-            response.headers().clone()
-        };
-        for path in ["/ui", "/ui/", "/ui/index.html", "/ui/models"] {
-            let headers = headers(path).await;
-            assert_eq!(
-                headers[header::CONTENT_SECURITY_POLICY],
-                "frame-ancestors 'none'",
-                "{path}"
-            );
-            assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
-            assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
-        }
-        let api = headers("/health").await;
-        assert!(!api.contains_key(header::CONTENT_SECURITY_POLICY));
-    }
 
     /// The tiers are an HTTP contract (docs/contracts/http-auth.md): a change
     /// here is a change there.

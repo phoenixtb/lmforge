@@ -34,6 +34,7 @@ e2e_step "install-core"         e2e_install_core
 e2e_step "binary installed"     e2e_binary_installed
 e2e_step "health"               e2e_health_ok
 e2e_step "sysinfo"              e2e_sysinfo_ok
+e2e_step "dashboard"            e2e_dashboard_ok
 e2e_step "service status"       e2e_service_status_ok
 e2e_step "autostart registered" e2e_autostart_registered
 e2e_step "uninstall-core"       e2e_uninstall_core
