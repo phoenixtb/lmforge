@@ -412,6 +412,16 @@ read state without a token, and everything else needs
 `Authorization: Bearer <api_key>`: other clients, and managing the daemon
 (settings, pulling, switching and deleting models, logs) from any other machine.
 
+Set `admin_key` as well, and `api_key` can no longer manage the daemon:
+
+| Who | Give it |
+|---|---|
+| An app on this machine or your private network | no key; from another machine it can run models but not manage |
+| An app elsewhere, or any app when `trusted_networks = []` | `api_key` |
+| You, managing the daemon from another machine | `admin_key` |
+
+Both take effect at the next start. v0.3.0 and earlier ignore `admin_key`, so change `api_key` before going back to one of them.
+
 `management_networks` opens management to more clients, for example the host of
 a daemon in Docker. `/lf/shutdown` works only on the daemon's own machine, and
 `/health` and `/metrics` are open to everyone. A daemon reached by a public DNS
@@ -578,6 +588,7 @@ deployment.
 | 400 | `image_fetch_failed` | Remote image URL returned non-2xx or DNS/timeout. Use a direct asset URL or inline as `data:`. |
 | 401 | `missing_or_invalid_api_key` | Outside `trusted_networks` and no/wrong `Authorization: Bearer`. |
 | 401 | `management_key_required` | Managing the daemon from another machine or a container without the key. |
+| 403 | `admin_key_required` | The API key was sent, but managing the daemon needs the admin key. |
 | 403 | `host_not_allowed` | Called by a DNS name the daemon does not know. Use the IP address, send the key, or add the name to `allowed_hosts`. |
 | 403 | `origin_not_allowed` | Called by a web page of another origin. Add it to `cors_allowed_origins`. |
 | 413 | `image_too_large` | Image > `LMFORGE_IMAGE_MAX_BYTES`. Resize or raise the cap. |
@@ -845,6 +856,7 @@ trusted_networks = [
     "fc00::/7", "fe80::/10",
 ]
 # api_key = "..."             # Bearer token for all other clients
+# admin_key = "..."           # when set, only this key manages the daemon; api_key just runs models
 management_networks  = ["127.0.0.0/8", "::1/128"]  # may manage the daemon without the key
 cors_allowed_origins = []     # web apps on other origins that may call the API
 allowed_hosts        = []     # DNS names the daemon is reached by
@@ -877,9 +889,10 @@ embed_batch_size  = 32            # max inputs per engine call for /v1/embedding
 |---|---|---|
 | `LMFORGE_BIND` | unset | Override `bind_address` from the env (CLI `--bind` still wins). Useful in containers. |
 | `LMFORGE_API_KEY` | unset | Override `api_key` from the env. Takes precedence over `config.toml` when both are set. |
+| `LMFORGE_ADMIN_KEY` | unset | Override `admin_key` from the env. When an admin key is set, `api_key` runs models but does not manage the daemon. |
 | `LMFORGE_UI_DIR` | the dashboard inside the binary; in builds without it, the repo's `ui/build-web` if present | Folder with another dashboard bundle to serve at `/ui`, built with `npm run build:web`. Set but empty: `/ui` is turned off. |
 | `LMFORGE_LLAMACPP_BIN` | container: `/opt/llamacpp/llama-server`; native: unset | Use this `llama-server` instead of an installed one; nothing is downloaded. Ignored when the file does not exist. |
-| `LMFORGE_REFUSE_UNSAFE_BIND` | `0` | Refuse startup when bind is non-loopback and no `api_key`/`trusted_networks` are configured. |
+| `LMFORGE_REFUSE_UNSAFE_BIND` | `0` | Refuse startup when bind is non-loopback and neither a key nor `trusted_networks` is configured. |
 | `LMFORGE_IMAGE_MAX_BYTES` | `20971520` (20 MB) | Per-image cap for the chat preflight. |
 | `LMFORGE_MAX_BODY_MB` | `32` | HTTP request body cap in MB (overrides `max_request_body_mb`). Floored at 1 MB. |
 | `LMFORGE_ENGINE_LOG_MAX_MB` | `50` | Rotate per-model engine logs above this size. |
@@ -1009,6 +1022,7 @@ services:
       - lmforge-data:/root/.lmforge
     environment:
       LMFORGE_API_KEY: ${LMFORGE_API_KEY:-}
+      LMFORGE_ADMIN_KEY: ${LMFORGE_ADMIN_KEY:-}
       LMFORGE_REFUSE_UNSAFE_BIND: "1"
       LMFORGE_MAX_BODY_MB: "64"
     restart: unless-stopped
@@ -1032,6 +1046,8 @@ For anything beyond a single-host home setup:
 
 - Set `LMFORGE_API_KEY` (or `api_key` in `config.toml`) — non-trusted
   sources then need `Authorization: Bearer <key>`.
+- Set `LMFORGE_ADMIN_KEY` too when apps get the API key, so that they cannot
+  manage the daemon with it.
 - Managing the daemon (dashboard settings, pull, delete, logs) needs the key,
   also from the Docker host, whose requests arrive from the bridge network. The
   dashboard asks for it. To

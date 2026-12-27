@@ -148,7 +148,7 @@ the same path on each model load.
 | File | Role |
 |---|---|
 | `src/config/default_config.toml` | the template; `#key = value` is a setting, `# text` is prose |
-| `src/config/global.rs` | `load`, `save` (full rewrite, atomic), `write_default_if_absent` (never overwrites) |
+| `src/config/global.rs` | `load`, `save` (full rewrite, atomic), `write_default_if_absent` (never overwrites); both write the file readable by its owner only |
 | `src/config/mod.rs` | `LmForgeConfig`, defaults, `bootstrap_config_path`, `load` precedence |
 | `src/cli/init.rs` | `ensure_config_file` |
 | `src/engine/adapters/llamacpp.rs` | `load_speculative_config` |
@@ -163,6 +163,9 @@ may run models should not reconfigure the daemon. So a request is judged on four
 client's network or key, the page it came from (`Origin`) and the name it used (`Host`). Rules and codes:
 [http-auth.md](../contracts/http-auth.md); reasons: [ADR-011](../architecture/ADR-011-api-authorization-tiers.md).
 
+A key has a role ([ADR-014](../architecture/ADR-014-scoped-api-keys.md)). `api_key` is the admin key until `admin_key` is
+set; after that it opens the inference tier only and counts as no key elsewhere.
+
 ```mermaid
 flowchart LR
     R[request] --> T{tier}
@@ -171,7 +174,7 @@ flowchart LR
     O -- no --> E1[403 origin_not_allowed]
     O -- yes --> L{loopback tier<br/>from elsewhere?}
     L -- yes --> E2[403 loopback_only]
-    L -- no --> K{valid key?}
+    L -- no --> K{key opens the tier?}
     K -- yes --> OK
     K -- no --> N{networks allow the tier?}
     N -- no --> E3[401]
@@ -180,12 +183,14 @@ flowchart LR
     H -- yes --> OK
 ```
 
+When the request carried the API key, the last two refusals become 403 `admin_key_required`.
+
 | File | Role |
 |---|---|
 | `src/server/mod.rs` | `api_routes`: every route with its tier; `cors_layer` |
-| `src/server/auth.rs` | `AuthPolicy::check`, `RouteTiers`, `Denial` (status, code, message) |
+| `src/server/auth.rs` | `Keys` (which key opens what), `AuthPolicy::check`, `RouteTiers`, `Denial` (status, code, message) |
 | `src/server/origin.rs` | which `Origin` and `Host` values are accepted |
-| `src/server/native.rs` | `config_get` hides the key; `keep_file_only_settings` protects the settings above |
+| `src/server/native.rs` | `config_get` hides the keys; `keep_file_only_settings` protects the settings above |
 
 The middleware is added with `Router::layer`, which runs it after routing; that is how it knows the matched route.
 
@@ -331,8 +336,8 @@ sequenceDiagram
     U->>P: Save setting
     P->>D: POST /lf/config
     D-->>P: 401 management_key_required
-    P->>K: askForKey()
-    K->>D: GET /lf/config (has it a key at all?)
+    P->>K: askForKey('manage')
+    K->>D: GET /lf/config (which keys has it?)
     U->>K: types the key
     K->>D: GET /lf/logs/list with the key
     D-->>K: 200: accepted
@@ -341,10 +346,12 @@ sequenceDiagram
     D-->>P: 200
 ```
 
-1. `request()` adds the address and the key. On 401 it asks for a key only when the user is waiting for the result, which
-   is everything but GET unless the caller says otherwise. A read that runs by itself raises the banner.
-2. Requests refused at the same time share one dialog. Each is repeated once, never twice.
-3. The dialog checks a key before accepting it, on a read that needs one.
+1. `request()` adds the address and the key. When a key would help, it asks for one, but only if the user is waiting for
+   the result, which is everything but GET unless the caller says otherwise. A read that runs by itself raises the banner.
+2. Requests refused at the same time share one dialog. Each is repeated once, and a second time only when the API key
+   opened the engine but the request needs the admin key.
+3. The dialog checks a key before accepting it, on a read that needs the admin key. `admin_key_required` there means that
+   it is the API key, which is enough to look and chat but not to manage.
 4. The status stream reconnects after 1 to 30 s, and after 45 s of silence (the daemon pings every 15 s). After a 401 it
    waits for a key.
 5. Pages reload only what had failed. Loading everything again would overwrite a setting that is being saved.
@@ -360,7 +367,8 @@ sequenceDiagram
 
 | When things go wrong | Cause | Fix |
 |---|---|---|
-| "has no API key" in the dialog | the daemon has none, so nobody can manage it from elsewhere | set `api_key` in its `config.toml`, restart it |
+| "has no API key" in the dialog | the daemon has no key at all, so nobody can manage it from elsewhere | set `api_key` in its `config.toml`, restart it |
+| "This is the API key" in the dialog | the daemon has an admin key, and this needs it | enter `admin_key` |
 | Banner on every page | the browser's address is outside `trusted_networks` | enter the key, or add the network |
 | "Forbidden" for everything without a key | the daemon does not know the host name in the address bar | use its IP address, or add the name to `allowed_hosts` |
 | Something works on `localhost` only | the code uses an API that browsers keep for secure pages | see §9 |
@@ -393,21 +401,25 @@ save a setting. On one machine: `npm run test:e2e` in `ui/`, which gives the dae
 | `~/.lmforge` does not claim processes of `~/.lmforge-dev` | `a_directory_whose_name_only_starts_like_ours_is_not_owned` |
 | Every llama.cpp wording for an over-long input becomes 400 `input_too_long` | `an_embedding_over_the_context_is_reported_as_input_too_long`, `a_pair_over_the_context_is_reported_as_input_too_long`, `llama_server_oversize_errors_are_recognised` |
 | A LAN client can run models but not manage or stop the daemon without the key | `lan_client_may_run_models_and_read_state_without_key`, `lan_client_needs_key_for_management`, `shutdown_is_refused_to_other_machines_even_with_the_key` |
+| With an admin key set, the API key runs models but does not manage or stop the daemon | `decision_matrix_with_an_admin_key`, `api_key_cannot_manage_when_an_admin_key_is_set`, `shutdown_needs_the_admin_key_on_a_closed_daemon` |
+| Without an admin key, the API key still does everything | `decision_matrix`, `a_blank_admin_key_is_no_admin_key` |
+| Other users of the machine cannot read the keys in `config.toml` (Linux, macOS) | `config_file_is_readable_by_its_owner_only` |
 | A web page of another origin can neither read from the daemon nor change it | `only_known_pages_may_read_responses`, `text_plain_post_from_a_foreign_page_is_refused_and_changes_nothing` |
 | DNS rebinding does not get around that | `a_rebound_domain_cannot_read_anything_without_the_key` |
-| The API never returns the key and cannot widen access to itself | `config_get_never_returns_the_api_key`, `config_post_cannot_change_who_may_call_the_daemon` |
+| The API never returns a key and cannot widen access to itself | `config_get_never_returns_a_key`, `config_post_cannot_change_who_may_call_the_daemon` |
 | The container image starts without network, serves `/ui`, runs its own engine, and keeps its data across a restart | `scripts/util/test-docker-image.sh` (E2E workflow) |
 | The daemon uses the engine `LMFORGE_LLAMACPP_BIN` names instead of installing one | `an_engine_named_by_the_environment_counts_as_installed` |
 | The dashboard loads, navigates and saves settings under `/ui` | `ui/e2e/dashboard.spec.ts` (E2E workflow, Chromium against a real daemon) |
 | The dashboard talks only to the daemon that served it, and works from an address browsers call insecure | `every page works without a key, except for the logs`, `the page is as insecure as one from another machine` (`ui/e2e/remote.spec.ts`) |
 | A change from another machine asks for the key, refuses a wrong one, and changes nothing when cancelled | `saving a setting asks for the key, refuses a wrong one, then saves`, `cancelling changes nothing and does not ask again by itself` (`ui/e2e/remote.spec.ts`) |
+| The dashboard works with the API key and asks for the admin key when a change needs it | `the API key opens the page, and a change then asks for the admin key` (`ui/e2e/remote.spec.ts`) |
 | The dashboard never stores the key or puts it in a URL, and never sends it to Hugging Face | `the key fills in what was refused, and is gone after a reload` (`ui/e2e/remote.spec.ts`), `never goes to Hugging Face` (`ui/src/lib/http.test.ts`) |
 | The dashboard's status stream recovers from a lost or silent connection | `ui/src/lib/sse.test.ts` |
 | Other sites cannot put the dashboard in a frame; a missing script is a 404, not a page | `a_folder_serves_the_dashboard`, `the_binary_serves_the_dashboard` |
 | Every install has the dashboard, from the binary alone | step "dashboard" in `scripts/util/e2e-core.{sh,ps1}`; the E2E workflow deletes the bundle folder first |
 | After an upgrade the browser shows the new dashboard | `an_unchanged_file_is_not_sent_again` (every page is checked by `ETag`; only files with a hash in their name are kept) |
 | `/ui` can be turned off | `an_empty_setting_turns_the_dashboard_off`, `scripts/util/test-docker-image.sh` |
-| Saving settings writes to the config file the daemon loaded | `config_round_trip_changes_the_setting_and_keeps_the_key` |
+| Saving settings writes to the config file the daemon loaded | `config_round_trip_changes_the_setting_and_keeps_the_keys` |
 
 ## 8. Decisions index
 
@@ -426,12 +438,12 @@ save a setting. On one machine: `npm run test:e2e` in `ui/`, which gives the dae
 | Routes have authorization tiers; `Origin` and `Host` are checked; access settings change only in the file | [ADR-011](../architecture/ADR-011-api-authorization-tiers.md) |
 | The browser dashboard talks to the daemon that served it and keeps the API key in memory only | [ADR-012](../architecture/ADR-012-ui-remote-connections.md) |
 | The dashboard is compiled into release binaries, behind a cargo feature | [ADR-013](../architecture/ADR-013-dashboard-in-the-binary.md) |
+| An optional admin key; `api_key` then only runs models | [ADR-014](../architecture/ADR-014-scoped-api-keys.md) |
 | Versions are pinned and recorded; upgrades are separate changes | [versions.md](../versions.md) |
 
 **Open decisions**
 
 - The desktop app connecting to daemons on other machines; where it keeps their keys.
-- Separate admin key from inference key.
 - Built-in TLS versus a documented reverse proxy or tailnet.
 
 ## 9. Gotchas and runbook
@@ -443,6 +455,7 @@ save a setting. On one machine: `npm run test:e2e` in `ui/`, which gives the dae
 | `swiftc` ignores `MACOSX_DEPLOYMENT_TARGET` | it targets the build host's OS unless given `-target`, so the GPU probe silently required the build machine's macOS | `build.rs` derives `-target` from the variable (default 12.0, the probe's API floor); check with `vtool -show-build` |
 | A headless Linux host has no API after reboot | the user unit runs only while the user's service manager does, which needs a login session unless linger is on | `lmforge service status` shows `Linger`; run the printed `sudo loginctl enable-linger <user>` |
 | A container exits right after "LMForge started" | `lmforge start` detaches, and a container ends with its first process | always pass `--foreground` when overriding the image's command |
+| An old binary gives `api_key` full rights again | v0.3.0 and earlier do not know `admin_key` and ignore it | change `api_key` before a downgrade |
 | `/ui` is a blank page | SvelteKit writes absolute URLs into a single-page bundle, so one built for the desktop app asks the daemon for `/_app/…` | build with `npm run build:web`; the daemon warns at startup about the wrong bundle. In UI code, wrap links in `resolve()` and static files in `asset()` from `$app/paths`, and compare `page.route.id`, not the URL |
 | `/ui` answers 404 | the daemon was built without the feature `dashboard` and finds no `ui/build-web` in its checkout, or `LMFORGE_UI_DIR` is set but empty; the startup log says so | `npm run build:web` in `ui/`, then `cargo build --features dashboard` |
 | UI code works on `localhost` and fails from another machine | a page opened as `http://<address>` is not a secure context: `crypto.randomUUID`, `navigator.clipboard` and others do not exist there | avoid them or fall back; the remote browser tests run on such a page |
@@ -457,6 +470,7 @@ save a setting. On one machine: `npm run test:e2e` in `ui/`, which gives the dae
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-27 | PR-08 | An optional `admin_key`: with it, `api_key` runs models but no longer manages the daemon; `config.toml` is readable by its owner only |
 | 2026-12-27 | PR-06a | The dashboard is part of the binary, so every install serves `/ui`; an empty `LMFORGE_UI_DIR` turns it off |
 | 2026-12-27 | PR-06 | The dashboard at `/ui` works from another machine: it calls the daemon that served it, asks for the API key when one is needed, and carries a content security policy |
 | 2026-12-25 | PR-05 | v0.3.0 release notes complete; oMLX 0.8.9 is the validated version; the installers print an upgrade command that works (`curl … \| LMFORGE_UPGRADE=1 bash`) |
