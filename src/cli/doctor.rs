@@ -230,34 +230,12 @@ fn print_engine_state(
         LlamaVariant::Vulkan,
         LlamaVariant::Cpu,
     ] {
-        let installed = matches!(
-            (v, state),
-            (
-                LlamaVariant::Cuda12,
-                VariantState {
-                    cuda12_installed: true,
-                    ..
-                }
-            ) | (
-                LlamaVariant::Cuda13,
-                VariantState {
-                    cuda13_installed: true,
-                    ..
-                }
-            ) | (
-                LlamaVariant::Vulkan,
-                VariantState {
-                    vulkan_installed: true,
-                    ..
-                }
-            ) | (
-                LlamaVariant::Cpu,
-                VariantState {
-                    cpu_installed: true,
-                    ..
-                }
-            )
-        );
+        let installed = match v {
+            LlamaVariant::Cuda12 => state.cuda12_installed,
+            LlamaVariant::Cuda13 => state.cuda13_installed,
+            LlamaVariant::Vulkan => state.vulkan_installed,
+            LlamaVariant::Cpu => state.cpu_installed,
+        };
         let marker = if v == active { "  ◀ ACTIVE" } else { "" };
         let refuse = if !installed {
             match variant::refuse_reason(v, profile) {
@@ -279,14 +257,8 @@ fn print_engine_state(
         );
     }
 
-    // Legacy flat layout — `<data_dir>/engines/llama-server`. Still used by
-    // existing installs until C-3 ports them to the variant tree.
-    let legacy = data_dir.join("engines").join("llama-server");
-    if legacy.is_file() {
-        println!(
-            "  legacy_binary     : {}  (pre-v0.2.0 layout)",
-            legacy.display()
-        );
+    if let Some(binary) = crate::engine::installer::flat_binary(data_dir, profile) {
+        println!("  portable_binary   : {}", binary.display());
     }
 
     if let Ok(manifest) = variant::Manifest::embedded() {
