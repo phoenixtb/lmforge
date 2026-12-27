@@ -22,7 +22,7 @@ pub async fn run(config: &LmForgeConfig) -> Result<()> {
             println!("LMForge is running on port {port}, but does not give its status:");
             println!("  {}", refusal(response).await);
         }
-        Err(e) if e.is_timeout() => {
+        Err(e) if e.is_timeout() && !e.is_connect() => {
             println!("Something listens on port {port}, but did not answer in time.");
             println!("See what it does with: lmforge logs");
         }

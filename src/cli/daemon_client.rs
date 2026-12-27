@@ -7,6 +7,10 @@ use reqwest::{RequestBuilder, Response};
 
 use crate::config::LmForgeConfig;
 
+/// A daemon that runs accepts at once. Windows takes about two seconds to say that
+/// nothing listens on a port, longer than some callers wait for the whole answer.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+
 /// Sends the key from the configuration with every request: a daemon with
 /// `trusted_networks = []` does not trust its own machine either.
 pub struct DaemonClient {
@@ -18,7 +22,9 @@ pub struct DaemonClient {
 impl DaemonClient {
     /// `timeout` covers a whole request; pass `None` for one that streams.
     pub fn new(config: &LmForgeConfig, timeout: Option<Duration>) -> Result<Self> {
-        let mut http = reqwest::Client::builder().no_proxy();
+        let mut http = reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(CONNECT_TIMEOUT);
         if let Some(timeout) = timeout {
             http = http.timeout(timeout);
         }

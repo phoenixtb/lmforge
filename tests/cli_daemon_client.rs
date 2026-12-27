@@ -91,20 +91,18 @@ async fn a_refused_command_says_why_and_not_that_nothing_runs() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn status_tells_a_daemon_that_does_not_run() {
+async fn status_tells_no_daemon_from_one_that_does_not_answer() {
     let setup = Setup::new("").await;
-    let port = {
-        let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        unused.local_addr().unwrap().port()
-    };
-    std::fs::write(
-        setup.dir.path().join("config.toml"),
-        format!("port = {port}"),
-    )
-    .unwrap();
-    let status = text(&setup.lmforge(&["status"]).await);
-    assert!(
-        status.contains(&format!("not running on port {port}")),
-        "{status}"
-    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = format!("port = {port}");
+    std::fs::write(setup.dir.path().join("config.toml"), config).unwrap();
+
+    // Connections are accepted by the system, and nobody reads them.
+    let silent = text(&setup.lmforge(&["status"]).await);
+    assert!(silent.contains("did not answer in time"), "{silent}");
+    drop(listener);
+    let absent = text(&setup.lmforge(&["status"]).await);
+    let expected = format!("not running on port {port}");
+    assert!(absent.contains(&expected), "{absent}");
 }
