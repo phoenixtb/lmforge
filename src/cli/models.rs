@@ -213,18 +213,22 @@ async fn loaded_models(config: &LmForgeConfig) -> Result<Vec<String>> {
 pub(crate) fn mixed_folders_notice(config: &LmForgeConfig) -> Option<String> {
     let models_dir = config.models_dir();
     let idx = ModelIndex::load(&config.data_dir(), &models_dir).ok()?;
-    let mut mixed: Vec<String> = folders::mixed(&idx, &models_dir, Some(&config.catalogs_dir()))
-        .into_iter()
-        .map(|separation| separation.folder)
-        .collect();
-    mixed.dedup();
-    (!mixed.is_empty()).then(|| {
-        format!(
-            "Several quantizations share a folder, and only the largest of them runs: {}. \
-             Run `lmforge models scan` to give each its own.",
-            mixed.join(", ")
-        )
-    })
+    let separations = folders::mixed(&idx, &models_dir, Some(&config.catalogs_dir()));
+    let shared = separations.iter().any(|s| !s.files.is_empty());
+    let mut names: Vec<&str> = separations.iter().map(|s| s.folder.as_str()).collect();
+    names.dedup();
+    let names = names.join(", ");
+    match (names.is_empty(), shared) {
+        (true, _) => None,
+        (_, true) => Some(format!(
+            "Several quantizations share a folder, and only the largest of them runs: {names}. \
+             Run `lmforge models scan` to give each its own."
+        )),
+        (_, false) => Some(format!(
+            "Models have moved out of a folder that they shared: {names}. \
+             Run `lmforge models scan` to find them."
+        )),
+    }
 }
 
 /// Rebuild the model index from the model directories on disk.
@@ -639,6 +643,26 @@ mod tests {
         let scan = ModelsAction::Scan { prune: false };
         run(&config, scan).await.unwrap();
         assert_eq!(folders_of_models(&config), apart);
+    }
+
+    #[tokio::test]
+    async fn another_machine_with_the_same_models_folder_finds_them_by_a_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, listener) = mixed_folder(dir.path()).await;
+        drop(listener);
+        let mut other = config.clone();
+        other.data_dir = Some(dir.path().join("other").to_string_lossy().into_owned());
+        std::fs::create_dir_all(other.data_dir()).unwrap();
+        let index = |config: &LmForgeConfig| config.data_dir().join("models.json");
+        std::fs::copy(index(&config), index(&other)).unwrap();
+
+        let scan = || ModelsAction::Scan { prune: true };
+        run(&config, scan()).await.unwrap();
+        let notice = mixed_folders_notice(&other).unwrap();
+        assert!(notice.contains("have moved"), "{notice}");
+        run(&other, scan()).await.unwrap();
+        assert_eq!(folders_of_models(&other), folders_of_models(&config));
+        assert!(mixed_folders_notice(&other).is_none());
     }
 
     #[tokio::test]
