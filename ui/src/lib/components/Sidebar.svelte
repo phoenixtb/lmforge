@@ -9,6 +9,7 @@
   import { page } from '$app/stores';
   import { statusStore, isOnline } from '$lib/stores/status';
   import { dragAlways } from '$lib/drag';
+  import { keyNeeded } from '$lib/auth';
   import ConnectionSwitcher from '$lib/components/ConnectionSwitcher.svelte';
   import type { Overview } from '$lib/connections';
 
@@ -26,7 +27,8 @@
     stopped: 'dot dot--stopped',
   } as Record<string,string>)[status] ?? 'dot dot--stopped';
 
-  $: statusLabel = ({
+  // The status itself takes a key on some engines: not knowing it is not "Offline".
+  $: statusLabel = status === 'stopped' && $keyNeeded ? 'Key needed' : ({
     ready: 'Ready', degraded: 'Degraded', error: 'Error',
     starting: 'Starting…', stopped: 'Offline',
   } as Record<string,string>)[status] ?? 'Offline';

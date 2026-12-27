@@ -1,7 +1,7 @@
 # ADR-012: How the UI talks to a daemon on another machine
 
-- **Status:** Accepted (2026-12-27) for the browser dashboard; amended 2026-12-28 for the desktop app, whose requests go
-  through its Rust side. It still uses the local daemon only; several daemons are the next step
+- **Status:** Accepted (2026-12-27) for the browser dashboard; amended 2026-12-28 for the desktop app, which reaches
+  daemons on other machines through its Rust side and keeps their keys in the key store of the operating system
 - **Builds on:** [ADR-011](./ADR-011-api-authorization-tiers.md), [http-auth.md](../contracts/http-auth.md)
 
 ## Context
@@ -51,15 +51,38 @@ Linux with WebKitGTK 2.50. So this is a choice:
   `http` requests from a page that counts as secure.
 - TLS trusts what the operating system trusts, on every system.
 
-It costs a second transport below `request()` (`ui/src/lib/desktop.ts`). Until keys move to the store, the page still
-holds the key in memory, as in the browser.
+It costs a second transport below `request()` (`ui/src/lib/desktop.ts`).
 
 Rejected: Tauri's HTTP plugin. It takes the URL and the headers from the page, so the page would hold the key and could
 send it to any address the plugin allows.
 
+7. **The app uses one daemon at a time, out of a list the user keeps.** Switching loads the page again, so nothing of one
+   daemon is shown for another. Each request names the daemon its page was loaded for and is refused if that is no
+   longer the one in use; a click made just before a switch cannot change the wrong machine.
+8. **A connection is known by its address.** The list is `connections.json` in the app's config folder, without keys.
+   "This computer" is always in it.
+9. **Keys are in the key store of the operating system**, one per address: Keychain, Windows Credential Manager, or a
+   Secret Service on Linux. The page can hand a key over and ask whether there is one; no command returns a key. When
+   the address of a connection changes, its key is deleted, not carried along: it was meant for the other machine.
+10. **Without a key store the key lasts until the app closes**, and the app says so. This is normal on Linux without a
+    desktop keyring.
+11. **Start, stop, restart and folder pickers are for "This computer" only**, not for every loopback address: a tunnel
+    to another machine is a loopback address too.
+
+The key store may ask the user before it gives a key away. The app does not wait for that: it starts without the key and
+adds it when it arrives. On macOS this happens after every update, because the Keychain recognises an app by its Apple
+developer signature and LMForge has none; it was checked with two builds. "Always Allow" lasts until the next update.
+
+Rejected:
+
+- **An encrypted file for the keys.** Its own key would have to lie next to it.
+- **Several daemons side by side.** Every page would have to say whose models, logs and settings it shows, for a need
+  nobody has named.
+
 ## Consequences
 
-- The key is typed once per page load. A password manager does not offer to fill it in.
+- In a browser the key is typed once per page load, and a password manager does not offer to fill it in. In the desktop
+  app it is typed once.
 - Over plain `http` the key can be read on the network path. Encrypting it needs a reverse proxy or a tailnet.
 - `img-src` allows any address, because the playground shows images the user gives by URL. An injected script could use
   that to send data out; `script-src` is what keeps such a script from running.

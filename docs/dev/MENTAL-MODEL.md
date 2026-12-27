@@ -383,7 +383,7 @@ save a setting. On one machine: `npm run test:e2e` in `ui/`, which gives the dae
 ### Ask the daemon from the desktop app
 
 **Trigger:** any request of a page that runs in the desktop app. The page never opens a connection to the daemon itself;
-the app's Rust side does, so that keys can stay out of the page
+the app's Rust side does, so that keys stay out of the page
 ([ADR-012](../architecture/ADR-012-ui-remote-connections.md)).
 
 ```mermaid
@@ -392,8 +392,8 @@ sequenceDiagram
     participant T as desktop.ts
     participant R as EngineClient (Rust)
     participant D as Daemon
-    P->>T: engineFetch(path, init, key)
-    T->>R: engine_request(path, …) with a channel
+    P->>T: engineFetch(path, init)
+    T->>R: engine_request(engine, path, …) with a channel
     R->>D: address + path, Bearer key
     D-->>R: status, headers
     R-->>T: status, headers
@@ -411,7 +411,7 @@ sequenceDiagram
    the connection; the daemon stops generating.
 3. When the page loads again, all its requests are cancelled. Without that, a followed log would stay open for good.
 4. A connection that breaks ends the body with an error, not with a normal end.
-5. `watch_status` looks at `/health` and `/lf/status` every 2 s, with the key the page last accepted, and shows the
+5. `watch_status` looks at `/health` and `/lf/status` every 2 s, with the key in use, and shows the
    result in the page and in the tray. Three failures in a row mean offline.
 
 | File | Role |
@@ -428,6 +428,61 @@ sequenceDiagram
 | A request ends after 15 minutes of silence | read timeout of the app | look for the request in `lmforge logs`; the longest silence in normal work is the load of a large model |
 
 **Demo.** `npm run tauri dev` in `ui/` with a daemon on this machine; stop a chat halfway and watch `lmforge logs -f`.
+
+### Use a daemon on another machine from the desktop app
+
+**Trigger:** the user picks another engine in the sidebar, or adds one on the page "Engines" (`/connections`). The app has
+one daemon in use at a time; `connections.json` holds the list, the operating system's key store the keys.
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant P as Page
+    participant C as connection_commands.rs
+    participant S as Key store
+    participant E as EngineClient
+    U->>P: picks "gpu box"
+    P->>C: use_connection(address)
+    C->>C: connections.json: in use
+    C->>S: key for this address?
+    S-->>C: key, or none
+    C->>E: connect(address, key)
+    C-->>P: done
+    P->>P: loads again at /
+    P->>C: connections
+    C-->>P: list, the one in use, has_key
+    P->>E: requests, each naming the address it was loaded for
+```
+
+1. A connection is known by its normalized address, and a key belongs to an address. Editing the address therefore
+   deletes the key; the form asks for it again.
+2. A request that names another address than the one in use is refused in Rust. A page that is about to be replaced
+   cannot reach the new daemon.
+3. "Test connection" (`probe.rs`) asks `/health` without the key first. Something that is not LMForge never gets the key.
+4. At start the key store is read on a thread of its own, because it may wait for the user to unlock it. Until then the
+   page works without a key and shows the banner; the event `lf:key` makes it load again what was refused.
+5. Starting, stopping, restarting and choosing folders is offered for `LOCAL_ENGINE` only, and `local_only` in `lib.rs`
+   refuses it for any other address.
+6. The page "Engines" works without a daemon: it is where a wrong address is corrected.
+
+| File | Role |
+|---|---|
+| `ui/src-tauri/src/connections.rs` | the list, `normalize`, `connections.json` |
+| `ui/src-tauri/src/keys.rs` | `Store` (the system's key store), keys it did not take |
+| `ui/src-tauri/src/probe.rs` | what an address and a key are good for |
+| `ui/src-tauri/src/connection_commands.rs` | the commands; none returns a key |
+| `ui/src/lib/connections.ts` | the page's half: switching, wording of test results |
+| `ui/src/routes/connections/+page.svelte`, `ui/src/lib/components/ConnectionSwitcher.svelte` | list and form; the choice in the sidebar |
+
+| When things go wrong | Cause | Fix |
+|---|---|---|
+| "Nothing answers at this address" | the daemon listens on loopback only, or a firewall is in between | `bind_address = "0.0.0.0"` in its `config.toml`, restart it; open port 11430 |
+| "does not know this host name" | the daemon accepts only names it knows from clients without a key | its IP address, a key, or `allowed_hosts` |
+| The key is asked for after every start | no key store (Linux without a Secret Service), or the user refused it | the message after typing the key gives the reason of the store |
+| "The list of connections was damaged" on the page "Engines" | `connections.json` is damaged | it was kept as `connections.damaged-N.json`; add the engines again |
+
+**Demo.** A daemon on another machine with `bind_address = "0.0.0.0"` and an `api_key`; add it with "Test connection", use it,
+and open Observability: the logs need the key and load without a question.
 
 ## 5. Data and contracts
 
@@ -508,6 +563,13 @@ finds it there.
 | In the desktop app a stream arrives in order and while it is written, and a lost connection is an error | `a_stream_arrives_in_order_and_while_it_is_still_being_written`, `a_connection_lost_in_the_middle_is_an_error_and_not_the_end` (`engine_client.rs`), `ui/src/lib/desktop.test.ts` |
 | Stopping a chat or leaving a page closes the connection to the daemon | `cancelling_closes_the_connection`, `a_page_that_is_gone_cancels_a_request_that_has_no_answer_yet` (`engine_client.rs`) |
 | The page of the desktop app cannot send the key to another host | `a_path_cannot_name_another_host`, `a_redirect_is_not_followed` (`engine_client.rs`) |
+| A click made just before a switch reaches neither daemon | `after_a_switch_the_old_page_reaches_neither_engine` (`engine_client.rs`) |
+| No command of the desktop app gives the page a key, and `connections.json` holds none | `never shows a saved key, and keeps it when only the name changes` (`ui/src/routes/connections/page.test.ts`), `connections_and_the_one_in_use_survive_a_restart` (`connections.rs`) |
+| A key goes only to the address it was entered for, and not to something that is not LMForge | `a_key_belongs_to_one_address` (`keys.rs`), `something_else_at_the_address_never_gets_the_key` (`probe.rs`) |
+| Without a key store the desktop app still works, and says how long the key lasts | `without_a_store_a_key_lasts_until_the_app_closes` (`keys.rs`), `says so when it lasts only until the app closes` (`ui/src/lib/connections.test.ts`) |
+| "Test connection" tells the reasons apart | `each_answer_of_an_engine_is_told_apart`, `an_address_where_nothing_listens_is_unreachable` (`probe.rs`) |
+| The desktop app starts and stops only the daemon on its own computer, also through a tunnel | `only_the_engine_on_this_computer_is_started_and_stopped` (`ui/src-tauri/src/lib.rs`), `can be started only if it is the one on this computer, not a tunnel` (`ui/src/lib/connections.test.ts`) |
+| A damaged list of engines is kept and named, not overwritten | `a_damaged_file_is_kept_aside_and_named` (`connections.rs`) |
 | The tray counts the loaded models, and a refusal is not taken for a status | `the_tooltip_counts_the_loaded_models` (`tray.rs`), `a_refusal_or_failure_is_not_taken_for_a_status` (`ui/src-tauri/src/lib.rs`) |
 | Other sites cannot put the dashboard in a frame; a missing script is a 404, not a page | `a_folder_serves_the_dashboard`, `the_binary_serves_the_dashboard` |
 | Every install has the dashboard, from the binary alone | step "dashboard" in `scripts/util/e2e-core.{sh,ps1}`; the E2E workflow deletes the bundle folder first |
@@ -532,6 +594,7 @@ finds it there.
 | Routes have authorization tiers; `Origin` and `Host` are checked; access settings change only in the file | [ADR-011](../architecture/ADR-011-api-authorization-tiers.md) |
 | The browser dashboard talks to the daemon that served it and keeps the API key in memory only | [ADR-012](../architecture/ADR-012-ui-remote-connections.md) |
 | Requests of the desktop app go through its Rust side | [ADR-012, amendment](../architecture/ADR-012-ui-remote-connections.md#amendment-the-desktop-app-2026-12-28) |
+| The desktop app uses one daemon at a time and keeps keys in the key store of the operating system | [ADR-012, amendment](../architecture/ADR-012-ui-remote-connections.md#amendment-the-desktop-app-2026-12-28) |
 | The dashboard is compiled into release binaries, behind a cargo feature | [ADR-013](../architecture/ADR-013-dashboard-in-the-binary.md) |
 | An optional admin key; `api_key` then only runs models | [ADR-014](../architecture/ADR-014-scoped-api-keys.md) |
 | Memory limits lower what admission sees as free, for llama.cpp only | [ADR-015](../architecture/ADR-015-memory-limits.md) |
@@ -539,7 +602,7 @@ finds it there.
 
 **Open decisions**
 
-- The desktop app connecting to daemons on other machines; where it keeps their keys.
+- An Apple developer signature for the desktop app; without one macOS asks for the login password after each update.
 - Built-in TLS versus a documented reverse proxy or tailnet.
 
 ## 9. Gotchas and runbook
@@ -556,6 +619,7 @@ finds it there.
 | `/ui` answers 404 | the daemon was built without the feature `dashboard` and finds no `ui/build-web` in its checkout, or `LMFORGE_UI_DIR` is set but empty; the startup log says so | `npm run build:web` in `ui/`, then `cargo build --features dashboard` |
 | UI code works on `localhost` and fails from another machine | a page opened as `http://<address>` is not a secure context: `crypto.randomUUID`, `navigator.clipboard` and others do not exist there | avoid them or fall back; the remote browser tests run on such a page |
 | `cargo test` and `cargo clippy` say nothing about the desktop app | the workspace has two members, and without `-p` cargo takes only the root one | add `-p lmforge-ui`; CI does so in the job "Desktop app" |
+| The desktop app panics with "state not managed" at start | Tauri opens the windows of `tauri.conf.json` before it calls `setup`, and the page asks for the connections at once | manage state between `build()` and `run()`, as `connect` in `ui/src-tauri/src/lib.rs` does |
 | Two quantizations of one GGUF repo answer the same | up to v0.3.0 they were pulled into one folder, and the largest file in it is loaded (§5) | `lmforge models unload`, then `lmforge models scan`; `start` and `doctor` name the folders |
 | A name that stood for a shared folder (`qwen3-0.6b-gguf`) is unknown after a scan | the folder is gone; each quantization has its own | use the shortcut or the name of the new folder |
 | A test writes to the developer's real `~/.lmforge` | code that builds an `LmForgeConfig` without `config_path` falls back to the default file, so `save()` lands there | point `LMFORGE_CONFIG` and `LMFORGE_DATA_DIR` at a temp dir in every test binary that can reach `save()`, as `tests/access_control.rs` and `tests/storage_apply.rs` do |
@@ -569,6 +633,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-28 | PR-07b | The desktop app connects to daemons on other machines: a list of engines, keys in the system's key store, a connection test; starting and stopping stays with the own computer |
 | 2026-12-28 | PR-07a | Requests of the desktop app go through its Rust side; page status and tray come from one poll, the tray counts loaded models; CI lints and tests the desktop app on Linux and Windows |
 | 2026-12-27 | PR-08b | Each GGUF quantization is pulled into its own folder; `models scan` separates the ones that share a folder, `start` and `doctor` name them; measured GPU memory is kept per weights file |
 | 2026-12-27 | PR-08a | Memory limits, `log_level` and `RUST_LOG` work; five settings without effect and `lmforge.yaml` are gone; the RAM total is read live; `doctor` and `engine list` name the llama.cpp build that runs; `models scan` restores shortcuts and removing a model keeps files that another one uses |

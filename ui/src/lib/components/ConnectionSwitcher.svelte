@@ -31,9 +31,10 @@
 </div>
 
 <style>
-  .switcher { display: flex; align-items: center; gap: 6px; }
+  .switcher { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   select {
-    flex: 1; min-width: 0;
+    /* In the narrow sidebar the button moves below, so that the name stays readable. */
+    flex: 1 1 110px; min-width: 0;
     background: var(--surface-3); color: var(--text);
     border: 1px solid var(--border-2); border-radius: var(--radius-sm);
     padding: 5px 6px; font-size: 12px;

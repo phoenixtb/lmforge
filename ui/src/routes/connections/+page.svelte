@@ -188,7 +188,7 @@
   .name { font-size: 13px; font-weight: 500; color: var(--text); }
   .badge { margin-left: 8px; font-size: 10.5px; color: var(--accent-2); }
   .address { font-size: 11px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; user-select: text; }
-  .result { margin: 6px 0 0; font-size: 12px; line-height: 1.5; color: var(--danger); user-select: text; }
+  .result { margin: 6px 0 0; font-size: 12px; line-height: 1.5; color: color-mix(in srgb, var(--danger) 75%, white); user-select: text; }
   .result.ok { color: var(--success); }
   .result:empty { display: none; }
   form { display: flex; flex-direction: column; gap: 6px; }

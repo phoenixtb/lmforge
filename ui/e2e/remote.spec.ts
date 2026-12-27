@@ -81,6 +81,7 @@ test('the key fills in what was refused, and is gone after a reload', async ({ p
   await page.goto(`${locked.url}/ui/observability`);
   await expect(banner(page)).toBeVisible();
   await expect(dialog(page)).toBeHidden();
+  await expect(page.locator('.footer-status')).toHaveText('Key needed');
   await page.getByRole('button', { name: 'Enter key' }).click();
   await enterKey(page, KEY);
   await expect(banner(page)).toBeHidden();

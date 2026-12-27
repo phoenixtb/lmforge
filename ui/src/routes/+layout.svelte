@@ -15,7 +15,7 @@
   import ConnectionSwitcher from '$lib/components/ConnectionSwitcher.svelte';
   import { keyHeldByApp, onKeyEntered } from '$lib/auth';
   import { engineAddress, engineMachine, isDesktop, managesThisComputer } from '$lib/connection';
-  import type { Overview } from '$lib/connections';
+  import { listConnections, type Overview } from '$lib/connections';
 
   export let data: { connections: Overview | null };
 
@@ -63,10 +63,11 @@
   // ── Tauri-mode wiring (preferred when available) ────────────────────────
   async function setupTauriMode() {
     canStartEngine = managesThisComputer();
-    if (data.connections?.has_key) keyHeldByApp();
     const { listen } = await import('@tauri-apps/api/event');
-    // At start the key store may answer after the page is there.
+    // At start the key store may answer after the page is there. Listen first, then ask:
+    // the other way round a key that arrives in between goes unnoticed.
     unlistenKey = await listen('lf:key', keyHeldByApp);
+    if ((await listConnections()).has_key) keyHeldByApp();
 
     unlistenHealth = await listen<{ online: boolean }>('lf:health', (event) => {
       const wasOnline = $daemonOnline === true;
