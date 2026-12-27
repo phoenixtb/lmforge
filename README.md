@@ -877,7 +877,7 @@ embed_batch_size  = 32            # max inputs per engine call for /v1/embedding
 |---|---|---|
 | `LMFORGE_BIND` | unset | Override `bind_address` from the env (CLI `--bind` still wins). Useful in containers. |
 | `LMFORGE_API_KEY` | unset | Override `api_key` from the env. Takes precedence over `config.toml` when both are set. |
-| `LMFORGE_UI_DIR` | container: `/usr/local/share/lmforge/ui`; native: repo `ui/build-web` if present | Path to the dashboard bundle served at `/ui`, built with `npm run build:web`. Unset and missing → route is disabled. |
+| `LMFORGE_UI_DIR` | the dashboard inside the binary; in builds without it, the repo's `ui/build-web` if present | Folder with another dashboard bundle to serve at `/ui`, built with `npm run build:web`. Set but empty: `/ui` is turned off. |
 | `LMFORGE_LLAMACPP_BIN` | container: `/opt/llamacpp/llama-server`; native: unset | Use this `llama-server` instead of an installed one; nothing is downloaded. Ignored when the file does not exist. |
 | `LMFORGE_REFUSE_UNSAFE_BIND` | `0` | Refuse startup when bind is non-loopback and no `api_key`/`trusted_networks` are configured. |
 | `LMFORGE_IMAGE_MAX_BYTES` | `20971520` (20 MB) | Per-image cap for the chat preflight. |
@@ -900,7 +900,7 @@ embed_batch_size  = 32            # max inputs per engine call for /v1/embedding
 - `GET /lf/logs/list` — discover available log streams (daemon + per-model engines).
 - `GET /lf/logs/tail?component=<id>&stream=stdout|stderr|main&lines=200` — last N lines as plain text. Bounded at 5000 lines / 2 MB.
 - `GET /lf/logs/stream?component=<id>&stream=…` — SSE follow that emits each new appended line. Detects rotation and resumes from the new file.
-- `GET /ui/` — the dashboard: overview, models, playground, logs and settings in a browser, also from another machine. Part of the container image and of source builds (`npm run build:web`); the install scripts do not include it yet, and `/ui` then answers 404. The files are public; what the page does goes through the same rules as any other client, so managing the daemon from another machine asks for the API key. The page keeps the key in memory until it is reloaded. Over plain `http` the key crosses the network unencrypted.
+- `GET /ui/` — the dashboard: overview, models, playground, logs and settings in a browser, also from another machine. Every install includes it from the release after v0.3.0 on; v0.3.0 itself has it in the container image only. The files are public; what the page does goes through the same rules as any other client, so managing the daemon from another machine asks for the API key. The page keeps the key in memory until it is reloaded. Over plain `http` the key crosses the network unencrypted.
 - `~/.lmforge/logs/engine-<model>.{stdout,stderr}.log` — one file per model id (sanitized: `:` and `/` → `_`); rotated when files exceed `LMFORGE_ENGINE_LOG_MAX_MB`. Older copies are `.1`, `.2`, … and pruned beyond `LMFORGE_ENGINE_LOG_KEEP`.
 - `lmforge clean --logs --max-mb 100` — deletes oldest log files until total size ≤ 100 MB. Without `--max-mb` the legacy behaviour (truncate-all) still applies.
 
@@ -945,10 +945,9 @@ docker run -d --name lmforge \
 | `/root/.lmforge/engines/` | Engine PID files. The engine itself is in the image (`/opt/llamacpp`), so a new image brings its own version |
 | `/root/.lmforge/logs/` | Daemon + per-model engine logs (rotated) |
 
-The dashboard itself ships inside the image at
-`/usr/local/share/lmforge/ui` and is mounted at `http://<host>:11430/ui/`
-when the daemon starts. Override the path with `LMFORGE_UI_DIR=/elsewhere`
-or unset it to disable the route entirely.
+The dashboard is part of the `lmforge` binary and is served at
+`http://<host>:11430/ui/`. Turn it off with an empty value
+(`-e LMFORGE_UI_DIR=`).
 
 #### Configuration
 
@@ -1358,6 +1357,9 @@ cd ui
 npm run build:web                        # writes ui/build-web
 cd .. && cargo run -- start --foreground # picks it up; open http://localhost:11430/ui/
 ```
+
+To build it into the binary, as releases do, run `cargo build --release --features dashboard` after `npm run build:web`.
+The feature is off by default, so building the daemon alone does not need Node.
 
 Browser tests run against real daemons with temporary homes, on ports 11530 to 11561. Your own daemon can keep running.
 

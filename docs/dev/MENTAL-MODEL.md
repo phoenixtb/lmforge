@@ -112,7 +112,7 @@ lmforge/
 │   │   └── thinking/        two-call thinking pipeline (ADR-007)
 │   └── util/                networking, port-owner detection, subprocess helpers
 ├── data/                    compiled-in data: engines.toml, catalogs/, engines/llamacpp/ (manifest, SHA256SUMS), draft_pairs.toml
-├── ui/                      desktop UI and dashboard, built separately
+├── ui/                      desktop UI and dashboard; the latter ends up inside the binary (feature `dashboard`)
 │   ├── src/                 SvelteKit SPA; `build` → build/ for the desktop app, `build:web` → build-web/ for the daemon's /ui
 │   ├── e2e/                 Playwright tests of /ui against real daemons, local and remote
 │   └── src-tauri/           Tauri 2 shell: tray, polling, service commands (HTTP client only)
@@ -403,7 +403,10 @@ save a setting. On one machine: `npm run test:e2e` in `ui/`, which gives the dae
 | A change from another machine asks for the key, refuses a wrong one, and changes nothing when cancelled | `saving a setting asks for the key, refuses a wrong one, then saves`, `cancelling changes nothing and does not ask again by itself` (`ui/e2e/remote.spec.ts`) |
 | The dashboard never stores the key or puts it in a URL, and never sends it to Hugging Face | `the key fills in what was refused, and is gone after a reload` (`ui/e2e/remote.spec.ts`), `never goes to Hugging Face` (`ui/src/lib/http.test.ts`) |
 | The dashboard's status stream recovers from a lost or silent connection | `ui/src/lib/sse.test.ts` |
-| Other sites cannot put the dashboard in a frame | `dashboard_responses_forbid_framing` |
+| Other sites cannot put the dashboard in a frame; a missing script is a 404, not a page | `a_folder_serves_the_dashboard`, `the_binary_serves_the_dashboard` |
+| Every install has the dashboard, from the binary alone | step "dashboard" in `scripts/util/e2e-core.{sh,ps1}`; the E2E workflow deletes the bundle folder first |
+| After an upgrade the browser shows the new dashboard | `an_unchanged_file_is_not_sent_again` (every page is checked by `ETag`; only files with a hash in their name are kept) |
+| `/ui` can be turned off | `an_empty_setting_turns_the_dashboard_off`, `scripts/util/test-docker-image.sh` |
 | Saving settings writes to the config file the daemon loaded | `config_round_trip_changes_the_setting_and_keeps_the_key` |
 
 ## 8. Decisions index
@@ -422,12 +425,12 @@ save a setting. On one machine: `npm run test:e2e` in `ui/`, which gives the dae
 | The Linux user service starts at boot via systemd linger, enabled without sudo when polkit allows | [ADR-010](../architecture/ADR-010-linux-service-starts-at-boot.md) |
 | Routes have authorization tiers; `Origin` and `Host` are checked; access settings change only in the file | [ADR-011](../architecture/ADR-011-api-authorization-tiers.md) |
 | The browser dashboard talks to the daemon that served it and keeps the API key in memory only | [ADR-012](../architecture/ADR-012-ui-remote-connections.md) |
+| The dashboard is compiled into release binaries, behind a cargo feature | [ADR-013](../architecture/ADR-013-dashboard-in-the-binary.md) |
 | Versions are pinned and recorded; upgrades are separate changes | [versions.md](../versions.md) |
 
 **Open decisions**
 
 - The desktop app connecting to daemons on other machines; where it keeps their keys.
-- How the dashboard gets into normal installs.
 - Separate admin key from inference key.
 - Built-in TLS versus a documented reverse proxy or tailnet.
 
@@ -441,6 +444,7 @@ save a setting. On one machine: `npm run test:e2e` in `ui/`, which gives the dae
 | A headless Linux host has no API after reboot | the user unit runs only while the user's service manager does, which needs a login session unless linger is on | `lmforge service status` shows `Linger`; run the printed `sudo loginctl enable-linger <user>` |
 | A container exits right after "LMForge started" | `lmforge start` detaches, and a container ends with its first process | always pass `--foreground` when overriding the image's command |
 | `/ui` is a blank page | SvelteKit writes absolute URLs into a single-page bundle, so one built for the desktop app asks the daemon for `/_app/…` | build with `npm run build:web`; the daemon warns at startup about the wrong bundle. In UI code, wrap links in `resolve()` and static files in `asset()` from `$app/paths`, and compare `page.route.id`, not the URL |
+| `/ui` answers 404 | the daemon was built without the feature `dashboard` and finds no `ui/build-web` in its checkout, or `LMFORGE_UI_DIR` is set but empty; the startup log says so | `npm run build:web` in `ui/`, then `cargo build --features dashboard` |
 | UI code works on `localhost` and fails from another machine | a page opened as `http://<address>` is not a secure context: `crypto.randomUUID`, `navigator.clipboard` and others do not exist there | avoid them or fall back; the remote browser tests run on such a page |
 | A test writes to the developer's real `~/.lmforge` | code that builds an `LmForgeConfig` without `config_path` falls back to the default file, so `save()` lands there | point `LMFORGE_CONFIG` and `LMFORGE_DATA_DIR` at a temp dir in every test binary that can reach `save()`, as `tests/access_control.rs` and `tests/storage_apply.rs` do |
 | A PID file names a process that is not LMForge's | PID files survive a crash or power cut and PIDs are reused; services started at boot get nearly the same PIDs every time, so the file can even name the new daemon itself | never kill on a PID file alone: `util::pid_file::owned_process` also requires that it is another process, older than the file, with a command line of this instance |
@@ -453,6 +457,7 @@ save a setting. On one machine: `npm run test:e2e` in `ui/`, which gives the dae
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-27 | PR-06a | The dashboard is part of the binary, so every install serves `/ui`; an empty `LMFORGE_UI_DIR` turns it off |
 | 2026-12-27 | PR-06 | The dashboard at `/ui` works from another machine: it calls the daemon that served it, asks for the API key when one is needed, and carries a content security policy |
 | 2026-12-25 | PR-05 | v0.3.0 release notes complete; oMLX 0.8.9 is the validated version; the installers print an upgrade command that works (`curl … \| LMFORGE_UPGRADE=1 bash`) |
 | 2026-12-25 | PR-05a | Thinking chats keep their answer: the thinking budget is lowered to fit the loaded context (llama.cpp), and the non-streaming path retries a dropped answer request once |
