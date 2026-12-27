@@ -910,6 +910,17 @@ pub async fn model_delete(
             .unwrap();
     }
 
+    let sharing = idx.others_in_folder(&entry);
+    if !sharing.is_empty() {
+        info!(model = %name, "Model deleted from index; other models use its files");
+        let body = serde_json::json!({
+            "status": "removed_from_index",
+            "model": name,
+            "warning": format!("The files stay: {} is in the same folder", sharing.join(", ")),
+        });
+        return axum::Json(body).into_response();
+    }
+
     // Remove from disk
     let model_path = std::path::Path::new(&entry.path);
     if model_path.exists()

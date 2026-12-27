@@ -322,7 +322,8 @@ lmforge <command> [options]
 | `lmforge catalog` | List all model shortcuts |
 | `lmforge catalog --search <keyword>` | Search the catalog |
 | `lmforge models list` | List installed models with sizes and capabilities |
-| `lmforge models remove <name>` | Remove a model from disk |
+| `lmforge models remove <name>` | Remove a model from disk. Its files stay while another quantization in the same folder is installed |
+| `lmforge models scan [--prune]` | Rebuild the model list from the folders on disk |
 | `lmforge models unload` | Unload active model from VRAM (keeps files) |
 | `lmforge logs` | View daemon logs |
 | `lmforge logs -f` | Tail logs continuously |
@@ -1536,7 +1537,8 @@ Windows VM: LMFORGE_MODELS_DIR=D:\lmforge-models
 The index (`models.json`) stores per-model paths **relative to `models_dir`**
 (schema v2), so the same physical volume works across OSes with different mount
 points. On a freshly pointed VM, run `lmforge models scan` to (re)build the
-index from the weights already present on the volume.
+index from the weights already present on the volume. Models from the catalog
+get their shortcut back; others are named after their folder.
 
 ---
 

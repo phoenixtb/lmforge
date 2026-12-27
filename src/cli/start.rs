@@ -121,7 +121,7 @@ pub async fn run(
             pending_repull = Some(manifest);
         } else {
             info!("Pending migration manifest found — executing startup drain...");
-            execute_migration_drain(&manifest, &data_dir, &models_dir).await;
+            execute_migration_drain(&manifest, config).await;
             if let Err(e) = crate::model::migration::PendingMigration::clear() {
                 warn!(error = %e, "Failed to clear pending-migration.json after drain");
             }
@@ -499,15 +499,19 @@ async fn drain_engines(
 /// so large re-downloads don't block daemon startup.
 async fn execute_migration_drain(
     manifest: &crate::model::migration::PendingMigration,
-    data_dir: &std::path::Path,
-    models_dir: &std::path::Path,
+    config: &LmForgeConfig,
 ) {
     use crate::model::migration::MigrationIntent;
 
     match manifest.intent {
         MigrationIntent::None | MigrationIntent::Scan => {
             info!("Migration drain: scanning new models_dir for models...");
-            if let Err(e) = crate::cli::models::scan(data_dir, models_dir, true) {
+            if let Err(e) = crate::cli::models::scan(
+                &config.data_dir(),
+                &config.models_dir(),
+                Some(&config.catalogs_dir()),
+                true,
+            ) {
                 warn!(error = %e, "Migration drain: index scan failed");
             }
         }

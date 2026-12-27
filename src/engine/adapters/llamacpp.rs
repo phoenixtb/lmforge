@@ -651,7 +651,7 @@ pub(crate) fn resolve_executable(
 /// Picks the largest file (prefers full-weight over split shards).
 /// Skips `mmproj-*.gguf` projector files — those are handled separately
 /// by `find_mmproj_file` and must never be passed as `--model`.
-fn find_gguf_file(model_dir: &Path) -> Option<std::path::PathBuf> {
+pub(crate) fn find_gguf_file(model_dir: &Path) -> Option<std::path::PathBuf> {
     let entries = std::fs::read_dir(model_dir).ok()?;
     let mut gguf_files: Vec<(u64, std::path::PathBuf)> = entries
         .flatten()

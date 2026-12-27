@@ -5,6 +5,7 @@ use crate::config::LmForgeConfig;
 use crate::model::index::{
     CAPS_DETECTOR_VERSION, ModelEntry, ModelIndex, detect_capabilities, dir_size,
 };
+use crate::model::resolver::catalog_entry_of_folder;
 
 use super::ModelsAction;
 
@@ -83,12 +84,21 @@ pub async fn run(config: &LmForgeConfig, action: ModelsAction) -> Result<()> {
             let mut idx = ModelIndex::load(&data_dir, &models_dir)?;
 
             if let Some(entry) = idx.remove(&name) {
+                let sharing = idx.others_in_folder(&entry).join(", ");
                 let model_path = std::path::Path::new(&entry.path);
-                if model_path.exists() {
+                if sharing.is_empty() && model_path.exists() {
                     std::fs::remove_dir_all(model_path)?;
                     info!(path = %entry.path, "Deleted model files");
                 }
                 idx.save(&data_dir, &models_dir)?;
+                if !sharing.is_empty() {
+                    println!("✓ Model '{name}' removed from the list.");
+                    println!(
+                        "  Its files stay in {}: {sharing} is there too.",
+                        entry.path
+                    );
+                    return Ok(());
+                }
                 println!(
                     "✓ Model '{}' removed ({}).",
                     name,
@@ -101,7 +111,7 @@ pub async fn run(config: &LmForgeConfig, action: ModelsAction) -> Result<()> {
         }
 
         ModelsAction::Scan { prune } => {
-            scan(&data_dir, &models_dir, prune)?;
+            scan(&data_dir, &models_dir, Some(&config.catalogs_dir()), prune)?;
         }
 
         ModelsAction::Unload => {
@@ -135,10 +145,12 @@ pub async fn run(config: &LmForgeConfig, action: ModelsAction) -> Result<()> {
 /// For each subdirectory under `models_dir` we (re-)detect capabilities and
 /// recompute size. Existing entries keep their `hf_repo`, `format`/`engine`,
 /// and `added_at`; brand-new directories get a best-effort format inferred from
-/// their files. With `prune`, index entries whose directory is gone are dropped.
+/// their files, and the name of the catalog shortcut they were pulled with when
+/// it can be told; otherwise they are named after the folder. With `prune`, index entries whose directory is gone are dropped.
 pub(crate) fn scan(
     data_dir: &std::path::Path,
     models_dir: &std::path::Path,
+    catalogs_dir: Option<&std::path::Path>,
     prune: bool,
 ) -> Result<()> {
     let mut idx = ModelIndex::load(data_dir, models_dir).unwrap_or_default();
@@ -175,9 +187,30 @@ pub(crate) fn scan(
         };
         found_dirs.insert(dir_name.clone());
 
-        let prior = existing.get(&dir_name);
-        let hf_repo = prior.and_then(|e| e.hf_repo.clone());
-        let mut caps = detect_capabilities(&path, Some(&dir_name), hf_repo.as_deref());
+        let mut prior = existing.get(&dir_name);
+        // New, or named after its folder by an earlier scan.
+        let unnamed = prior.is_none_or(|e| e.id == dir_name && e.hf_repo.is_none());
+        let shortcut = unnamed
+            .then(|| {
+                let weights = crate::engine::adapters::llamacpp::find_gguf_file(&path);
+                let file = weights.as_ref().and_then(|p| p.file_name()?.to_str());
+                catalog_entry_of_folder(&dir_name, file, catalogs_dir)
+            })
+            .flatten()
+            .filter(|entry| idx.list().iter().all(|m| m.id != entry.shortcut));
+        if shortcut.is_some() && prior.take().is_some() {
+            idx.remove(&dir_name);
+        }
+        let hf_repo = match &shortcut {
+            Some(entry) => Some(entry.hf_repo.clone()),
+            None => prior.and_then(|e| e.hf_repo.clone()),
+        };
+        let id = match (&shortcut, prior) {
+            (Some(entry), _) => entry.shortcut.clone(),
+            (None, Some(prior)) => prior.id.clone(),
+            (None, None) => dir_name.clone(),
+        };
+        let mut caps = detect_capabilities(&path, Some(&id), hf_repo.as_deref());
         // `detect_capabilities` does not resolve MTP (probed separately at pull
         // time via gguf_inspect). Carry forward any previously-resolved value so
         // a rescan never silently drops speculative-decoding support; when there
@@ -191,6 +224,7 @@ pub(crate) fn scan(
         }
         let format = prior
             .map(|e| e.format.clone())
+            .or_else(|| shortcut.as_ref().map(|entry| entry.format.clone()))
             .unwrap_or_else(|| infer_format(&path));
         let engine = prior
             .map(|e| e.engine.clone())
@@ -198,9 +232,6 @@ pub(crate) fn scan(
         let added_at = prior
             .map(|e| e.added_at.clone())
             .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
-        let id = prior
-            .map(|e| e.id.clone())
-            .unwrap_or_else(|| dir_name.clone());
 
         if prior.is_some() {
             refreshed += 1;
@@ -413,6 +444,69 @@ mod tests {
                 ..Default::default()
             },
             added_at: "2026-01-01T00:00:00Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn scan_gives_a_pulled_model_its_shortcut_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let models_dir = dir.path().join("models");
+        let catalog = crate::model::catalog::list_for_ui("gguf");
+        let repo = |id: &str| {
+            let entry = catalog.iter().find(|e| e.shortcut == id).unwrap();
+            entry.hf_repo.clone()
+        };
+        let pulled = "qwen3:0.6b:4bit";
+        let folder = repo(pulled).split('/').next_back().unwrap().to_lowercase();
+        for (folder, file) in [
+            (folder.as_str(), "Qwen3-0.6B-Q4_K_M.gguf"),
+            ("my-own-model", "weights-Q4_K_M.gguf"),
+        ] {
+            std::fs::create_dir_all(models_dir.join(folder)).unwrap();
+            std::fs::write(models_dir.join(folder).join(file), "gguf").unwrap();
+        }
+        let ids = || {
+            let idx = ModelIndex::load(dir.path(), &models_dir).unwrap();
+            let mut ids: Vec<String> = idx.list().iter().map(|m| m.id.clone()).collect();
+            ids.sort();
+            (ids, idx)
+        };
+
+        scan(dir.path(), &models_dir, None, false).unwrap();
+        let (names, mut idx) = ids();
+        assert_eq!(names, ["my-own-model", pulled]);
+        assert_eq!(idx.get(pulled).unwrap().hf_repo, Some(repo(pulled)));
+        assert!(idx.get(&folder).is_some(), "the folder name still works");
+
+        // An index from an earlier version, which named it after the folder.
+        let mut entry = idx.remove(pulled).unwrap();
+        (entry.id, entry.hf_repo) = (folder.clone(), None);
+        idx.add(entry);
+        idx.save(dir.path(), &models_dir).unwrap();
+        scan(dir.path(), &models_dir, None, false).unwrap();
+        assert_eq!(ids().0, ["my-own-model", pulled]);
+    }
+
+    #[tokio::test]
+    async fn removing_one_quantization_keeps_the_files_of_the_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = LmForgeConfig::default();
+        config.data_dir = Some(dir.path().to_string_lossy().into_owned());
+        config.models_dir = Some(dir.path().join("models").to_string_lossy().into_owned());
+        let folder = config.models_dir().join("m-gguf");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut idx = ModelIndex::default();
+        for id in ["m:4bit", "m:8bit"] {
+            let mut entry = stale_phi_entry(&folder);
+            entry.id = id.to_string();
+            idx.add(entry);
+        }
+        idx.save(dir.path(), &config.models_dir()).unwrap();
+
+        for (id, files_stay) in [("m:4bit", true), ("m:8bit", false)] {
+            let name = id.to_string();
+            run(&config, ModelsAction::Remove { name }).await.unwrap();
+            assert_eq!(folder.exists(), files_stay, "after removing {id}");
         }
     }
 

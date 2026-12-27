@@ -537,3 +537,32 @@ async fn a_memory_limit_of_zero_is_a_400_and_is_not_saved() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(daemon.saved_config().resources.max_gpu_memory_gb, Some(8.0));
 }
+
+// ── /lf/model/delete ─────────────────────────────────────────────────────────
+
+/// The quantizations of one GGUF repo are in one folder.
+#[tokio::test]
+async fn deleting_a_model_keeps_files_that_another_one_uses() {
+    let daemon = daemon();
+    let folder = daemon.dir.path().join("models").join("m-gguf");
+    std::fs::create_dir_all(&folder).unwrap();
+    let entry = |id: &str| {
+        json!({
+            "id": id, "path": "m-gguf", "format": "gguf", "engine": "gguf", "hf_repo": null,
+            "size_bytes": 1, "added_at": "",
+            "capabilities": { "chat": true, "embeddings": false, "thinking": false }
+        })
+    };
+    let index = json!({ "schema_version": 2, "models": [entry("m:4bit"), entry("m:8bit")] });
+    std::fs::write(daemon.dir.path().join("models.json"), index.to_string()).unwrap();
+
+    for (path, status, files_stay) in [
+        ("/lf/model/delete/m:4bit", "removed_from_index", true),
+        ("/lf/model/delete/m:8bit", "deleted", false),
+    ] {
+        let response = daemon.send(LOOPBACK, Method::DELETE, path, &[], "").await;
+        let body = json_body(response).await;
+        assert_eq!(body["status"], status, "{body}");
+        assert_eq!(folder.exists(), files_stay, "{path}");
+    }
+}
