@@ -150,7 +150,20 @@ pub async fn run(
     // 3. Load or probe hardware
     let profile = if data_dir.join("hardware.json").exists() {
         let json = std::fs::read_to_string(data_dir.join("hardware.json"))?;
-        serde_json::from_str(&json)?
+        let mut profile: crate::hardware::probe::HardwareProfile = serde_json::from_str(&json)?;
+        let recorded_gb = profile.total_ram_gb;
+        if crate::hardware::state::refresh_ram(&mut profile) {
+            info!(
+                recorded_gb,
+                now_gb = profile.total_ram_gb,
+                "The amount of RAM has changed; updating hardware.json"
+            );
+            let json = serde_json::to_string_pretty(&profile)?;
+            if let Err(e) = std::fs::write(data_dir.join("hardware.json"), json) {
+                warn!(error = %e, "Could not update hardware.json");
+            }
+        }
+        profile
     } else {
         println!("⚙ First run — detecting hardware...");
         let profile = crate::hardware::detect()?;

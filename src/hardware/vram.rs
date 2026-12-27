@@ -233,6 +233,13 @@ pub fn free_within_limit(free_gb: f32, limit: Option<f32>, used_gb: f32) -> f32 
     limit.map_or(free_gb, |limit| free_gb.min((limit - used_gb).max(0.0)))
 }
 
+/// Installed system RAM in GB, as the OS sees it now.
+pub fn total_system_ram_gb() -> f32 {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_memory();
+    sys.total_memory() as f32 / (1024.0 * 1024.0 * 1024.0)
+}
+
 /// Live free system RAM in GB. Memory-only refresh (not `new_all`, which also
 /// enumerates every process) since this runs in the cold-load eviction loop.
 pub fn free_system_ram_gb() -> f32 {
