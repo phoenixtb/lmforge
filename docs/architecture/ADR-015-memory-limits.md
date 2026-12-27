@@ -20,10 +20,10 @@ everything that is free at the moment of the load, and the other program finds t
    whole trained context when that fits: Qwen3 4B needs 3.6 GB with 4,096 tokens and takes 8.4 GB with its 40,960. A
    limit that only LMForge's plan respects would not hold. So the pool passes `--fit-target`, the memory to leave free,
    and llama-server shortens the context until it fits. It does not count a draft model for speculative decoding, which
-   took another 4.6 GB, so no draft model is used while a limit is set.
+   took another 4.6 GB, so no draft model is used while a limit on GPU memory is set.
 4. **What a loaded model takes is what the load took from the GPU**, or the planned footprint when that is more. The part
-   in system memory is the plan. Sizes measured in earlier loads are ignored for such models while a limit is set,
-   because without the limit they were larger.
+   in system memory is the plan. Sizes measured in earlier loads are ignored for such models while GPU memory is
+   limited, because without the limit they were larger.
 5. **Unified memory counts against both limits**, because it is one memory.
 6. **llama.cpp only.** oMLX, vLLM, SGLang and TabbyAPI manage a share of the memory themselves. The daemon logs that the
    limits are not applied.
