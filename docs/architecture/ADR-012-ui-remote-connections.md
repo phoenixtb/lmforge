@@ -1,6 +1,7 @@
 # ADR-012: How the UI talks to a daemon on another machine
 
-- **Status:** Accepted (2026-12-27) for the browser dashboard; the desktop app keeps using the local daemon
+- **Status:** Accepted (2026-12-27) for the browser dashboard; amended 2026-12-28 for the desktop app, whose requests go
+  through its Rust side. It still uses the local daemon only; several daemons are the next step
 - **Builds on:** [ADR-011](./ADR-011-api-authorization-tiers.md), [http-auth.md](../contracts/http-auth.md)
 
 ## Context
@@ -34,6 +35,27 @@ Alternatives considered:
 - **The key in the query string**, so that `EventSource` can stay. URLs end up in logs and history. Rejected.
 - **The whole policy as a header from the daemon.** The daemon would have to parse the bundle to find the script's hash.
   Rejected.
+
+## Amendment: the desktop app (2026-12-28)
+
+6. **Requests of the desktop app go through its Rust side.** The page hands over a path; address and key are added in
+   Rust (`ui/src-tauri/src/engine_client.rs`), and the body is streamed back over a Tauri channel. A path cannot name
+   another host and redirects are not followed, so the page cannot send the key elsewhere.
+
+Both ways work with a daemon on another machine over plain `http`; this was tried before deciding, on macOS 27 and on
+Linux with WebKitGTK 2.50. So this is a choice:
+
+- The app can keep keys in the store of the operating system without the page ever being able to read them. A page that
+  makes its own requests needs the key in its memory, and the user would type it at every start.
+- One client behaves the same on three systems. Three web views have their own rules for private networks and for
+  `http` requests from a page that counts as secure.
+- TLS trusts what the operating system trusts, on every system.
+
+It costs a second transport below `request()` (`ui/src/lib/desktop.ts`). Until keys move to the store, the page still
+holds the key in memory, as in the browser.
+
+Rejected: Tauri's HTTP plugin. It takes the URL and the headers from the page, so the page would hold the key and could
+send it to any address the plugin allows.
 
 ## Consequences
 

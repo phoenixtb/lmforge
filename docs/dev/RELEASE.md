@@ -11,7 +11,7 @@ Workflows involved:
 
 | Workflow | Trigger | Purpose |
 |---|---|---|
-| `ci.yml` | push / PR to main | fmt, clippy (`-D warnings`), `cargo test` on ubuntu/macos/windows |
+| `ci.yml` | push / PR to main | fmt, clippy (`-D warnings`), `cargo test` on ubuntu/macos/windows; the same for the desktop app on ubuntu/windows |
 | `e2e.yml` | push / PR to main | install → health → sysinfo → dashboard → service → uninstall lifecycle, all 3 OSes, local build |
 | `release.yml` | tag push `v*` | build artifacts → **e2e-gate against the exact artifacts** → create **draft** release |
 
@@ -40,6 +40,8 @@ clippy/rustfmt.
    cargo fmt --all -- --check
    cargo clippy --all-targets -- -D warnings
    cargo test --all-targets
+   cargo clippy -p lmforge-ui --all-targets -- -D warnings
+   cargo test -p lmforge-ui
    ```
 
 4. **Full pre-release E2E** from the current code (see [DEV_GUIDE.md](./DEV_GUIDE.md)).

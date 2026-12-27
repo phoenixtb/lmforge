@@ -53,7 +53,7 @@ updates this file in the same commit. The lockfiles are authoritative for everyt
 | @tauri-apps/cli | ^2.11.2 | 2.11.2 | Tauri build |
 | tauri (crate) | 2 | 2.10.3 | desktop shell (`tauri-build` 2.5.6) |
 | tauri plugins | 2 | dialog 2.7.0, opener 2.5.3, os 2.3.2 | crate and JS package versions match |
-| reqwest (in `src-tauri`) | 0.12 | 0.12.28 | shell → daemon polling |
+| reqwest (in `src-tauri`) | 0.12 | 0.12.28 | every request of the desktop app to the daemon; TLS trusts the certificates of the operating system |
 
 ## Engines
 
