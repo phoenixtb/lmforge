@@ -94,6 +94,12 @@ pub async fn run(
         return Ok(());
     }
 
+    let limits = config.resources.memory_limits()?;
+    for note in crate::config::ignored_settings(config, std::env::current_dir().ok().as_deref()) {
+        warn!("{note}");
+        println!("⚠ {note}");
+    }
+
     // 1. Ensure data directory exists
     std::fs::create_dir_all(data_dir.join("engines"))?;
     std::fs::create_dir_all(&models_dir)?;
@@ -115,7 +121,7 @@ pub async fn run(
             pending_repull = Some(manifest);
         } else {
             info!("Pending migration manifest found — executing startup drain...");
-            execute_migration_drain(&manifest, &data_dir, &models_dir).await;
+            execute_migration_drain(&manifest, config).await;
             if let Err(e) = crate::model::migration::PendingMigration::clear() {
                 warn!(error = %e, "Failed to clear pending-migration.json after drain");
             }
@@ -144,7 +150,20 @@ pub async fn run(
     // 3. Load or probe hardware
     let profile = if data_dir.join("hardware.json").exists() {
         let json = std::fs::read_to_string(data_dir.join("hardware.json"))?;
-        serde_json::from_str(&json)?
+        let mut profile: crate::hardware::probe::HardwareProfile = serde_json::from_str(&json)?;
+        let recorded_gb = profile.total_ram_gb;
+        if crate::hardware::state::refresh_ram(&mut profile) {
+            info!(
+                recorded_gb,
+                now_gb = profile.total_ram_gb,
+                "The amount of RAM has changed; updating hardware.json"
+            );
+            let json = serde_json::to_string_pretty(&profile)?;
+            if let Err(e) = std::fs::write(data_dir.join("hardware.json"), json) {
+                warn!(error = %e, "Could not update hardware.json");
+            }
+        }
+        profile
     } else {
         println!("⚙ First run — detecting hardware...");
         let profile = crate::hardware::detect()?;
@@ -229,6 +248,7 @@ pub async fn run(
         models_dir.clone(),
         config.orchestrator.keep_alive.clone(),
         config.orchestrator.max_loaded_models,
+        limits,
         status_tx.clone(),
     );
 
@@ -479,15 +499,19 @@ async fn drain_engines(
 /// so large re-downloads don't block daemon startup.
 async fn execute_migration_drain(
     manifest: &crate::model::migration::PendingMigration,
-    data_dir: &std::path::Path,
-    models_dir: &std::path::Path,
+    config: &LmForgeConfig,
 ) {
     use crate::model::migration::MigrationIntent;
 
     match manifest.intent {
         MigrationIntent::None | MigrationIntent::Scan => {
             info!("Migration drain: scanning new models_dir for models...");
-            if let Err(e) = crate::cli::models::scan(data_dir, models_dir, true) {
+            if let Err(e) = crate::cli::models::scan(
+                &config.data_dir(),
+                &config.models_dir(),
+                Some(&config.catalogs_dir()),
+                true,
+            ) {
                 warn!(error = %e, "Migration drain: index scan failed");
             }
         }

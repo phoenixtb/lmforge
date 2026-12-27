@@ -32,7 +32,7 @@ pub async fn run(config: &LmForgeConfig, action: EngineAction) -> Result<()> {
     let profile = load_or_probe_profile(&data_dir)?;
 
     match action {
-        EngineAction::List => list(&registry, &profile),
+        EngineAction::List => list(&registry, &profile, &data_dir),
         EngineAction::Install {
             id,
             yes_experimental,
@@ -69,9 +69,11 @@ fn load_or_probe_profile(data_dir: &std::path::Path) -> Result<HardwareProfile> 
 
 // ── list ───────────────────────────────────────────────────────────────────
 
-fn list(registry: &EngineRegistry, profile: &HardwareProfile) -> Result<()> {
-    let data_dir = data_dir_from(profile);
-
+fn list(
+    registry: &EngineRegistry,
+    profile: &HardwareProfile,
+    data_dir: &std::path::Path,
+) -> Result<()> {
     println!(
         "{:<10} {:<14} {:<13} {:<10} {:<12} NOTE",
         "ID", "TIER", "VERSION", "INSTALLED", "COMPATIBLE"
@@ -79,7 +81,7 @@ fn list(registry: &EngineRegistry, profile: &HardwareProfile) -> Result<()> {
     println!("{}", "─".repeat(78));
 
     for engine in registry.all() {
-        let installed = install_state(engine, &data_dir, Some(profile));
+        let installed = install_state(engine, data_dir, Some(profile));
         let (compat, note) = compatibility(engine, profile);
         // llamacpp: prefer the ACTIVE installed variant's true build tag
         // (read from its VERSION file) over the engines.toml registry pin —
@@ -88,7 +90,7 @@ fn list(registry: &EngineRegistry, profile: &HardwareProfile) -> Result<()> {
         // b9861 while the box actually had b9351 running). Display-only.
         let version_display = if engine.id == "llamacpp" {
             let installed_tag =
-                crate::engine::installer::active_installed_llamacpp_tag(&data_dir, profile);
+                crate::engine::installer::active_installed_llamacpp_tag(data_dir, profile);
             crate::engine::installer::llamacpp_version_display(
                 installed_tag.as_deref(),
                 &engine.version,
@@ -108,11 +110,8 @@ fn list(registry: &EngineRegistry, profile: &HardwareProfile) -> Result<()> {
 
         // llama.cpp: expose installed variant set so the user can tell which
         // build (cuda12 / cuda13 / vulkan / cpu) is actually staged.
-        // The legacy flat install at `<data_dir>/engines/llama-server` and
-        // the new variant tree at `<data_dir>/engines/llamacpp/variants/`
-        // are independent — both layouts are listed.
         if engine.id == "llamacpp" {
-            let variants = llamacpp_variant_summary(&data_dir, profile);
+            let variants = llamacpp_variant_summary(data_dir, profile);
             if !variants.is_empty() {
                 println!("           variants: {variants}");
             }
@@ -134,38 +133,17 @@ fn list(registry: &EngineRegistry, profile: &HardwareProfile) -> Result<()> {
 /// can suppress the row entirely. Active variant (per
 /// `variant::select`) is marked with `*`.
 fn llamacpp_variant_summary(data_dir: &std::path::Path, profile: &HardwareProfile) -> String {
-    use crate::engine::variant::{LlamaVariant, VariantState, select};
+    use crate::engine::variant::{LlamaVariant, select};
 
-    let cuda12 =
-        crate::engine::installer::variant_installed(data_dir, LlamaVariant::Cuda12, profile);
-    let cuda13 =
-        crate::engine::installer::variant_installed(data_dir, LlamaVariant::Cuda13, profile);
-    let vulkan =
-        crate::engine::installer::variant_installed(data_dir, LlamaVariant::Vulkan, profile);
-    let cpu = crate::engine::installer::variant_installed(data_dir, LlamaVariant::Cpu, profile);
-
-    let prefer_cuda13 = std::env::var("LMFORGE_LLAMACPP_VARIANT")
-        .map(|s| s.eq_ignore_ascii_case("cuda13"))
-        .unwrap_or(false);
-
-    let state = VariantState {
-        cuda12_installed: cuda12,
-        cuda13_installed: cuda13,
-        vulkan_installed: vulkan,
-        cpu_installed: cpu,
-        prefer_cuda13,
-        force_portable: crate::engine::variant::portable_override(
-            std::env::var("LMFORGE_LLAMACPP_VARIANT").ok().as_deref(),
-        ),
-    };
+    let state = crate::engine::installer::scan_variant_state(data_dir, profile);
     let active = select(profile, &state);
 
     let mut parts: Vec<String> = Vec::new();
     for (label, installed) in [
-        (LlamaVariant::Cuda12, cuda12),
-        (LlamaVariant::Cuda13, cuda13),
-        (LlamaVariant::Vulkan, vulkan),
-        (LlamaVariant::Cpu, cpu),
+        (LlamaVariant::Cuda12, state.cuda12_installed),
+        (LlamaVariant::Cuda13, state.cuda13_installed),
+        (LlamaVariant::Vulkan, state.vulkan_installed),
+        (LlamaVariant::Cpu, state.cpu_installed),
     ] {
         if installed {
             let marker = if label == active { "*" } else { "" };
@@ -173,16 +151,6 @@ fn llamacpp_variant_summary(data_dir: &std::path::Path, profile: &HardwareProfil
         }
     }
     parts.join(", ")
-}
-
-/// Locate `~/.lmforge/` from a probe — the registry-list view doesn't have a
-/// LmForgeConfig handy. Lifting this here keeps the call sites symmetric.
-fn data_dir_from(_profile: &HardwareProfile) -> std::path::PathBuf {
-    if let Ok(home) = std::env::var("HOME") {
-        std::path::PathBuf::from(home).join(".lmforge")
-    } else {
-        std::path::PathBuf::from(".lmforge")
-    }
 }
 
 // ── install ────────────────────────────────────────────────────────────────
@@ -819,7 +787,7 @@ mod tests {
         // widths drift; the value is "this never silently breaks".
         let registry = EngineRegistry::load(None).unwrap();
         let profile = make_profile_linux_nvidia_sm120();
-        list(&registry, &profile).unwrap();
+        list(&registry, &profile, std::path::Path::new("does-not-exist")).unwrap();
     }
 
     #[test]

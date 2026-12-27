@@ -13,7 +13,8 @@
 //! load.
 //!
 //! **Identity vs. availability**: this module answers "what GPU/CPU/RAM does
-//! this box have" (stable for the process lifetime), never "how much VRAM is
+//! this box have" (stable for the process lifetime, except the RAM total, which
+//! is read live, see [`refresh_ram`]), never "how much VRAM is
 //! free right now" (volatile — see [`crate::hardware::vram::get_free_vram`]).
 //! `vram_gb` on the cached profile is the box's *total* VRAM estimate, not a
 //! live free-memory reading; callers that need live free VRAM must still go
@@ -29,7 +30,7 @@ use std::sync::OnceLock;
 
 use tracing::warn;
 
-use super::probe::HardwareProfile;
+use super::probe::{GpuVendor, HardwareProfile};
 
 static IDENTITY: OnceLock<HardwareProfile> = OnceLock::new();
 
@@ -103,13 +104,38 @@ pub fn load_identity(data_dir: &Path) -> HardwareProfile {
 /// [`crate::hardware::vram::get_free_vram`], which now surfaces probe
 /// failure as `None` instead of silently coercing to `0.0`.
 pub fn identity(data_dir: &Path) -> HardwareProfile {
-    IDENTITY.get_or_init(|| load_identity(data_dir)).clone()
+    let mut profile = IDENTITY.get_or_init(|| load_identity(data_dir)).clone();
+    refresh_ram(&mut profile);
+    profile
+}
+
+/// RAM is the one part of the identity that changes without a new `init`: a VM
+/// gets more memory, or its balloon grows while the daemon runs. Sets the
+/// current total and returns whether it differs from the recorded one. The GPU
+/// stays as recorded.
+pub fn refresh_ram(profile: &mut HardwareProfile) -> bool {
+    set_total_ram(profile, super::vram::total_system_ram_gb())
+}
+
+/// Smaller differences are the kernel's own reservations, not other hardware.
+const RAM_TOLERANCE_GB: f32 = 0.1;
+
+fn set_total_ram(profile: &mut HardwareProfile, total_gb: f32) -> bool {
+    if total_gb <= 0.0 || (profile.total_ram_gb - total_gb).abs() < RAM_TOLERANCE_GB {
+        return false;
+    }
+    profile.total_ram_gb = total_gb;
+    // Here GPU memory is a share of the RAM.
+    if matches!(profile.gpu_vendor, GpuVendor::Apple | GpuVendor::Intel) {
+        profile.vram_gb = super::vram::estimate_vram(profile);
+    }
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hardware::probe::{Arch, GpuVendor, Os};
+    use crate::hardware::probe::{Arch, Os};
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(name);
@@ -198,6 +224,35 @@ mod tests {
         assert_eq!(loaded.vram_gb, 0.0, "identity must not paper over 0 VRAM");
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn grown_ram_replaces_the_recorded_total_and_leaves_the_gpu_alone() {
+        let mut profile = HardwareProfile {
+            gpu_vendor: GpuVendor::Nvidia,
+            vram_gb: 15.4,
+            total_ram_gb: 3.8,
+            ..Default::default()
+        };
+        assert!(set_total_ram(&mut profile, 7.7));
+        assert_eq!((profile.total_ram_gb, profile.vram_gb), (7.7, 15.4));
+        assert!(!set_total_ram(&mut profile, 7.72), "same machine");
+        assert!(!set_total_ram(&mut profile, 0.0), "unknown");
+        assert_eq!(profile.total_ram_gb, 7.7);
+    }
+
+    #[test]
+    fn gpu_memory_that_is_a_share_of_the_ram_follows_it() {
+        let mut profile = HardwareProfile {
+            gpu_vendor: GpuVendor::Apple,
+            unified_mem: true,
+            total_ram_gb: 16.0,
+            ..Default::default()
+        };
+        profile.vram_gb = crate::hardware::vram::estimate_vram(&profile);
+        let before = profile.vram_gb;
+        assert!(set_total_ram(&mut profile, 32.0));
+        assert!((profile.vram_gb - 2.0 * before).abs() < 0.1);
     }
 
     #[test]

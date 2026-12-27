@@ -322,7 +322,8 @@ lmforge <command> [options]
 | `lmforge catalog` | List all model shortcuts |
 | `lmforge catalog --search <keyword>` | Search the catalog |
 | `lmforge models list` | List installed models with sizes and capabilities |
-| `lmforge models remove <name>` | Remove a model from disk |
+| `lmforge models remove <name>` | Remove a model from disk. Its files stay while another quantization in the same folder is installed |
+| `lmforge models scan [--prune]` | Rebuild the model list from the folders on disk |
 | `lmforge models unload` | Unload active model from VRAM (keeps files) |
 | `lmforge logs` | View daemon logs |
 | `lmforge logs -f` | Tail logs continuously |
@@ -863,11 +864,11 @@ allowed_hosts        = []     # DNS names the daemon is reached by
 # unsafe_disable_auth = false # dev escape hatch — opens the daemon completely
 
 [resources]
-max_gpu_memory_fraction  = 0.75   # fraction of VRAM available to LMForge
+# max_gpu_memory_gb      = 12.0   # most GPU memory all loaded models may take together (llama.cpp only)
+# max_system_memory_gb   = 24.0   # the same for models, or parts of them, in system memory
 max_concurrent_requests  = 4      # in-flight cap; excess requests get 503
 request_queue_size       = 32     # how long to wait for a permit (~100ms each)
 max_request_body_mb      = 32     # HTTP body cap; 413 above. Raise for high-DPI VLM payloads.
-min_free_disk_gb         = 10
 
 [orchestrator]
 keep_alive        = "5m"          # unload idle models after this duration
@@ -882,6 +883,14 @@ embed_batch_size  = 32            # max inputs per engine call for /v1/embedding
 # tight (load larger models first).
 # auto_load = []
 ```
+
+A limit works like having less memory: chat models get a shorter context and no draft model, idle models are unloaded to
+make room, and a model that still does not fit is refused. On Apple Silicon, both limits count the same memory. Sizes
+are partly estimates, so leave a few hundred MB of room.
+
+v0.3.0 and earlier accepted `max_gpu_memory_fraction`, `min_free_disk_gb`, `max_model_storage_gb`, `default_chat_model`
+and `default_embed_model` without using them. They are gone: a file that has them still loads, and `lmforge start` names
+them. To limit GPU memory, use `max_gpu_memory_gb`.
 
 ### Environment knobs
 
@@ -1128,13 +1137,6 @@ model because the daemon currently routes all models through one engine.
 (b) run a second LMForge instance on a different port pinned to llama.cpp via
 `engines.toml` user override. Multi-engine routing (one engine per model) is
 tracked for the next iteration.
-
-Per-directory overrides via `lmforge.yaml`:
-
-```yaml
-default_chat_model: qwen3:8b:4bit
-default_embed_model: nomic-embed-text:v1.5
-```
 
 CLI flags override config:
 
@@ -1486,13 +1488,12 @@ Run this whenever you add or change a catalog entry.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `RUST_LOG` | `info` | Log verbosity: `error`, `warn`, `info`, `debug`, `trace` |
+| `RUST_LOG` | `log_level` in config.toml (`info`) | Log verbosity: `error`, `warn`, `info`, `debug`, `trace`, or per module (`lmforge=debug`). `--log-level` wins over it. |
 | `LMFORGE_CONFIG` | `~/.lmforge/config.toml` | Override config file path |
 | `LMFORGE_DATA_DIR` | `~/.lmforge` | Override the data directory (engines, logs, `models.json`). Also settable via `--data-dir` or `data_dir` in config.toml. |
 | `LMFORGE_MODELS_DIR` | `{data_dir}/models` | Override the model **weights** directory only. Also settable via `--models-dir` or `models_dir` in config.toml. Point this at a shared volume to reuse one weights library across machines. |
-| `LMFORGE_PORT` | `11430` | Override the API port |
 
-Precedence for the storage dirs: CLI flag > env var > config.toml > default.
+Precedence for the storage dirs: CLI flag > config.toml > env var > default.
 Changing them via the UI / `POST /lf/config` is persisted but takes effect on the next daemon restart.
 
 ---
@@ -1536,7 +1537,8 @@ Windows VM: LMFORGE_MODELS_DIR=D:\lmforge-models
 The index (`models.json`) stores per-model paths **relative to `models_dir`**
 (schema v2), so the same physical volume works across OSes with different mount
 points. On a freshly pointed VM, run `lmforge models scan` to (re)build the
-index from the weights already present on the volume.
+index from the weights already present on the volume. Models from the catalog
+get their shortcut back; others are named after their folder.
 
 ---
 

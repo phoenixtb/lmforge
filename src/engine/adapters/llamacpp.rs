@@ -86,6 +86,7 @@ impl EngineAdapter for LlamacppAdapter {
         let pooled = pooled_plan(role, profile.gpu_vendor == GpuVendor::None, facts.as_ref());
         if let Some(ctx) = pooled.gpu_ctx {
             runtime.ctx_size = ctx;
+            runtime.ctx_fitted = false;
         } else if profile.gpu_vendor == GpuVendor::None && !is_vlm {
             runtime.ctx_size =
                 cpu_ctx_for_role(runtime.ctx_size, pooled.batch, resolve_cpu_parallel());
@@ -334,6 +335,11 @@ impl EngineAdapter for LlamacppAdapter {
                 ctx_size = plan.runtime.ctx_size,
                 "llama.cpp pooled-role sizing"
             );
+        }
+
+        if let Some(mib) = plan.runtime.fit_target_mib {
+            args.push("--fit-target".to_string());
+            args.push(mib.to_string());
         }
 
         // Batch 2 §2.4 — `--flash-attn on`. Measured decode was ~67% of the
@@ -651,7 +657,7 @@ pub(crate) fn resolve_executable(
 /// Picks the largest file (prefers full-weight over split shards).
 /// Skips `mmproj-*.gguf` projector files — those are handled separately
 /// by `find_mmproj_file` and must never be passed as `--model`.
-fn find_gguf_file(model_dir: &Path) -> Option<std::path::PathBuf> {
+pub(crate) fn find_gguf_file(model_dir: &Path) -> Option<std::path::PathBuf> {
     let entries = std::fs::read_dir(model_dir).ok()?;
     let mut gguf_files: Vec<(u64, std::path::PathBuf)> = entries
         .flatten()
@@ -811,6 +817,12 @@ pub struct RuntimePlan {
     /// without mmproj llama.cpp uses the GGUF metadata default and this value
     /// is ignored.
     pub ctx_size: u32,
+    /// llama-server chooses the context: as much as the model was trained with,
+    /// less when that does not fit. True for GPU chat.
+    pub ctx_fitted: bool,
+    /// `--fit-target`: GPU memory (MiB) to leave free while choosing it. Set by
+    /// the pool to keep a memory limit; `None` = llama-server's default.
+    pub fit_target_mib: Option<u32>,
     /// Free VRAM (GB) observed at planning time. Recorded for log telemetry.
     pub free_vram_gb: f32,
 }
@@ -905,6 +917,8 @@ fn plan_runtime(
     RuntimePlan {
         ngl,
         ctx_size,
+        ctx_fitted: gpu != GpuVendor::None && !is_vlm,
+        fit_target_mib: None,
         free_vram_gb,
     }
 }

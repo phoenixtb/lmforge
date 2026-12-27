@@ -95,13 +95,17 @@ impl std::str::FromStr for LlamaVariant {
 
 /// What's currently installed on disk plus the user's preference. Filled
 /// by the caller from a directory scan of
-/// `~/.lmforge/engines/llamacpp/variants/`.
+/// `~/.lmforge/engines/llamacpp/variants/` and `~/.lmforge/engines/`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VariantState {
     pub cuda12_installed: bool,
     pub cuda13_installed: bool,
     pub vulkan_installed: bool,
     pub cpu_installed: bool,
+    /// The build in `<data_dir>/engines/` itself: upstream's Vulkan and CPU
+    /// builds on Linux, every build on Windows. It is what runs when the
+    /// wanted variant has no folder of its own.
+    pub flat: Option<LlamaVariant>,
     /// If true and `cuda13_installed`, the selector prefers cuda13 over
     /// cuda12. Driven by `LMFORGE_LLAMACPP_VARIANT=cuda13` or an explicit
     /// `lmforge engine install llamacpp --variant cuda13`.
@@ -139,13 +143,13 @@ pub fn portable_override(value: Option<&str>) -> Option<LlamaVariant> {
 ///   5. Otherwise fall through to platform fallback (Vulkan / CPU).
 ///
 /// Non-Linux NVIDIA and every other vendor / OS combination falls through
-/// directly to the platform fallback. Windows NVIDIA still goes through
-/// the upstream `win-cuda-*` build path owned by
-/// `installer::resolve_platform` — this selector intentionally does NOT
-/// touch Windows so the existing flow stays as-is.
+/// directly to the platform fallback. The fallback names what the hardware
+/// asks for; when that is not installed and another build is, the installed one
+/// is the answer, because that is what the spawn path finds. So Windows NVIDIA
+/// reports upstream's CUDA build, chosen by `installer::resolve_platform`.
 pub fn select(profile: &HardwareProfile, state: &VariantState) -> LlamaVariant {
     if let Some(forced) = state.force_portable {
-        return forced;
+        return installed_portable(forced, state);
     }
     if matches!(profile.os, Os::Linux) && profile.gpu_vendor == GpuVendor::Nvidia {
         let driver = profile
@@ -187,7 +191,40 @@ pub fn select(profile: &HardwareProfile, state: &VariantState) -> LlamaVariant {
         }
     }
 
-    fallback_variant(profile)
+    installed_portable(fallback_variant(profile), state)
+}
+
+/// `wanted`, unless only another build is there to run.
+fn installed_portable(wanted: LlamaVariant, state: &VariantState) -> LlamaVariant {
+    let installed = match wanted {
+        LlamaVariant::Cuda12 => state.cuda12_installed,
+        LlamaVariant::Cuda13 => state.cuda13_installed,
+        LlamaVariant::Vulkan => state.vulkan_installed,
+        LlamaVariant::Cpu => state.cpu_installed,
+    };
+    if installed {
+        wanted
+    } else {
+        state.flat.unwrap_or(wanted)
+    }
+}
+
+/// Name a build by its libraries (`ggml-cuda.dll`, `libggml-vulkan.so`): the
+/// upstream archives carry no other mark. llama.cpp loads every backend it
+/// finds next to it, so this is also what the build uses.
+pub fn variant_of_libraries<S: AsRef<str>>(file_names: &[S]) -> LlamaVariant {
+    let has = |part: &str| file_names.iter().any(|name| name.as_ref().contains(part));
+    if has("ggml-cuda.") {
+        if has("cudart64_13") || has("libcudart.so.13") {
+            LlamaVariant::Cuda13
+        } else {
+            LlamaVariant::Cuda12
+        }
+    } else if has("ggml-vulkan.") {
+        LlamaVariant::Vulkan
+    } else {
+        LlamaVariant::Cpu
+    }
 }
 
 /// Plan for which `llama.cpp` build `lmforge init` should install on Linux.
@@ -969,5 +1006,58 @@ mod tests {
         let m = Manifest::embedded().unwrap();
         assert!(m.find("rocm").is_none());
         assert!(m.find("").is_none());
+    }
+
+    #[test]
+    fn a_build_is_named_by_its_libraries() {
+        // File names of the published b9861 archives.
+        for (files, variant) in [
+            (
+                &["llama-server.exe", "ggml-cuda.dll", "cudart64_12.dll"][..],
+                LlamaVariant::Cuda12,
+            ),
+            (
+                &["llama-server.exe", "ggml-cuda.dll", "cudart64_13.dll"],
+                LlamaVariant::Cuda13,
+            ),
+            (
+                &["llama-server.exe", "ggml-vulkan.dll"],
+                LlamaVariant::Vulkan,
+            ),
+            (&["llama-server", "libggml-vulkan.so"], LlamaVariant::Vulkan),
+            (&["llama-server", "libggml-base.so"], LlamaVariant::Cpu),
+        ] {
+            assert_eq!(variant_of_libraries(files), variant, "{files:?}");
+        }
+    }
+
+    #[test]
+    fn the_installed_portable_build_is_the_active_one() {
+        let profile = |os, gpu_vendor| HardwareProfile {
+            os,
+            gpu_vendor,
+            ..Default::default()
+        };
+        let flat = |variant| VariantState {
+            flat: Some(variant),
+            ..Default::default()
+        };
+        for (os, gpu, installed) in [
+            (Os::Windows, GpuVendor::Nvidia, LlamaVariant::Cuda13),
+            (Os::Windows, GpuVendor::Amd, LlamaVariant::Vulkan),
+            (Os::Windows, GpuVendor::None, LlamaVariant::Cpu),
+            // `engine install llamacpp --variant cpu` on a machine with a GPU.
+            (Os::Linux, GpuVendor::Amd, LlamaVariant::Cpu),
+        ] {
+            assert_eq!(select(&profile(os, gpu), &flat(installed)), installed);
+        }
+
+        // Asking for another build does not change which one is there.
+        let forced = VariantState {
+            force_portable: Some(LlamaVariant::Cpu),
+            ..flat(LlamaVariant::Cuda13)
+        };
+        let windows = profile(Os::Windows, GpuVendor::Nvidia);
+        assert_eq!(select(&windows, &forced), LlamaVariant::Cuda13);
     }
 }

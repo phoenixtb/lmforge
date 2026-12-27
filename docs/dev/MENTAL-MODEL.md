@@ -133,8 +133,8 @@ lmforge/
 
 One TOML file, found at a fixed place that does not depend on `data_dir` (`--config`, else `LMFORGE_CONFIG`, else
 `~/.lmforge/config.toml`): `data_dir` is itself a setting, so the file must be readable before it is known. A missing
-file or setting falls back to the built-in defaults. `load` merges file, then `lmforge.yaml` in the working
-directory, then CLI flags.
+file or setting falls back to the built-in defaults. `load` applies the CLI flags on top of the file. Logging starts
+after that, because the file says what to log and where.
 
 | Who writes the file | What it writes |
 |---|---|
@@ -153,8 +153,8 @@ the same path on each model load.
 | `src/cli/init.rs` | `ensure_config_file` |
 | `src/engine/adapters/llamacpp.rs` | `load_speculative_config` |
 
-`log_level`, `default_chat_model`, `default_embed_model` and the memory and disk limits in `[resources]` are parsed
-but nothing reads them; the template lists them as without effect.
+Unknown settings are ignored, so a file from another version always loads. A setting that is removed goes into
+`REMOVED_SETTINGS` (`src/config/mod.rs`) with what to do instead; `lmforge start` names each one it finds.
 
 ### Security
 
@@ -239,7 +239,11 @@ sequenceDiagram
 2. After any llama.cpp install, `warn_missing_shared_libs` runs `ldd` on the `llama-*` executables and every
    `*.so*` in the engine dir and its `lib/`, with the bundled `lib/` on `LD_LIBRARY_PATH` as at spawn. The
    install still succeeds; the warning names the package.
-3. At load time an engine that exits before its health check is classified by `early_exit_error`: exit 127 plus
+3. Upstream's builds go to `engines/` itself: `vulkan` and `cpu` on Linux, every build on Windows. They have no
+   `VERSION` file, so `variant_of_libraries` names them by their backend libraries (`ggml-cuda.dll`,
+   `libggml-vulkan.so`). `select` answers which build runs, not which one the hardware deserves: `doctor`,
+   `engine list`, the start check and the spawn all use it.
+4. At load time an engine that exits before its health check is classified by `early_exit_error`: exit 127 plus
    the loader's `error while loading shared libraries` line becomes `EngineLoadError::MissingSharedLibrary`
    (`user_error`, no spec-off retry, no broken-pair record); any other exit carries the last stderr line
    (`transient`).
@@ -247,7 +251,7 @@ sequenceDiagram
 | File | Role |
 |---|---|
 | `src/engine/installer.rs` | `install_variant`, `current_install_tag`, `warn_missing_shared_libs` |
-| `src/engine/variant.rs` | embedded `variants-manifest.json`, `bundle_revision` |
+| `src/engine/variant.rs` | embedded `variants-manifest.json`, `bundle_revision`; `select`, `variant_of_libraries` |
 | `src/engine/shared_libs.rs` | `ldd` scan, loader-line and `ldd` parsers, distro package hints |
 | `src/engine/process_pool.rs` | `wait_slot_health`, `early_exit_error`, spec-off retry gate |
 | `src/engine/manager.rs` | `LoadErrorSeverity::for_health_failure` |
@@ -393,6 +397,14 @@ save a setting. On one machine: `npm run test:e2e` in `ui/`, which gives the dae
 | Load-failure responses stay valid JSON whatever stderr contains | `load_error_body_stays_valid_json_when_the_message_quotes_stderr` |
 | `service install` says "starts at boot" only when linger is actually on, and otherwise prints the exact command | `install_message_says_boot_only_when_linger_is_on`, `refused_message_gives_the_exact_command` |
 | Linger is enabled only when known to be off, and unknown is never reported as off | `linger_outcome_does_not_try_to_enable_when_already_on_or_unknown`, `linger_outcome_reports_whether_enabling_worked`, `parses_linger_value_output` |
+| A memory limit counts loaded models by the memory they are in, evicts idle ones, and never adds memory | `loaded_models_count_against_the_limit_of_the_memory_they_are_in`, `an_idle_model_is_unloaded_to_stay_below_the_limit`, `a_limit_only_ever_lowers_what_is_free` |
+| The engine keeps the GPU limit as well, whatever context the model was trained with | `a_limit_tells_the_engine_how_much_to_leave_free`, `a_draft_model_is_not_used_when_it_would_break_the_limit` |
+| A limit that cannot be kept is refused, not ignored | `a_memory_limit_must_be_more_than_zero`, `a_memory_limit_of_zero_is_a_400_and_is_not_saved` |
+| A config file with removed settings loads, and each one is named | `a_file_with_removed_settings_loads_and_each_one_is_named_once`, `a_project_file_is_named_but_not_read` |
+| Admission works with the RAM the machine has now | `grown_ram_replaces_the_recorded_total_and_leaves_the_gpu_alone` |
+| The reported llama.cpp build is the one that runs | `a_build_is_named_by_its_libraries`, `the_installed_portable_build_is_the_active_one`, `a_portable_build_counts_as_installed_under_its_own_name` |
+| Removing one quantization does not delete the files of another | `removing_one_quantization_keeps_the_files_of_the_other`, `deleting_a_model_keeps_files_that_another_one_uses` |
+| `models scan` gives a pulled model its shortcut back and does not guess | `scan_gives_a_pulled_model_its_shortcut_back`, `a_folder_that_two_shortcuts_fit_is_not_guessed` |
 | `init` never changes an existing config unless `--data-dir` names another directory | `init_leaves_an_existing_config_byte_for_byte`, `leaves_an_existing_config_byte_for_byte`, `a_data_dir_is_stored_in_an_existing_config_without_losing_its_settings` |
 | The config template lists every setting with its real default | `default_config_template_documents_every_setting_with_its_default`, `default_config_template_parses_to_the_built_in_defaults` |
 | `[speculative]` is honoured when the config file is outside the data dir | `speculative_settings_come_from_the_loaded_config_not_the_data_dir` |
@@ -439,6 +451,7 @@ save a setting. On one machine: `npm run test:e2e` in `ui/`, which gives the dae
 | The browser dashboard talks to the daemon that served it and keeps the API key in memory only | [ADR-012](../architecture/ADR-012-ui-remote-connections.md) |
 | The dashboard is compiled into release binaries, behind a cargo feature | [ADR-013](../architecture/ADR-013-dashboard-in-the-binary.md) |
 | An optional admin key; `api_key` then only runs models | [ADR-014](../architecture/ADR-014-scoped-api-keys.md) |
+| Memory limits lower what admission sees as free, for llama.cpp only | [ADR-015](../architecture/ADR-015-memory-limits.md) |
 | Versions are pinned and recorded; upgrades are separate changes | [versions.md](../versions.md) |
 
 **Open decisions**
@@ -459,6 +472,7 @@ save a setting. On one machine: `npm run test:e2e` in `ui/`, which gives the dae
 | `/ui` is a blank page | SvelteKit writes absolute URLs into a single-page bundle, so one built for the desktop app asks the daemon for `/_app/…` | build with `npm run build:web`; the daemon warns at startup about the wrong bundle. In UI code, wrap links in `resolve()` and static files in `asset()` from `$app/paths`, and compare `page.route.id`, not the URL |
 | `/ui` answers 404 | the daemon was built without the feature `dashboard` and finds no `ui/build-web` in its checkout, or `LMFORGE_UI_DIR` is set but empty; the startup log says so | `npm run build:web` in `ui/`, then `cargo build --features dashboard` |
 | UI code works on `localhost` and fails from another machine | a page opened as `http://<address>` is not a secure context: `crypto.randomUUID`, `navigator.clipboard` and others do not exist there | avoid them or fall back; the remote browser tests run on such a page |
+| Two quantizations of one GGUF repo answer the same | they share one folder, named after the repo, and the largest file in it is loaded | install one of them; `models scan` names the folder after the file that is loaded |
 | A test writes to the developer's real `~/.lmforge` | code that builds an `LmForgeConfig` without `config_path` falls back to the default file, so `save()` lands there | point `LMFORGE_CONFIG` and `LMFORGE_DATA_DIR` at a temp dir in every test binary that can reach `save()`, as `tests/access_control.rs` and `tests/storage_apply.rs` do |
 | A PID file names a process that is not LMForge's | PID files survive a crash or power cut and PIDs are reused; services started at boot get nearly the same PIDs every time, so the file can even name the new daemon itself | never kill on a PID file alone: `util::pid_file::owned_process` also requires that it is another process, older than the file, with a command line of this instance |
 | A Homebrew formula prompt aborts `lmforge init` on macOS | `brew install` runs with a closed stdin, and oMLX ≥ 0.8 asks whether to skip its custom kernels | answer reviewed prompts per engine with `brew_install_answer` in `data/engines.toml`; never answer blindly |
@@ -470,6 +484,7 @@ save a setting. On one machine: `npm run test:e2e` in `ui/`, which gives the dae
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-27 | PR-08a | Memory limits, `log_level` and `RUST_LOG` work; five settings without effect and `lmforge.yaml` are gone; the RAM total is read live; `doctor` and `engine list` name the llama.cpp build that runs; `models scan` restores shortcuts and removing a model keeps files that another one uses |
 | 2026-12-27 | PR-08 | An optional `admin_key`: with it, `api_key` runs models but no longer manages the daemon; `config.toml` is readable by its owner only |
 | 2026-12-27 | PR-06a | The dashboard is part of the binary, so every install serves `/ui`; an empty `LMFORGE_UI_DIR` turns it off |
 | 2026-12-27 | PR-06 | The dashboard at `/ui` works from another machine: it calls the daemon that served it, asks for the API key when one is needed, and carries a content security policy |

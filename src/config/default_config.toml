@@ -60,12 +60,10 @@ schema_version = 2
 # Model shortcut catalogs; default `<data_dir>/catalogs`.
 #catalogs_dir = "~/.lmforge/catalogs"
 
-# ── Accepted but without effect in this version ─────────────────────────────
+# ── Logging ─────────────────────────────────────────────────────────────────
 
-# For the log level use `lmforge --log-level <level> start`.
+# error, warn, info, debug or trace. `--log-level` wins, then RUST_LOG.
 #log_level = "info"
-#default_chat_model = ""
-#default_embed_model = ""
 
 # ── Request limits ──────────────────────────────────────────────────────────
 
@@ -79,12 +77,11 @@ schema_version = 2
 # Largest request body, in MB; larger ones get 413. Raise it for many or large images. LMFORGE_MAX_BODY_MB wins.
 #max_request_body_mb = 32
 
-# Accepted but without effect in this version: memory and disk limits.
-#max_gpu_memory_fraction = 0.75
+# Most memory in GB that loaded models may take together: on the GPU, and in system memory. Idle models are unloaded to
+# stay below it, and a model that does not fit is refused. Unset: as much as is free. On a Mac both count the same
+# memory. Not applied to oMLX (macOS), vLLM and SGLang, which manage their own.
 #max_gpu_memory_gb = 12.0
 #max_system_memory_gb = 24.0
-#min_free_disk_gb = 10
-#max_model_storage_gb = 200
 
 # ── Model loading ───────────────────────────────────────────────────────────
 

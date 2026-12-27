@@ -192,15 +192,7 @@ async fn resolve_hf_repo(
     // Derive a friendly dir name. Suffix the revision when set so
     // `turboderp/Qwen3-8B-exl3@6.0bpw` lands at `qwen3-8b-exl3-6.0bpw`
     // and two bpw variants of the same model don't collide on disk.
-    let base = repo_base
-        .split('/')
-        .next_back()
-        .unwrap_or(repo_base)
-        .to_lowercase();
-    let dir_name = match revision {
-        Some(rev) => format!("{}-{}", base, sanitize_revision(rev)),
-        None => base,
-    };
+    let dir_name = folder_name(repo);
 
     debug!(
         repo = %repo_base,
@@ -224,6 +216,42 @@ async fn resolve_hf_repo(
         files,
         mtp: None,
     })
+}
+
+/// Folder in the models directory for `repo` or `repo@revision`.
+fn folder_name(repo: &str) -> String {
+    let (repo, revision) = split_revision(repo);
+    let base = repo.rsplit('/').next().unwrap_or(repo).to_lowercase();
+    match revision {
+        Some(rev) => format!("{base}-{}", sanitize_revision(rev)),
+        None => base,
+    }
+}
+
+/// The catalog entry that a model folder was pulled from, or `None` when none
+/// or more than one fits. `gguf_file` is the weights file that gets loaded; for
+/// a GGUF folder the quantization must match too, because all quantizations of a
+/// repo share one folder.
+pub(crate) fn catalog_entry_of_folder(
+    folder: &str,
+    gguf_file: Option<&str>,
+    catalogs_dir: Option<&std::path::Path>,
+) -> Option<crate::model::catalog::CatalogEntry> {
+    let gguf_file = gguf_file.map(str::to_uppercase);
+    let mut fitting = crate::model::catalog::list_for_ui_from_dir("", catalogs_dir)
+        .into_iter()
+        .filter(|entry| folder_name(&entry.hf_repo) == folder)
+        .filter(|entry| match (&gguf_file, entry.format == "gguf") {
+            (Some(file), true) => extract_quant_hint(&entry.shortcut)
+                .map(gguf_patterns_for_quant)
+                .unwrap_or(DEFAULT_GGUF_PATTERNS)
+                .iter()
+                .any(|pattern| file.contains(&pattern.to_uppercase())),
+            (None, false) => true,
+            _ => false,
+        });
+    let entry = fitting.next()?;
+    fitting.next().is_none().then_some(entry)
 }
 
 /// Split `"repo@revision"` into `("repo", Some("revision"))`. Plain
@@ -348,6 +376,9 @@ fn gguf_patterns_for_quant(quant: &str) -> &'static [&'static str] {
     }
 }
 
+/// Without a quantization in the name, as in bare HF repo pulls.
+const DEFAULT_GGUF_PATTERNS: &[&str] = &["Q4_K_S", "Q4_K_M"];
+
 /// Basename of a HF sibling path (`org/repo/file.gguf` → `file.gguf`).
 fn gguf_basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
@@ -442,7 +473,7 @@ fn select_gguf_files(all_gguf: &[String], quant_hint: Option<&str>) -> Vec<Strin
     // Determine which patterns to try first
     let requested_patterns: &[&str] = quant_hint
         .map(gguf_patterns_for_quant)
-        .unwrap_or(&["Q4_K_S", "Q4_K_M"]); // default for bare HF repo pulls
+        .unwrap_or(DEFAULT_GGUF_PATTERNS);
 
     for &pat in requested_patterns {
         let found = matches_pattern(&weights, pat);
@@ -530,6 +561,58 @@ mod tests {
         assert_eq!(sanitize_revision("6.0bpw"), "6.0bpw");
         assert_eq!(sanitize_revision("feat/foo"), "feat_foo");
         assert_eq!(sanitize_revision("8.0bpw_H8"), "8.0bpw_H8");
+    }
+
+    // ── catalog_entry_of_folder ──
+
+    #[test]
+    fn a_folder_is_traced_back_to_its_catalog_shortcut() {
+        let shortcut = |folder: &str, file: Option<&str>| {
+            catalog_entry_of_folder(folder, file, None).map(|entry| entry.shortcut)
+        };
+        let folder = |shortcut: &str| {
+            let catalog = crate::model::catalog::list_for_ui("gguf");
+            let entry = catalog.iter().find(|e| e.shortcut == shortcut).unwrap();
+            folder_name(&entry.hf_repo)
+        };
+        let qwen = folder("qwen3:0.6b:4bit");
+        assert_eq!(qwen, folder("qwen3:0.6b:8bit"), "one folder for both");
+        let named = shortcut(&qwen, Some("Qwen3-0.6B-UD-Q4_K_XL.gguf"));
+        assert_eq!(named.as_deref(), Some("qwen3:0.6b:4bit"));
+        let named = shortcut(&qwen, Some("Qwen3-0.6B-Q8_0.gguf"));
+        assert_eq!(named.as_deref(), Some("qwen3:0.6b:8bit"));
+
+        assert_eq!(shortcut(&qwen, Some("Qwen3-0.6B-Q2_K.gguf")), None);
+        assert_eq!(shortcut("my-own-model", Some("model-Q4_K_M.gguf")), None);
+        assert_eq!(shortcut(&qwen, None), None, "no GGUF file in it");
+    }
+
+    #[test]
+    fn every_catalog_shortcut_is_found_again_or_not_guessed() {
+        let catalog = crate::model::catalog::list_for_ui("");
+        assert!(catalog.len() > 300);
+        for entry in &catalog {
+            let file = (entry.format == "gguf").then(|| {
+                let patterns = extract_quant_hint(&entry.shortcut).map(gguf_patterns_for_quant);
+                let quant = patterns.unwrap_or(DEFAULT_GGUF_PATTERNS).first();
+                format!("model-{}.gguf", quant.unwrap_or(&"unknown"))
+            });
+            let folder = folder_name(&entry.hf_repo);
+            if let Some(found) = catalog_entry_of_folder(&folder, file.as_deref(), None) {
+                assert_eq!(found.shortcut, entry.shortcut);
+            } else {
+                panic!("{} ({}) is not found", entry.shortcut, entry.format);
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_that_two_shortcuts_fit_is_not_guessed() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = r#"{"a:4bit": "org/M-GGUF", "b:4bit": "org/M-GGUF"}"#;
+        std::fs::write(dir.path().join("gguf.json"), catalog).unwrap();
+        let entry = catalog_entry_of_folder("m-gguf", Some("M-Q4_K_M.gguf"), Some(dir.path()));
+        assert!(entry.is_none());
     }
 
     // ── should_download_file ──────────────────────────────────────────────────

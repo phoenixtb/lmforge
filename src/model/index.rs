@@ -199,8 +199,19 @@ impl ModelIndex {
             {
                 return true;
             }
-            m.path.ends_with(&format!("/{}", id))
+            !id.is_empty() && std::path::Path::new(&m.path).ends_with(id)
         })
+    }
+
+    /// Models whose files are in the folder of `entry`. Quantizations of one
+    /// GGUF repo share a folder, so it may only be deleted when this is empty.
+    pub fn others_in_folder(&self, entry: &ModelEntry) -> Vec<&str> {
+        let folder = std::path::Path::new(&entry.path);
+        self.models
+            .iter()
+            .filter(|m| m.id != entry.id && std::path::Path::new(&m.path) == folder)
+            .map(|m| m.id.as_str())
+            .collect()
     }
 
     /// List all models

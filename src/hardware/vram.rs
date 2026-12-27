@@ -81,6 +81,17 @@ pub fn get_free_vram(profile: &HardwareProfile) -> Option<f32> {
     free_vram
 }
 
+/// Kept back from the free VRAM of NVIDIA and AMD GPUs for the system and driver.
+const VRAM_PAD_GB: f32 = 0.5;
+
+/// What [`get_free_vram`] leaves out of the free VRAM that an engine sees.
+pub fn vram_pad_gb(vendor: GpuVendor) -> f32 {
+    match vendor {
+        GpuVendor::Nvidia | GpuVendor::Amd => VRAM_PAD_GB,
+        _ => 0.0,
+    }
+}
+
 /// Ledger-based fallback for [`get_free_vram`] returning `None` (probe
 /// failure) on a box whose *identity* says GPU. Rather than silently
 /// treating a failed probe as "0 GB free" (which degrades a healthy GPU box
@@ -220,6 +231,26 @@ pub fn cpu_residency_free(available_gb: f32, resident_sum_gb: f32, total_ram_gb:
     by_live.min(by_cap).max(0.0)
 }
 
+/// Upper limits (GB) for what all loaded models take together, from
+/// `[resources]` in the config. `None` = as much as is free.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MemoryLimits {
+    pub gpu_gb: Option<f32>,
+    pub system_gb: Option<f32>,
+}
+
+/// What `limit` leaves of `free_gb` when loaded models already take `used_gb`.
+pub fn free_within_limit(free_gb: f32, limit: Option<f32>, used_gb: f32) -> f32 {
+    limit.map_or(free_gb, |limit| free_gb.min((limit - used_gb).max(0.0)))
+}
+
+/// Installed system RAM in GB, as the OS sees it now.
+pub fn total_system_ram_gb() -> f32 {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_memory();
+    sys.total_memory() as f32 / (1024.0 * 1024.0 * 1024.0)
+}
+
 /// Live free system RAM in GB. Memory-only refresh (not `new_all`, which also
 /// enumerates every process) since this runs in the cold-load eviction loop.
 pub fn free_system_ram_gb() -> f32 {
@@ -232,7 +263,6 @@ pub fn free_system_ram_gb() -> f32 {
 /// Apple Silicon: unified memory architecture.
 /// Use 75% of total RAM as usable for GPU inference.
 fn estimate_apple_vram(profile: &HardwareProfile) -> f32 {
-    // Default fraction: 0.75 (can be overridden via config at runtime)
     const DEFAULT_GPU_FRACTION: f32 = 0.75;
     profile.total_ram_gb * DEFAULT_GPU_FRACTION
 }
@@ -303,7 +333,7 @@ fn get_free_nvidia_vram() -> Option<f32> {
         && let Ok(free_mib) = first_line.trim().parse::<f32>()
     {
         let free_gb = free_mib / 1024.0;
-        return Some((free_gb - 0.5).max(0.0)); // 512MB safety pad
+        return Some((free_gb - VRAM_PAD_GB).max(0.0));
     }
     None
 }
@@ -403,7 +433,7 @@ fn get_free_amd_vram() -> Option<f32> {
     if let Some(total) = windows_amd_adapter_ram_gb() {
         // AdapterRAM is total dedicated memory; no free-memory API without ADL.
         // Return total minus a conservative OS/driver pad.
-        return Some((total - 0.5).max(0.0));
+        return Some((total - VRAM_PAD_GB).max(0.0));
     }
 
     if let Ok(output) = crate::util::subprocess::hidden("rocm-smi")
@@ -429,7 +459,7 @@ fn get_free_amd_vram() -> Option<f32> {
             }
         }
         if total > 0.0 {
-            return Some((total - used - 0.5).max(0.0) as f32); // 512MB safety pad
+            return Some(((total - used) as f32 - VRAM_PAD_GB).max(0.0));
         }
     }
     None
@@ -490,6 +520,14 @@ mod tests {
         // live: 11 - 2.4 = 8.6 ; cap: 7.2 - 6 = 1.2 ; min = 1.2.
         // The footprint cap wins, bounding residency despite a rosy `available`.
         assert!((cpu_residency_free(11.0, 6.0, 12.0) - 1.2).abs() < 1e-2);
+    }
+
+    #[test]
+    fn a_limit_only_ever_lowers_what_is_free() {
+        assert_eq!(free_within_limit(10.0, None, 3.0), 10.0);
+        assert_eq!(free_within_limit(10.0, Some(20.0), 3.0), 10.0);
+        assert_eq!(free_within_limit(10.0, Some(8.0), 3.0), 5.0);
+        assert_eq!(free_within_limit(10.0, Some(8.0), 9.0), 0.0);
     }
 
     #[test]

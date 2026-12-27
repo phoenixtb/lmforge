@@ -1781,9 +1781,8 @@ pub fn variant_install_dir(
         .join(variant.as_str())
 }
 
-/// True when a complete variant install exists at `variant_install_dir` —
-/// i.e. the marker `llama-server` binary is present. Used by
-/// `lmforge engine list` and the variant selector to fill `VariantState`.
+/// True when `variant` can run: its `llama-server` is at `variant_install_dir`,
+/// or the build in `<data_dir>/engines/` is that variant.
 pub fn variant_installed(
     data_dir: &std::path::Path,
     variant: crate::engine::variant::LlamaVariant,
@@ -1792,6 +1791,31 @@ pub fn variant_installed(
     variant_install_dir(data_dir, variant)
         .join(variant_binary_name(profile))
         .is_file()
+        || flat_variant(data_dir, profile) == Some(variant)
+}
+
+/// The llama.cpp build in `<data_dir>/engines/`, where `install_via_binary`
+/// puts upstream's archives. `None` on macOS, whose Metal build is no variant.
+fn flat_variant(
+    data_dir: &std::path::Path,
+    profile: &HardwareProfile,
+) -> Option<crate::engine::variant::LlamaVariant> {
+    let binary = flat_binary(data_dir, profile)?;
+    let file_names: Vec<String> = std::fs::read_dir(binary.parent()?)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    Some(crate::engine::variant::variant_of_libraries(&file_names))
+}
+
+/// Path of the `llama-server` in `<data_dir>/engines/`, if there is one.
+pub fn flat_binary(
+    data_dir: &std::path::Path,
+    profile: &HardwareProfile,
+) -> Option<std::path::PathBuf> {
+    let binary = data_dir.join("engines").join(variant_binary_name(profile));
+    (matches!(profile.os, Os::Linux | Os::Windows) && binary.is_file()).then_some(binary)
 }
 
 /// Snapshot the on-disk variant tree into a [`VariantState`] suitable for
@@ -1809,6 +1833,7 @@ pub fn scan_variant_state(
         cuda13_installed: variant_installed(data_dir, LlamaVariant::Cuda13, profile),
         vulkan_installed: variant_installed(data_dir, LlamaVariant::Vulkan, profile),
         cpu_installed: variant_installed(data_dir, LlamaVariant::Cpu, profile),
+        flat: flat_variant(data_dir, profile),
         prefer_cuda13: std::env::var("LMFORGE_LLAMACPP_VARIANT")
             .map(|s| s.eq_ignore_ascii_case("cuda13"))
             .unwrap_or(false),
@@ -2714,6 +2739,33 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(read_installed_tag(&dir), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_portable_build_counts_as_installed_under_its_own_name() {
+        use crate::engine::variant::LlamaVariant;
+        let dir = tempfile::tempdir().unwrap();
+        let engines = dir.path().join("engines");
+        std::fs::create_dir_all(&engines).unwrap();
+        let windows = mk(
+            Os::Windows,
+            Arch::X86_64,
+            crate::hardware::probe::GpuVendor::Nvidia,
+        );
+        assert_eq!(flat_variant(dir.path(), &windows), None);
+
+        for file in ["llama-server.exe", "ggml-cuda.dll", "cudart64_13.dll"] {
+            std::fs::write(engines.join(file), "").unwrap();
+        }
+        let installed = |v| variant_installed(dir.path(), v, &windows);
+        assert!(installed(LlamaVariant::Cuda13));
+        assert!(!installed(LlamaVariant::Cuda12) && !installed(LlamaVariant::Vulkan));
+        // A Linux host does not run the Windows binary.
+        let linux = HardwareProfile {
+            os: Os::Linux,
+            ..windows.clone()
+        };
+        assert_eq!(flat_variant(dir.path(), &linux), None);
     }
 
     #[test]
