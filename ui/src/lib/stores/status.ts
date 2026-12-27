@@ -2,7 +2,7 @@
  * statusStore — reactive Svelte store for EngineState.
  *
  * Transport: Tauri Events (`lf:status` and `lf:health`).
- * The Tauri rust side polls http://127.0.0.1:11430 every 2 s and emits:
+ * The Tauri rust side polls the engine every 2 s and emits:
  *   - "lf:health"  { online: boolean }     — daemon reachability
  *   - "lf:status"  EngineState snapshot   — full engine state
  *

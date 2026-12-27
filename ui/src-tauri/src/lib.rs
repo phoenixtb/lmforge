@@ -1,10 +1,23 @@
+mod engine_client;
 mod tray;
 
-use tauri::Emitter;
+use std::sync::Arc;
+use std::time::Duration;
+
+use engine_client::{EngineClient, PageRequest, ResponseHead};
+use tauri::ipc::Channel;
+use tauri::webview::PageLoadEvent;
+use tauri::{Emitter, Manager, State};
+
+const LOCAL_ENGINE: &str = "http://127.0.0.1:11430";
+
+type Engine<'a> = State<'a, Arc<EngineClient>>;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let engine = EngineClient::new(LOCAL_ENGINE).expect("HTTP client");
     tauri::Builder::default()
+        .manage(Arc::new(engine))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_dialog::init())
@@ -14,6 +27,12 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+            }
+        })
+        // A reload leaves the old page's log and chat streams without a reader.
+        .on_page_load(|webview, page| {
+            if page.event() == PageLoadEvent::Started {
+                webview.state::<Arc<EngineClient>>().cancel_all();
             }
         })
         .setup(move |app| {
@@ -26,7 +45,6 @@ pub fn run() {
             let app_handle = app.handle().clone();
 
             // ── System tray ──────────────────────────────────────────────────
-            // The tray now drives its own HTTP polling loop internally.
             // Gracefully degrade when tray is unavailable.
             #[cfg(not(target_os = "android"))]
             {
@@ -37,19 +55,17 @@ pub fn run() {
                 // The on_window_event close handler hides it to tray instead of quitting.
             }
 
-            // ── Status bridge: HTTP → Tauri IPC events ───────────────────────
-            // Polls /lf/status every 2 s and emits "lf:status" Tauri events to
-            // Svelte. Falls back to polling when SSE is not available.
             // The daemon is NOT started here — it must be running independently
             // (via `lmforge start`, `lmforge service`, or the user's shell).
-            {
-                let app_handle = app_handle.clone();
-                tauri::async_runtime::spawn(status_bridge(app_handle));
-            }
+            let engine = Arc::clone(&app.state::<Arc<EngineClient>>());
+            tauri::async_runtime::spawn(watch_status(app_handle, engine));
 
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            engine_request,
+            cancel_request,
+            set_engine_key,
             start_engine,
             stop_engine,
             restart_engine,
@@ -60,86 +76,108 @@ pub fn run() {
         .expect("error while running LMForge");
 }
 
-/// Poll /lf/status every 2 s and emit "lf:status" / "lf:health" Tauri events.
+/// Tauri command: send a request of the page to the engine (`ui/src/lib/desktop.ts`).
+#[tauri::command]
+async fn engine_request(
+    engine: Engine<'_>,
+    request: PageRequest,
+    chunks: Channel,
+) -> Result<ResponseHead, String> {
+    engine.start(request, chunks).await
+}
+
+/// Tauri command: cancel the request whose channel has this id.
+#[tauri::command]
+fn cancel_request(engine: Engine<'_>, id: u32) {
+    engine.cancel(id);
+}
+
+/// Tauri command: the key the status poll uses from now on.
+#[tauri::command]
+fn set_engine_key(engine: Engine<'_>, key: Option<String>) {
+    engine.set_key(key);
+}
+
+/// What one look at the engine found.
+#[derive(Debug, PartialEq)]
+enum Seen {
+    Unreachable,
+    /// It runs, but does not tell this app its status without the right key.
+    Refused,
+    /// It runs, but its status did not arrive this time.
+    NoStatus,
+    Status(serde_json::Value),
+}
+
+/// During a large model pull the daemon saturates the link and the CPU, and a
+/// shorter timeout makes it look unreachable now and then.
+const POLL_TIMEOUT: Duration = Duration::from_secs(8);
+
+async fn look(engine: &EngineClient) -> Seen {
+    if !engine.is_healthy(POLL_TIMEOUT).await {
+        return Seen::Unreachable;
+    }
+    let status = engine.own_request(reqwest::Method::GET, "/lf/status", POLL_TIMEOUT);
+    match status.await {
+        Ok(res) if matches!(res.status().as_u16(), 401 | 403) => Seen::Refused,
+        Ok(res) if res.status().is_success() => {
+            res.json().await.map_or(Seen::NoStatus, Seen::Status)
+        }
+        _ => Seen::NoStatus,
+    }
+}
+
+/// Look at the engine every 2 s and show the result in the tray and the page
+/// (events "lf:health" and "lf:status").
 ///
-/// Key design decisions:
-///  1. 800 ms startup delay — gives the WebView time to mount and register
-///     its listen() handlers before the first event fires. Without this there
-///     is a race: the event fires before Svelte attaches its listener, the UI
-///     never receives it, and daemonOnline stays null → stuck "connecting".
-///  2. Emit lf:health EVERY cycle — not just on state change — so any
-///     late-registering listener is caught on the next tick.
-async fn status_bridge(app: tauri::AppHandle) {
-    // Generous timeout: during a large model pull the daemon saturates the
-    // link/CPU and a short timeout makes /health or /lf/status flap. A single
-    // flap must NOT wipe the in-flight pull snapshot from the UI.
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(8))
-        .build()
-        .unwrap_or_default();
-
-    let base_url = "http://127.0.0.1:11430";
-
-    // Number of consecutive failed health probes before we declare the daemon
-    // offline. Tolerating a transient blip keeps the status store (and the
-    // active_pull snapshot it carries) intact under heavy download load.
+///  1. The page needs a moment to mount and register its `listen()` handlers;
+///     an event sent before that is lost.
+///  2. "lf:health" is sent every time, not only on a change, for a page that
+///     registers late.
+///  3. The engine counts as offline only after several failures in a row. One
+///     timeout must not wipe the download progress the page shows.
+async fn watch_status(app: tauri::AppHandle, engine: Arc<EngineClient>) {
     const OFFLINE_THRESHOLD: u32 = 3;
-    let mut consecutive_fail: u32 = 0;
-
-    // Let the WebView mount and register listen() before the first event.
-    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    let mut failures: u32 = 0;
+    tokio::time::sleep(Duration::from_millis(800)).await;
 
     loop {
-        let health_ok = client
-            .get(format!("{}/health", base_url))
-            .send()
-            .await
-            .map(|r| r.status().is_success())
-            .unwrap_or(false);
-
-        if health_ok {
-            consecutive_fail = 0;
-            let _ = app.emit("lf:health", serde_json::json!({ "online": true }));
-
-            // Fetch the full status snapshot (includes active_pull). If this
-            // request itself fails, emit nothing — the store retains its last
-            // good value rather than dropping the in-flight pull.
-            if let Ok(resp) = client.get(format!("{}/lf/status", base_url)).send().await {
-                if let Ok(body) = resp.text().await {
-                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
-                        let _ = app.emit("lf:status", &json);
-                    }
-                }
-            }
+        let seen = look(&engine).await;
+        if seen == Seen::Unreachable {
+            failures = failures.saturating_add(1);
         } else {
-            consecutive_fail = consecutive_fail.saturating_add(1);
-            // Only declare offline (and wipe status) after sustained failures.
-            // A single timeout under download load is treated as transient and
-            // leaves the existing status — and its active_pull — untouched.
-            if consecutive_fail >= OFFLINE_THRESHOLD {
-                let _ = app.emit("lf:health", serde_json::json!({ "online": false }));
-                let _ = app.emit(
-                    "lf:status",
-                    serde_json::json!({
-                        "overall_status": "stopped",
-                        "engine_id": "—",
-                        "engine_version": "—",
-                        "running_models": {},
-                        "metrics": {
-                            "requests_total": 0,
-                            "ttft_avg_ms": 0.0,
-                            "uptime_secs": 0,
-                            "restart_count": 0
-                        },
-                        "last_errors": {},
-                        "active_pull": null
-                    }),
-                );
-            }
+            failures = 0;
+            let _ = app.emit("lf:health", serde_json::json!({ "online": true }));
         }
-
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        if let Seen::Status(status) = &seen {
+            let _ = app.emit("lf:status", status);
+        }
+        if failures >= OFFLINE_THRESHOLD {
+            let _ = app.emit("lf:health", serde_json::json!({ "online": false }));
+            let _ = app.emit("lf:status", stopped_status());
+        }
+        if failures == 0 || failures >= OFFLINE_THRESHOLD {
+            tray::show(&app, &seen);
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
+}
+
+fn stopped_status() -> serde_json::Value {
+    serde_json::json!({
+        "overall_status": "stopped",
+        "engine_id": "—",
+        "engine_version": "—",
+        "running_models": {},
+        "metrics": {
+            "requests_total": 0,
+            "ttft_avg_ms": 0.0,
+            "uptime_secs": 0,
+            "restart_count": 0
+        },
+        "last_errors": {},
+        "active_pull": null
+    })
 }
 
 /// Build a `lmforge` command that never flashes a console window on Windows.
@@ -158,26 +196,16 @@ fn lmforge_command(bin: &str) -> tokio::process::Command {
 /// Lets callers wait for the daemon to come UP after a start, or go DOWN after a
 /// stop. Returns `true` once the desired state is observed, `false` on timeout.
 #[cfg(windows)]
-async fn wait_for_health(want_up: bool, timeout: std::time::Duration) -> bool {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(2))
-        .build()
-        .unwrap_or_default();
+async fn wait_for_health(engine: &EngineClient, want_up: bool, timeout: Duration) -> bool {
     let deadline = std::time::Instant::now() + timeout;
     loop {
-        let up = client
-            .get("http://127.0.0.1:11430/health")
-            .send()
-            .await
-            .map(|r| r.status().is_success())
-            .unwrap_or(false);
-        if up == want_up {
+        if engine.is_healthy(Duration::from_secs(2)).await == want_up {
             return true;
         }
         if std::time::Instant::now() >= deadline {
             return false;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
 }
 
@@ -210,7 +238,8 @@ fn spawn_lmforge_detached(bin: &str, args: &[&str]) -> Result<(), String> {
 /// Tauri command: start the LMForge engine (called from the "Engine offline" screen).
 /// Uses `lmforge start` which is idempotent — safe to call even if already running.
 #[tauri::command]
-async fn start_engine() -> Result<String, String> {
+#[cfg_attr(not(windows), allow(unused_variables))]
+async fn start_engine(engine: Engine<'_>) -> Result<String, String> {
     let lmforge_bin = find_lmforge_binary();
 
     // Windows: spawn detached + poll /health. Never capture stdout — the detached
@@ -218,7 +247,7 @@ async fn start_engine() -> Result<String, String> {
     #[cfg(windows)]
     {
         spawn_lmforge_detached(&lmforge_bin, &["start"])?;
-        return if wait_for_health(true, std::time::Duration::from_secs(60)).await {
+        return if wait_for_health(&engine, true, Duration::from_secs(60)).await {
             Ok("LMForge daemon started.".to_string())
         } else {
             Err(
@@ -253,7 +282,8 @@ async fn start_engine() -> Result<String, String> {
 /// avoid KeepAlive / `Restart=always` respawn races. Otherwise falls back to
 /// `lmforge stop` + `lmforge start` (foreground mode).
 #[tauri::command]
-async fn restart_engine() -> Result<String, String> {
+#[cfg_attr(not(windows), allow(unused_variables))]
+async fn restart_engine(engine: Engine<'_>) -> Result<String, String> {
     let lmforge_bin = find_lmforge_binary();
 
     // Windows: explicit stop → wait DOWN → start → wait UP, all via detached
@@ -265,9 +295,9 @@ async fn restart_engine() -> Result<String, String> {
     {
         spawn_lmforge_detached(&lmforge_bin, &["stop"])?;
         // Confirm the old daemon released the port before starting a new one.
-        wait_for_health(false, std::time::Duration::from_secs(15)).await;
+        wait_for_health(&engine, false, Duration::from_secs(15)).await;
         spawn_lmforge_detached(&lmforge_bin, &["start"])?;
-        return if wait_for_health(true, std::time::Duration::from_secs(60)).await {
+        return if wait_for_health(&engine, true, Duration::from_secs(60)).await {
             Ok("LMForge daemon restarted.".to_string())
         } else {
             Err("Daemon did not become reachable within 60s after restart. Check %USERPROFILE%\\.lmforge\\logs.".to_string())
@@ -293,7 +323,7 @@ async fn restart_engine() -> Result<String, String> {
 
         // Foreground mode: graceful stop + start.
         let _ = lmforge_command(&lmforge_bin).arg("stop").output().await;
-        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        tokio::time::sleep(Duration::from_millis(1200)).await;
 
         let output = lmforge_command(&lmforge_bin)
             .arg("start")
@@ -315,7 +345,8 @@ async fn restart_engine() -> Result<String, String> {
 /// Tauri command: restart the LMForge service via the native service manager.
 /// Requires the service to be installed; returns an error otherwise.
 #[tauri::command]
-async fn restart_service() -> Result<String, String> {
+#[cfg_attr(not(windows), allow(unused_variables))]
+async fn restart_service(engine: Engine<'_>) -> Result<String, String> {
     let lmforge_bin = find_lmforge_binary();
 
     // Windows: same detached-spawn + health-poll strategy as restart_engine.
@@ -324,9 +355,9 @@ async fn restart_service() -> Result<String, String> {
     #[cfg(windows)]
     {
         spawn_lmforge_detached(&lmforge_bin, &["service", "stop"])?;
-        wait_for_health(false, std::time::Duration::from_secs(15)).await;
+        wait_for_health(&engine, false, Duration::from_secs(15)).await;
         spawn_lmforge_detached(&lmforge_bin, &["service", "start"])?;
-        return if wait_for_health(true, std::time::Duration::from_secs(60)).await {
+        return if wait_for_health(&engine, true, Duration::from_secs(60)).await {
             Ok("LMForge service restarted.".to_string())
         } else {
             Err("Daemon did not become reachable within 60s after restart. Check %USERPROFILE%\\.lmforge\\logs.".to_string())
@@ -402,18 +433,16 @@ async fn is_service_installed(lmforge_bin: &str) -> bool {
 /// Tauri command: stop the LMForge engine via the shutdown API.
 /// Only called from the explicit "Stop Engine" tray menu item.
 #[tauri::command]
-async fn stop_engine() -> Result<(), String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .unwrap_or_default();
-
-    client
-        .post("http://127.0.0.1:11430/lf/shutdown")
-        .send()
-        .await
-        .map_err(|e| format!("Failed to reach daemon: {e}"))?;
-
+async fn stop_engine(engine: Engine<'_>) -> Result<(), String> {
+    let shutdown = engine.own_request(
+        reqwest::Method::POST,
+        "/lf/shutdown",
+        Duration::from_secs(5),
+    );
+    let status = shutdown.await?.status();
+    if !status.is_success() {
+        return Err(format!("The engine refused to stop: {status}"));
+    }
     Ok(())
 }
 
@@ -457,4 +486,46 @@ fn find_lmforge_binary() -> String {
     }
 
     bin_name.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_client::tests::{answer, engine};
+
+    fn response(status: &str, body: &str) -> String {
+        let length = body.len();
+        format!("HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}")
+    }
+
+    /// What the app sees of an engine that is healthy and answers `/lf/status` like this.
+    async fn seen_with(status: &str, body: &str) -> Seen {
+        let (listener, client) = engine().await;
+        let (seen, ()) = tokio::join!(look(&client), async {
+            answer(&listener, &response("200 OK", "{}")).await;
+            let request = answer(&listener, &response(status, body)).await;
+            assert!(request.starts_with("GET /lf/status "));
+        });
+        seen
+    }
+
+    #[tokio::test]
+    async fn a_refusal_or_failure_is_not_taken_for_a_status() {
+        let error = r#"{"error":{"code":"missing_or_invalid_api_key"}}"#;
+        assert_eq!(seen_with("401 Unauthorized", error).await, Seen::Refused);
+        assert_eq!(seen_with("500 Oops", error).await, Seen::NoStatus);
+        assert_eq!(seen_with("200 OK", "not json").await, Seen::NoStatus);
+        assert_eq!(
+            seen_with("200 OK", r#"{"overall_status":"ready"}"#).await,
+            Seen::Status(serde_json::json!({ "overall_status": "ready" }))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_engine_that_is_not_healthy_counts_as_unreachable() {
+        let (listener, client) = engine().await;
+        let loading = response("503 Service Unavailable", "{}");
+        let (seen, _) = tokio::join!(look(&client), answer(&listener, &loading));
+        assert_eq!(seen, Seen::Unreachable);
+    }
 }

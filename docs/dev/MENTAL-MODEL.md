@@ -89,7 +89,7 @@ flowchart LR
 |---|---|---|
 | Clients → daemon | HTTP/JSON on `127.0.0.1:11430` by default; `bind_address` widens it | one stable API regardless of engine; who may call what: §3 Security |
 | Daemon → engines | HTTP to child processes on loopback ports (`base_engine_port` = API port + 1, `src/engine/process_pool.rs`) | engines keep their own servers; the daemon proxies and supervises instead of linking them |
-| Daemon → UI (live state) | SSE `GET /lf/status/stream` in the browser, read with `fetch` so that it can carry the key; the Tauri shell polls and re-emits as `lf:status` events | push for state changes, poll only for liveness |
+| Daemon → UI (live state) | SSE `GET /lf/status/stream` in the browser, read with `fetch` so that it can carry the key; the Tauri shell polls and re-emits as `lf:status` events (`watch_status` in `ui/src-tauri/src/lib.rs`) | push for state changes, poll only for liveness |
 | Daemon → HF / GitHub / R2 | HTTPS downloads. Engine artifacts are sha256-verified against pins compiled into the binary (`data/engines/llamacpp/`); LFS weight files against the sha256 Hugging Face publishes (`src/model/downloader.rs`) | reproducible engine installs; a changed artifact must get a new name (§9) |
 
 Rule of thumb: requests go client → daemon → engine over HTTP; state changes travel back by broadcast (SSE or
@@ -115,7 +115,7 @@ lmforge/
 ├── ui/                      desktop UI and dashboard; the latter ends up inside the binary (feature `dashboard`)
 │   ├── src/                 SvelteKit SPA; `build` → build/ for the desktop app, `build:web` → build-web/ for the daemon's /ui
 │   ├── e2e/                 Playwright tests of /ui against real daemons, local and remote
-│   └── src-tauri/           Tauri 2 shell: tray, polling, service commands (HTTP client only)
+│   └── src-tauri/           Tauri 2 shell: HTTP client for the page, status poll and tray, service commands
 ├── gpu_probe/               Swift GPU probe compiled by build.rs on macOS
 ├── scripts/                 install/uninstall (sh + ps1), lmforge.sh/ps1 dev menus
 │   ├── llamacpp-cuda/       CUDA bundle build, publish to R2, manifest update
@@ -380,6 +380,55 @@ sequenceDiagram
 **Demo.** Start a daemon with `LMFORGE_API_KEY=demo` and `bind_address = "0.0.0.0"`, open `/ui` from another machine, and
 save a setting. On one machine: `npm run test:e2e` in `ui/`, which gives the daemon a second host name.
 
+### Ask the daemon from the desktop app
+
+**Trigger:** any request of a page that runs in the desktop app. The page never opens a connection to the daemon itself;
+the app's Rust side does, so that keys can stay out of the page
+([ADR-012](../architecture/ADR-012-ui-remote-connections.md)).
+
+```mermaid
+sequenceDiagram
+    participant P as Page (request())
+    participant T as desktop.ts
+    participant R as EngineClient (Rust)
+    participant D as Daemon
+    P->>T: engineFetch(path, init, key)
+    T->>R: engine_request(path, …) with a channel
+    R->>D: address + path, Bearer key
+    D-->>R: status, headers
+    R-->>T: status, headers
+    T-->>P: Response whose body is a stream
+    loop as it arrives
+        D-->>R: part of the body
+        R-->>T: channel: raw bytes
+    end
+    R-->>T: channel: {"error": null} or the reason
+```
+
+1. `send()` in `http.ts` is the only place that chooses between `fetch` and `engineFetch`. Everything above it, the key
+   dialog included, is the same in the browser and in the app.
+2. A request is known by the id of its channel. Aborting it, or cancelling its body, sends `cancel_request`, which closes
+   the connection; the daemon stops generating.
+3. When the page loads again, all its requests are cancelled. Without that, a followed log would stay open for good.
+4. A connection that breaks ends the body with an error, not with a normal end.
+5. `watch_status` looks at `/health` and `/lf/status` every 2 s, with the key the page last accepted, and shows the
+   result in the page and in the tray. Three failures in a row mean offline.
+
+| File | Role |
+|---|---|
+| `ui/src/lib/desktop.ts` | the page's half: a `fetch` made of a command and a channel |
+| `ui/src-tauri/src/engine_client.rs` | the app's half: address, key, timeouts, cancelling |
+| `ui/src-tauri/src/lib.rs` | commands, `watch_status`, start and stop of the local daemon |
+| `ui/src-tauri/src/tray.rs` | icon and tooltip for what the last look found |
+
+| When things go wrong | Cause | Fix |
+|---|---|---|
+| Tray says "Access refused" | the daemon runs, but gives its status only with a key | enter the key in the app |
+| "error sending request … : …" in the page | the daemon cannot be reached; the last part names the reason | `lmforge status` on that machine |
+| A request ends after 15 minutes of silence | read timeout of the app | look for the request in `lmforge logs`; the longest silence in normal work is the load of a large model |
+
+**Demo.** `npm run tauri dev` in `ui/` with a daemon on this machine; stop a chat halfway and watch `lmforge logs -f`.
+
 ## 5. Data and contracts
 
 ### Model folders
@@ -456,6 +505,10 @@ finds it there.
 | The dashboard works with the API key and asks for the admin key when a change needs it | `the API key opens the page, and a change then asks for the admin key` (`ui/e2e/remote.spec.ts`) |
 | The dashboard never stores the key or puts it in a URL, and never sends it to Hugging Face | `the key fills in what was refused, and is gone after a reload` (`ui/e2e/remote.spec.ts`), `never goes to Hugging Face` (`ui/src/lib/http.test.ts`) |
 | The dashboard's status stream recovers from a lost or silent connection | `ui/src/lib/sse.test.ts` |
+| In the desktop app a stream arrives in order and while it is written, and a lost connection is an error | `a_stream_arrives_in_order_and_while_it_is_still_being_written`, `a_connection_lost_in_the_middle_is_an_error_and_not_the_end` (`engine_client.rs`), `ui/src/lib/desktop.test.ts` |
+| Stopping a chat or leaving a page closes the connection to the daemon | `cancelling_closes_the_connection`, `a_page_that_is_gone_cancels_a_request_that_has_no_answer_yet` (`engine_client.rs`) |
+| The page of the desktop app cannot send the key to another host | `a_path_cannot_name_another_host`, `a_redirect_is_not_followed` (`engine_client.rs`) |
+| The tray counts the loaded models, and a refusal is not taken for a status | `the_tooltip_counts_the_loaded_models` (`tray.rs`), `a_refusal_or_failure_is_not_taken_for_a_status` (`ui/src-tauri/src/lib.rs`) |
 | Other sites cannot put the dashboard in a frame; a missing script is a 404, not a page | `a_folder_serves_the_dashboard`, `the_binary_serves_the_dashboard` |
 | Every install has the dashboard, from the binary alone | step "dashboard" in `scripts/util/e2e-core.{sh,ps1}`; the E2E workflow deletes the bundle folder first |
 | After an upgrade the browser shows the new dashboard | `an_unchanged_file_is_not_sent_again` (every page is checked by `ETag`; only files with a hash in their name are kept) |
@@ -478,6 +531,7 @@ finds it there.
 | The Linux user service starts at boot via systemd linger, enabled without sudo when polkit allows | [ADR-010](../architecture/ADR-010-linux-service-starts-at-boot.md) |
 | Routes have authorization tiers; `Origin` and `Host` are checked; access settings change only in the file | [ADR-011](../architecture/ADR-011-api-authorization-tiers.md) |
 | The browser dashboard talks to the daemon that served it and keeps the API key in memory only | [ADR-012](../architecture/ADR-012-ui-remote-connections.md) |
+| Requests of the desktop app go through its Rust side | [ADR-012, amendment](../architecture/ADR-012-ui-remote-connections.md#amendment-the-desktop-app-2026-12-28) |
 | The dashboard is compiled into release binaries, behind a cargo feature | [ADR-013](../architecture/ADR-013-dashboard-in-the-binary.md) |
 | An optional admin key; `api_key` then only runs models | [ADR-014](../architecture/ADR-014-scoped-api-keys.md) |
 | Memory limits lower what admission sees as free, for llama.cpp only | [ADR-015](../architecture/ADR-015-memory-limits.md) |
@@ -501,6 +555,7 @@ finds it there.
 | `/ui` is a blank page | SvelteKit writes absolute URLs into a single-page bundle, so one built for the desktop app asks the daemon for `/_app/…` | build with `npm run build:web`; the daemon warns at startup about the wrong bundle. In UI code, wrap links in `resolve()` and static files in `asset()` from `$app/paths`, and compare `page.route.id`, not the URL |
 | `/ui` answers 404 | the daemon was built without the feature `dashboard` and finds no `ui/build-web` in its checkout, or `LMFORGE_UI_DIR` is set but empty; the startup log says so | `npm run build:web` in `ui/`, then `cargo build --features dashboard` |
 | UI code works on `localhost` and fails from another machine | a page opened as `http://<address>` is not a secure context: `crypto.randomUUID`, `navigator.clipboard` and others do not exist there | avoid them or fall back; the remote browser tests run on such a page |
+| `cargo test` and `cargo clippy` say nothing about the desktop app | the workspace has two members, and without `-p` cargo takes only the root one | add `-p lmforge-ui`; CI does so in the job "Desktop app" |
 | Two quantizations of one GGUF repo answer the same | up to v0.3.0 they were pulled into one folder, and the largest file in it is loaded (§5) | `lmforge models unload`, then `lmforge models scan`; `start` and `doctor` name the folders |
 | A name that stood for a shared folder (`qwen3-0.6b-gguf`) is unknown after a scan | the folder is gone; each quantization has its own | use the shortcut or the name of the new folder |
 | A test writes to the developer's real `~/.lmforge` | code that builds an `LmForgeConfig` without `config_path` falls back to the default file, so `save()` lands there | point `LMFORGE_CONFIG` and `LMFORGE_DATA_DIR` at a temp dir in every test binary that can reach `save()`, as `tests/access_control.rs` and `tests/storage_apply.rs` do |
@@ -514,6 +569,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-28 | PR-07a | Requests of the desktop app go through its Rust side; page status and tray come from one poll, the tray counts loaded models; CI lints and tests the desktop app on Linux and Windows |
 | 2026-12-27 | PR-08b | Each GGUF quantization is pulled into its own folder; `models scan` separates the ones that share a folder, `start` and `doctor` name them; measured GPU memory is kept per weights file |
 | 2026-12-27 | PR-08a | Memory limits, `log_level` and `RUST_LOG` work; five settings without effect and `lmforge.yaml` are gone; the RAM total is read live; `doctor` and `engine list` name the llama.cpp build that runs; `models scan` restores shortcuts and removing a model keeps files that another one uses |
 | 2026-12-27 | PR-08 | An optional `admin_key`: with it, `api_key` runs models but no longer manages the daemon; `config.toml` is readable by its owner only |
