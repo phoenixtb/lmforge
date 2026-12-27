@@ -380,6 +380,32 @@ sequenceDiagram
 **Demo.** Start a daemon with `LMFORGE_API_KEY=demo` and `bind_address = "0.0.0.0"`, open `/ui` from another machine, and
 save a setting. On one machine: `npm run test:e2e` in `ui/`, which gives the daemon a second host name.
 
+## 5. Data and contracts
+
+### Model folders
+
+An installed model is a folder in `models_dir` and an entry in `<data_dir>/models.json`, which holds the path of the folder relative to
+`models_dir`. No entry holds a file name: the engine and everything that reads a model (size, MTP, reranker head, KV geometry) take the
+largest weights file of the folder. A folder must therefore hold one quantization.
+
+| Folder | Holds |
+|---|---|
+| `<repo>-<quantization>`, e.g. `qwen3-0.6b-gguf-ud-q4_k_xl` | a GGUF pull; the quantization is read from the name of the chosen file, so two shortcuts that choose the same file share it |
+| `<repo>` | MLX and safetensors, which have one quantization per repo; a GGUF file whose name has no known quantization; every GGUF pull up to v0.3.0 |
+| `<repo>-<revision>` | a pull of `repo@revision` |
+
+A model in an old folder stays there until `lmforge models scan` finds other quantizations next to it. Nothing else moves files, because
+`models_dir` can be shared between machines, and the others need a scan afterwards.
+
+| File | Role |
+|---|---|
+| `src/model/resolver.rs` | quantization of a file name, folder names, the catalog shortcut of a folder |
+| `src/model/folders.rs` | `PullTarget`: folder and files of a pull, for the CLI and the daemon; `mixed` and `separate`: which files have to move, and moving them |
+| `src/cli/models.rs` | the scan: asks the daemon what is loaded, separates, rebuilds the index; the notice of `start` and `doctor` |
+
+The weights are renamed before the index is saved, so an interruption leaves an entry whose file is in the sibling folder. The next scan
+finds it there.
+
 ## 7. What proves what
 
 | Claim | Proof |
@@ -404,6 +430,9 @@ save a setting. On one machine: `npm run test:e2e` in `ui/`, which gives the dae
 | Admission works with the RAM the machine has now | `grown_ram_replaces_the_recorded_total_and_leaves_the_gpu_alone` |
 | The reported llama.cpp build is the one that runs | `a_build_is_named_by_its_libraries`, `the_installed_portable_build_is_the_active_one`, `a_portable_build_counts_as_installed_under_its_own_name` |
 | Removing one quantization does not delete the files of another | `removing_one_quantization_keeps_the_files_of_the_other`, `deleting_a_model_keeps_files_that_another_one_uses` |
+| Quantizations of a GGUF repo never share a folder, for every catalog shortcut | `quantizations_of_a_repo_never_share_a_folder` |
+| Models pulled before that keep working without a download or a move | `a_model_in_the_old_folder_stays_there`, `an_installed_model_is_not_joined_by_a_file_that_the_repo_chooses_now` |
+| Separating a folder loses nothing, also when it is interrupted, and leaves loaded models alone | `each_quantization_gets_its_own_folder_and_a_copy_of_the_projector`, `an_interrupted_separation_is_completed`, `a_failed_move_changes_nothing`, `scan_does_not_separate_what_the_daemon_has_loaded_or_may_have` |
 | `models scan` gives a pulled model its shortcut back and does not guess | `scan_gives_a_pulled_model_its_shortcut_back`, `a_folder_that_two_shortcuts_fit_is_not_guessed` |
 | `init` never changes an existing config unless `--data-dir` names another directory | `init_leaves_an_existing_config_byte_for_byte`, `leaves_an_existing_config_byte_for_byte`, `a_data_dir_is_stored_in_an_existing_config_without_losing_its_settings` |
 | The config template lists every setting with its real default | `default_config_template_documents_every_setting_with_its_default`, `default_config_template_parses_to_the_built_in_defaults` |
@@ -472,7 +501,8 @@ save a setting. On one machine: `npm run test:e2e` in `ui/`, which gives the dae
 | `/ui` is a blank page | SvelteKit writes absolute URLs into a single-page bundle, so one built for the desktop app asks the daemon for `/_app/…` | build with `npm run build:web`; the daemon warns at startup about the wrong bundle. In UI code, wrap links in `resolve()` and static files in `asset()` from `$app/paths`, and compare `page.route.id`, not the URL |
 | `/ui` answers 404 | the daemon was built without the feature `dashboard` and finds no `ui/build-web` in its checkout, or `LMFORGE_UI_DIR` is set but empty; the startup log says so | `npm run build:web` in `ui/`, then `cargo build --features dashboard` |
 | UI code works on `localhost` and fails from another machine | a page opened as `http://<address>` is not a secure context: `crypto.randomUUID`, `navigator.clipboard` and others do not exist there | avoid them or fall back; the remote browser tests run on such a page |
-| Two quantizations of one GGUF repo answer the same | they share one folder, named after the repo, and the largest file in it is loaded | install one of them; `models scan` names the folder after the file that is loaded |
+| Two quantizations of one GGUF repo answer the same | up to v0.3.0 they were pulled into one folder, and the largest file in it is loaded (§5) | `lmforge models unload`, then `lmforge models scan`; `start` and `doctor` name the folders |
+| A name that stood for a shared folder (`qwen3-0.6b-gguf`) is unknown after a scan | the folder is gone; each quantization has its own | use the shortcut or the name of the new folder |
 | A test writes to the developer's real `~/.lmforge` | code that builds an `LmForgeConfig` without `config_path` falls back to the default file, so `save()` lands there | point `LMFORGE_CONFIG` and `LMFORGE_DATA_DIR` at a temp dir in every test binary that can reach `save()`, as `tests/access_control.rs` and `tests/storage_apply.rs` do |
 | A PID file names a process that is not LMForge's | PID files survive a crash or power cut and PIDs are reused; services started at boot get nearly the same PIDs every time, so the file can even name the new daemon itself | never kill on a PID file alone: `util::pid_file::owned_process` also requires that it is another process, older than the file, with a command line of this instance |
 | A Homebrew formula prompt aborts `lmforge init` on macOS | `brew install` runs with a closed stdin, and oMLX ≥ 0.8 asks whether to skip its custom kernels | answer reviewed prompts per engine with `brew_install_answer` in `data/engines.toml`; never answer blindly |
@@ -484,6 +514,7 @@ save a setting. On one machine: `npm run test:e2e` in `ui/`, which gives the dae
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-27 | PR-08b | Each GGUF quantization is pulled into its own folder; `models scan` separates the ones that share a folder, `start` and `doctor` name them; measured GPU memory is kept per weights file |
 | 2026-12-27 | PR-08a | Memory limits, `log_level` and `RUST_LOG` work; five settings without effect and `lmforge.yaml` are gone; the RAM total is read live; `doctor` and `engine list` name the llama.cpp build that runs; `models scan` restores shortcuts and removing a model keeps files that another one uses |
 | 2026-12-27 | PR-08 | An optional `admin_key`: with it, `api_key` runs models but no longer manages the daemon; `config.toml` is readable by its owner only |
 | 2026-12-27 | PR-06a | The dashboard is part of the binary, so every install serves `/ui`; an empty `LMFORGE_UI_DIR` turns it off |
