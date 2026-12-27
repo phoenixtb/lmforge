@@ -98,7 +98,8 @@ fn build_router(data_dir: PathBuf, engine_port: u16) -> axum::Router {
         )),
         models_dir: data_dir.join("models"),
         data_dir,
-        api_key: None,
+        api_key_set: false,
+        admin_key_set: false,
         bind_address: "127.0.0.1:11430".to_string(),
         config: Arc::new(RwLock::new(lmforge::config::LmForgeConfig::default())),
         command_tx: cmd_tx,
@@ -109,7 +110,7 @@ fn build_router(data_dir: PathBuf, engine_port: u16) -> axum::Router {
         migration_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
     let auth_policy = Arc::new(lmforge::server::auth::AuthPolicy::from_config(
-        None,
+        lmforge::server::auth::Keys::default(),
         &toml::from_str("unsafe_disable_auth = true").unwrap(),
     ));
     let concurrency = lmforge::server::concurrency::ConcurrencyLimit::new(0, 0);

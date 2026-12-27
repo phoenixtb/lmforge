@@ -63,12 +63,18 @@ pub async fn run(
         .or_else(|| std::env::var("LMFORGE_BIND").ok().filter(|s| !s.is_empty()))
         .unwrap_or_else(|| config.bind_address.clone());
     let api_port = port.unwrap_or(config.port);
-    // Same precedence model for the bearer token. CLI has no flag for it
+    // Same precedence model for the keys. CLI has no flag for them
     // (security: no shell history), so this is env > config.
-    let resolved_api_key = std::env::var("LMFORGE_API_KEY")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .or_else(|| config.api_key.clone().filter(|s| !s.is_empty()));
+    let env_or = |name: &str, configured: &Option<String>| {
+        std::env::var(name)
+            .ok()
+            .filter(|key| !key.trim().is_empty())
+            .or_else(|| configured.clone())
+    };
+    let keys = crate::server::auth::Keys::new(
+        env_or("LMFORGE_API_KEY", &config.api_key),
+        env_or("LMFORGE_ADMIN_KEY", &config.admin_key),
+    );
     let engine_port = resolve_engine_port(api_port)?;
     let data_dir = config.data_dir();
     let models_dir = config.models_dir();
@@ -266,7 +272,8 @@ pub async fn run(
         adapter: shared_adapter,
         data_dir: data_dir.clone(),
         models_dir: models_dir.clone(),
-        api_key: resolved_api_key.clone(),
+        api_key_set: keys.has_api_key(),
+        admin_key_set: keys.has_admin_key(),
         bind_address: bind_addr.clone(),
         config: std::sync::Arc::new(tokio::sync::RwLock::new(config.clone())),
         command_tx: cmd_tx.clone(),
@@ -283,10 +290,17 @@ pub async fn run(
 
     // Build auth policy + emit a startup warning when the daemon is exposed
     // beyond loopback without any auth coverage.
-    let auth_policy = std::sync::Arc::new(crate::server::auth::AuthPolicy::from_config(
-        resolved_api_key.clone(),
-        config,
-    ));
+    let has_any_key = keys.has_api_key() || keys.has_admin_key();
+    if keys.are_equal() {
+        warn!(
+            "admin_key and api_key are the same, so whoever has the API key can manage the daemon. \
+             Give admin_key another value."
+        );
+    } else if keys.has_admin_key() {
+        info!("admin_key is set: api_key runs models, only admin_key manages the daemon");
+    }
+    let auth_policy =
+        std::sync::Arc::new(crate::server::auth::AuthPolicy::from_config(keys, config));
     if config.unsafe_disable_auth {
         warn!(
             "unsafe_disable_auth is true — every request is allowed unauthenticated. \
@@ -295,10 +309,7 @@ pub async fn run(
         println!(
             "⚠ unsafe_disable_auth=true — daemon is fully open. Disable in config.toml for any non-dev use."
         );
-    } else if !is_loopback_bind(&bind_addr)
-        && resolved_api_key.is_none()
-        && config.trusted_networks.is_empty()
-    {
+    } else if !is_loopback_bind(&bind_addr) && !has_any_key && config.trusted_networks.is_empty() {
         // No coverage at all: bind public, no token, no allowlist. By default
         // we just warn (every request will 401, daemon stays up). Opt-in
         // strict mode via env refuses startup so misconfigured prod boxes

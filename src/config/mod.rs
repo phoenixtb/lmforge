@@ -29,8 +29,13 @@ pub struct LmForgeConfig {
     pub default_chat_model: String,
     #[serde(default)]
     pub default_embed_model: String,
+    /// Key for clients outside `trusted_networks`. Also manages the daemon,
+    /// unless `admin_key` is set.
     #[serde(default)]
     pub api_key: Option<String>,
+    /// Key that manages the daemon. When set, `api_key` only runs models.
+    #[serde(default)]
+    pub admin_key: Option<String>,
     #[serde(default)]
     pub catalogs_dir: Option<String>,
 
@@ -55,7 +60,7 @@ pub struct LmForgeConfig {
     #[serde(default = "default_trusted_networks")]
     pub trusted_networks: Vec<String>,
 
-    /// CIDR ranges that may also manage the daemon without the `api_key`:
+    /// CIDR ranges that may also manage the daemon without a key:
     /// change settings, pull, switch and delete models, read logs. Applies
     /// within `trusted_networks`. Defaults to this machine.
     #[serde(default = "default_management_networks")]
@@ -68,7 +73,7 @@ pub struct LmForgeConfig {
 
     /// Host names the daemon is reached by, in addition to IP addresses, this
     /// machine's name and names that only exist locally. Guards against DNS
-    /// rebinding; requests with the `api_key` are not checked.
+    /// rebinding; requests with a valid key are not checked.
     #[serde(default)]
     pub allowed_hosts: Vec<String>,
 
@@ -300,6 +305,7 @@ impl Default for LmForgeConfig {
             default_chat_model: String::new(),
             default_embed_model: String::new(),
             api_key: None,
+            admin_key: None,
             catalogs_dir: None,
             data_dir: None,
             models_dir: None,
@@ -505,6 +511,7 @@ fn merge_config(base: LmForgeConfig, overlay: LmForgeConfig) -> LmForgeConfig {
             overlay.default_embed_model
         },
         api_key: overlay.api_key.or(base.api_key),
+        admin_key: overlay.admin_key.or(base.admin_key),
         catalogs_dir: overlay.catalogs_dir.or(base.catalogs_dir),
         data_dir: overlay.data_dir.or(base.data_dir),
         models_dir: overlay.models_dir.or(base.models_dir),
