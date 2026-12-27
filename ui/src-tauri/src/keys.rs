@@ -143,6 +143,27 @@ mod tests {
         assert_eq!(keys.get("http://a:1"), None);
     }
 
+    /// Needs a real key store: CI runs it on Windows, where every logged-in user has one.
+    #[test]
+    #[ignore = "writes to the key store of this computer"]
+    fn the_store_of_the_operating_system_keeps_a_key_until_it_is_deleted() {
+        let app = || {
+            Keys::new(SystemStore {
+                service: "com.lmforge.app.unit-test".into(),
+            })
+        };
+        let address = format!("http://test-{}:1", std::process::id());
+        assert_eq!(app().get(&address), None);
+        app().set(&address, "first").unwrap();
+        app().set(&address, "k\u{e4}y-2").unwrap();
+        // A new `Keys` each time, so that nothing comes from memory.
+        assert_eq!(app().get(&address).as_deref(), Some("k\u{e4}y-2"));
+        assert_eq!(app().get("http://other:1"), None);
+        app().delete(&address).unwrap();
+        assert_eq!(app().get(&address), None);
+        app().delete(&address).unwrap();
+    }
+
     #[test]
     fn without_a_store_a_key_lasts_until_the_app_closes() {
         let fake = Arc::new(Fake::default());
