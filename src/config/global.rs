@@ -41,7 +41,7 @@ pub fn write_default_if_absent(path: &Path, pins: &[(&str, &str)]) -> Result<boo
     }
     // `create_new` makes "absent" atomic: a concurrent init or a file the user
     // just created is never overwritten.
-    let mut file = match std::fs::File::create_new(path) {
+    let mut file = match owner_only().create_new(true).open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
         Err(e) => {
@@ -56,6 +56,24 @@ pub fn write_default_if_absent(path: &Path, pins: &[(&str, &str)]) -> Result<boo
         return Err(e).with_context(|| format!("Failed to write config file: {}", path.display()));
     }
     Ok(true)
+}
+
+/// Options for a file only its owner can read: the config may hold keys. On
+/// Windows the user's profile folder already keeps other users out.
+fn owner_only() -> std::fs::OpenOptions {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+}
+
+fn write_owner_only(path: &Path, content: &str) -> std::io::Result<()> {
+    let mut file = owner_only().create(true).truncate(true).open(path)?;
+    // The mode above does not apply to a file left behind by an earlier save.
+    #[cfg(unix)]
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    file.write_all(content.as_bytes())
 }
 
 /// Replace the commented `#key = …` line of the template by an active one.
@@ -75,7 +93,7 @@ pub fn save(path: &Path, config: &LmForgeConfig) -> Result<()> {
 
     // Atomic write: write to temp file then rename
     let temp_path = path.with_extension("toml.tmp");
-    std::fs::write(&temp_path, &content)
+    write_owner_only(&temp_path, &content)
         .with_context(|| format!("Failed to write temp config: {}", temp_path.display()))?;
     std::fs::rename(&temp_path, path)
         .with_context(|| format!("Failed to rename config file: {}", path.display()))?;
@@ -151,6 +169,26 @@ mod tests {
         assert!(write_default_if_absent(&path, &[]).unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), DEFAULT_CONFIG);
         assert_eq!(json(&load(&path).unwrap()), json(&LmForgeConfig::default()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_file_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let created = dir.path().join("created.toml");
+        write_default_if_absent(&created, &[]).unwrap();
+        assert_eq!(mode(&created), 0o600);
+
+        let saved = dir.path().join("saved.toml");
+        for existing in [&saved, &saved.with_extension("toml.tmp")] {
+            std::fs::write(existing, "port = 9000").unwrap();
+            std::fs::set_permissions(existing, PermissionsExt::from_mode(0o644)).unwrap();
+        }
+        save(&saved, &LmForgeConfig::default()).unwrap();
+        assert_eq!(mode(&saved), 0o600);
+        assert_eq!(load(&saved).unwrap().port, LmForgeConfig::default().port);
     }
 
     #[test]
