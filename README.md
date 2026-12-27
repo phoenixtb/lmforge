@@ -323,7 +323,7 @@ lmforge <command> [options]
 | `lmforge catalog --search <keyword>` | Search the catalog |
 | `lmforge models list` | List installed models with sizes and capabilities |
 | `lmforge models remove <name>` | Remove a model from disk. Its files stay while another quantization in the same folder is installed |
-| `lmforge models scan [--prune]` | Rebuild the model list from the folders on disk |
+| `lmforge models scan [--prune]` | Rebuild the model list from the folders on disk, and give each quantization that shares a folder with another its own |
 | `lmforge models unload` | Unload active model from VRAM (keeps files) |
 | `lmforge logs` | View daemon logs |
 | `lmforge logs -f` | Tail logs continuously |
@@ -1539,6 +1539,22 @@ The index (`models.json`) stores per-model paths **relative to `models_dir`**
 points. On a freshly pointed VM, run `lmforge models scan` to (re)build the
 index from the weights already present on the volume. Models from the catalog
 get their shortcut back; others are named after their folder.
+
+#### Several quantizations of one model
+
+Each quantization has its own folder, such as `qwen3-0.6b-gguf-ud-q4_k_xl`.
+Up to v0.3.0, all GGUF quantizations of a repo were pulled into one folder, and
+every one of them ran the largest file in it. `lmforge start` and
+`lmforge doctor` name such folders. To separate them:
+
+```bash
+lmforge models unload   # files in use are not moved
+lmforge models scan
+```
+
+Nothing is downloaded or deleted, and models that have their folder to
+themselves stay where they are. If the folder is shared between machines,
+unload the models on all of them first, and run the scan on each.
 
 ---
 

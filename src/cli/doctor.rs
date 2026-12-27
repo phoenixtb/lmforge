@@ -30,6 +30,10 @@ pub async fn run(config: &LmForgeConfig) -> Result<()> {
     print_runtime_hints(&profile, active);
     print_service();
     print_reranker_heads(config);
+    if let Some(notice) = crate::cli::models::mixed_folders_notice(config) {
+        println!();
+        println!("⚠ {notice}");
+    }
     Ok(())
 }
 

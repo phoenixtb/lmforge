@@ -501,7 +501,9 @@ pub async fn pull_core(
 
     let data_dir = state.data_dir.clone();
     let models_dir = state.models_dir.clone();
-    let model_dir = models_dir.join(&resolved.dir_name);
+    let index = crate::model::index::ModelIndex::load(&data_dir, &models_dir).unwrap_or_default();
+    let target = crate::model::folders::PullTarget::new(&index, &models_dir, &resolved);
+    let model_dir = target.dir;
     let engine_id = state.engine_config.id.clone();
 
     // Inner channel: the downloader writes here. We tap every event to update the
@@ -509,7 +511,7 @@ pub async fn pull_core(
     let (dl_tx, mut dl_rx) = tokio::sync::mpsc::channel(100);
     let adapter = state.adapter.clone();
     let dl_repo = resolved.hf_repo.clone();
-    let dl_files = resolved.files.clone();
+    let dl_files = target.files;
     let dl_model_dir = model_dir.clone();
     let dl_data_dir = data_dir.clone();
     let dl_handle = tokio::spawn(async move {

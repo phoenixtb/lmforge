@@ -328,6 +328,20 @@ impl Default for LmForgeConfig {
 }
 
 impl LmForgeConfig {
+    /// `(api_key, admin_key)`: `LMFORGE_API_KEY` and `LMFORGE_ADMIN_KEY` from
+    /// the environment win over the file, and a blank key is none.
+    pub fn keys(&self) -> (Option<String>, Option<String>) {
+        let set = |key: &String| !key.trim().is_empty();
+        let key = |name: &str, configured: &Option<String>| {
+            let from_env = std::env::var(name).ok().filter(set);
+            from_env.or_else(|| configured.clone().filter(set))
+        };
+        (
+            key("LMFORGE_API_KEY", &self.api_key),
+            key("LMFORGE_ADMIN_KEY", &self.admin_key),
+        )
+    }
+
     /// Get the LMForge data directory path.
     ///
     /// Precedence: runtime `data_dir_path` override (CLI flag / env, set in

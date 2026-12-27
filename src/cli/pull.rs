@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 
 use crate::config::LmForgeConfig;
 use crate::engine::registry::EngineRegistry;
-use crate::model::{downloader, index, resolver};
+use crate::model::{downloader, folders::PullTarget, index, resolver};
 
 /// `lmforge pull <model> [--engine <id>] [--refresh]` — Download a model.
 ///
@@ -38,7 +38,11 @@ pub async fn run(
     let catalogs_dir = config.catalogs_dir();
     let resolved = resolver::resolve(model_input, &engine_format, &catalogs_dir).await?;
     println!("  ID:     {}", resolved.id);
-    println!("  Dir:    {}", resolved.dir_name);
+    let mut idx = index::ModelIndex::load(&data_dir, &models_dir)?;
+    let target = PullTarget::new(&idx, &models_dir, &resolved);
+    let model_dir = target.dir.clone();
+    let folder = model_dir.file_name().unwrap_or(model_dir.as_os_str());
+    println!("  Dir:    {}", folder.display());
     println!("  Repo:   {}", resolved.hf_repo);
     println!("  Format: {}", resolved.format);
     println!("  Files:  {}", resolved.files.len());
@@ -56,22 +60,20 @@ pub async fn run(
     }
 
     // Check if already downloaded
-    let model_dir = models_dir.join(&resolved.dir_name);
-    let mut idx = index::ModelIndex::load(&data_dir, &models_dir)?;
-
-    if let Some(existing) = idx.get(&resolved.id) {
+    if let Some(existing) = &target.installed {
         let existing_dir = std::path::PathBuf::from(&existing.path);
         // The catalog may now resolve this id to a different repo (e.g. the
         // 0.3.0 Qwen3-Reranker move) or another format: the install is then
         // not `model_dir`. Never backfill or re-stamp it as the new repo —
         // that downloads into a new dir while the index keeps the old one.
-        let installed_elsewhere =
-            existing_dir.file_name() != Some(std::ffi::OsStr::new(&resolved.dir_name));
+        let installed_elsewhere = target.from_another_repo;
 
         // VLM repos ship an mmproj sidecar alongside the main quant. Older
         // pulls only downloaded the backbone — backfill any resolved files
         // that are still missing on disk without forcing a full re-download.
-        if !installed_elsewhere && download_missing_files(&resolved, &model_dir).await? {
+        if !installed_elsewhere
+            && download_missing_files(&resolved.hf_repo, &target.files, &model_dir).await?
+        {
             let caps = detect_and_print_capabilities(
                 &model_dir,
                 &resolved.id,
@@ -81,7 +83,7 @@ pub async fn run(
             );
             let entry = index::ModelEntry {
                 id: resolved.id.clone(),
-                path: existing.path.clone(),
+                path: model_dir.to_string_lossy().to_string(),
                 format: resolved.format.to_string(),
                 engine: engine_format.clone(),
                 hf_repo: Some(resolved.hf_repo.clone()),
@@ -214,7 +216,7 @@ pub async fn run(
 
     let (tx, mut rx) = mpsc::channel(100);
     let hf_repo = resolved.hf_repo.clone();
-    let files = resolved.files.clone();
+    let files = target.files.clone();
     let model_dir_clone = model_dir.clone();
 
     let download_task = tokio::spawn(async move {
@@ -318,16 +320,13 @@ pub async fn run(
 /// Download any resolved files that are not yet present under `model_dir`.
 /// Returns `true` when at least one file was fetched (sidecar backfill).
 async fn download_missing_files(
-    resolved: &resolver::ResolvedModel,
+    hf_repo: &str,
+    files: &[String],
     model_dir: &std::path::Path,
 ) -> Result<bool> {
-    let missing: Vec<String> = resolved
-        .files
+    let missing: Vec<String> = files
         .iter()
-        .filter(|f| {
-            let name = f.rsplit('/').next().unwrap_or(f.as_str());
-            !model_dir.join(name).exists()
-        })
+        .filter(|f| !model_dir.join(f).exists())
         .cloned()
         .collect();
 
@@ -343,7 +342,7 @@ async fn download_missing_files(
         println!("    • {}", f);
     }
 
-    let bytes = downloader::download_model(&resolved.hf_repo, &missing, model_dir, None).await?;
+    let bytes = downloader::download_model(hf_repo, &missing, model_dir, None).await?;
     let size_mb = bytes / (1024 * 1024);
     println!("  ✓ Fetched {} MB of sidecar data", size_mb);
     Ok(true)

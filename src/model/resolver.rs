@@ -176,8 +176,14 @@ async fn resolve_hf_repo(
         .map(|f| f.to_string())
         .collect();
 
+    // Suffix the revision when set so `turboderp/Qwen3-8B-exl3@6.0bpw` lands
+    // at `qwen3-8b-exl3-6.0bpw` and two bpw variants of the same model don't
+    // collide on disk. GGUF quantizations are files of one repo: see
+    // `gguf_folder_name`.
+    let mut dir_name = folder_name(repo);
     let files = if format == ModelFormat::Gguf {
         let mut selected = select_gguf_files(&all_format_files, quant_hint);
+        dir_name = gguf_folder_name(repo, &selected);
         append_vlm_sidecars(
             &all_format_files,
             &mut selected,
@@ -188,11 +194,6 @@ async fn resolve_hf_repo(
     } else {
         all_format_files
     };
-
-    // Derive a friendly dir name. Suffix the revision when set so
-    // `turboderp/Qwen3-8B-exl3@6.0bpw` lands at `qwen3-8b-exl3-6.0bpw`
-    // and two bpw variants of the same model don't collide on disk.
-    let dir_name = folder_name(repo);
 
     debug!(
         repo = %repo_base,
@@ -219,7 +220,7 @@ async fn resolve_hf_repo(
 }
 
 /// Folder in the models directory for `repo` or `repo@revision`.
-fn folder_name(repo: &str) -> String {
+pub(crate) fn folder_name(repo: &str) -> String {
     let (repo, revision) = split_revision(repo);
     let base = repo.rsplit('/').next().unwrap_or(repo).to_lowercase();
     match revision {
@@ -228,30 +229,107 @@ fn folder_name(repo: &str) -> String {
     }
 }
 
+/// Folder for these weights of a GGUF repo. The engine loads the largest file
+/// of a folder, so each quantization has its own: `qwen3-0.6b-gguf-ud-q4_k_xl`.
+/// Weights of no known or of several quantizations go to the repo's folder.
+fn gguf_folder_name(repo: &str, weights: &[String]) -> String {
+    let folder = folder_name(repo);
+    match single_quantization(weights) {
+        Some(quantization) => quantization_folder(&folder, &quantization),
+        None => folder,
+    }
+}
+
+pub(crate) fn quantization_folder(folder: &str, quantization: &str) -> String {
+    format!("{folder}-{}", quantization.to_lowercase())
+}
+
+/// The quantization that all `weights` have, if it is one.
+pub(crate) fn single_quantization(weights: &[String]) -> Option<String> {
+    let first = quantization_of_file(weights.first()?)?;
+    weights
+        .iter()
+        .all(|file| quantization_of_file(file).as_ref() == Some(&first))
+        .then_some(first)
+}
+
+/// The quantization in a GGUF file name, in upper case: `Q8_0` for
+/// `Qwen3-0.6B-Q8_0.gguf`, `UD-Q4_K_XL` for Unsloth's dynamic ones.
+pub(crate) fn quantization_of_file(file: &str) -> Option<String> {
+    let name = gguf_basename(file).to_uppercase();
+    let parts: Vec<&str> = name.split(['-', '.']).collect();
+    if let Some(at) = parts.iter().rposition(|part| is_quantization(part)) {
+        let dynamic = at > 0 && parts[at - 1] == "UD";
+        let prefix = if dynamic { "UD-" } else { "" };
+        return Some(format!("{prefix}{}", parts[at]));
+    }
+    // Joined to the model's name in another way, as in `bge_m3_Q8_0.gguf`.
+    ["4bit", "5bit", "6bit", "8bit", "f16"]
+        .iter()
+        .flat_map(|hint| gguf_patterns_for_quant(hint))
+        .map(|pattern| pattern.to_uppercase())
+        .filter(|pattern| name.contains(pattern))
+        .max_by_key(String::len)
+}
+
+/// `Q4_K_M`, `IQ2_XXS`, `TQ1_0`, `MXFP4`, `BF16`, …
+fn is_quantization(part: &str) -> bool {
+    let numbered = |prefix: &str| {
+        part.strip_prefix(prefix).is_some_and(|rest| {
+            rest.starts_with(|c: char| c.is_ascii_digit())
+                && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    };
+    matches!(part, "F16" | "BF16" | "FP16" | "F32")
+        || ["Q", "IQ", "TQ", "MXFP"].into_iter().any(numbered)
+}
+
 /// The catalog entry that a model folder was pulled from, or `None` when none
 /// or more than one fits. `gguf_file` is the weights file that gets loaded; for
-/// a GGUF folder the quantization must match too, because all quantizations of a
-/// repo share one folder.
+/// a GGUF folder the quantization must match too, because it may hold several
+/// or be named after the repo alone.
 pub(crate) fn catalog_entry_of_folder(
     folder: &str,
     gguf_file: Option<&str>,
     catalogs_dir: Option<&std::path::Path>,
 ) -> Option<crate::model::catalog::CatalogEntry> {
-    let gguf_file = gguf_file.map(str::to_uppercase);
+    let weights: Vec<String> = gguf_file.map(str::to_string).into_iter().collect();
     let mut fitting = crate::model::catalog::list_for_ui_from_dir("", catalogs_dir)
         .into_iter()
-        .filter(|entry| folder_name(&entry.hf_repo) == folder)
-        .filter(|entry| match (&gguf_file, entry.format == "gguf") {
-            (Some(file), true) => extract_quant_hint(&entry.shortcut)
-                .map(gguf_patterns_for_quant)
-                .unwrap_or(DEFAULT_GGUF_PATTERNS)
-                .iter()
-                .any(|pattern| file.contains(&pattern.to_uppercase())),
-            (None, false) => true,
+        .filter(|entry| {
+            folder_name(&entry.hf_repo) == folder
+                || (gguf_file.is_some() && gguf_folder_name(&entry.hf_repo, &weights) == folder)
+        })
+        .filter(|entry| match (weights.is_empty(), entry.format == "gguf") {
+            (false, true) => !requested_gguf_files(&weights, &entry.shortcut).is_empty(),
+            (true, false) => true,
             _ => false,
         });
     let entry = fitting.next()?;
     fitting.next().is_none().then_some(entry)
+}
+
+/// The files among `weights` that a pull of `model_id` asks for, not counting
+/// what it falls back to when the repo has none of them.
+pub(crate) fn requested_gguf_files(weights: &[String], model_id: &str) -> Vec<String> {
+    first_matching(weights, requested_patterns(extract_quant_hint(model_id)))
+}
+
+fn requested_patterns(quant_hint: Option<&str>) -> &'static [&'static str] {
+    quant_hint
+        .map(gguf_patterns_for_quant)
+        .unwrap_or(DEFAULT_GGUF_PATTERNS)
+}
+
+/// The files whose names contain the first of `patterns` that any contains.
+fn first_matching(weights: &[String], patterns: &[&str]) -> Vec<String> {
+    let matching = |pattern: &&str| -> Vec<String> {
+        let pattern = pattern.to_uppercase();
+        let fits = |file: &&String| file.to_uppercase().contains(&pattern);
+        weights.iter().filter(fits).cloned().collect()
+    };
+    let mut found = patterns.iter().map(matching);
+    found.find(|files| !files.is_empty()).unwrap_or_default()
 }
 
 /// Split `"repo@revision"` into `("repo", Some("revision"))`. Plain
@@ -385,7 +463,7 @@ fn gguf_basename(path: &str) -> &str {
 }
 
 /// Multimodal projector sidecar shipped alongside VLM weights.
-fn is_mmproj_sidecar(filename: &str) -> bool {
+pub(crate) fn is_mmproj_sidecar(filename: &str) -> bool {
     gguf_basename(filename).starts_with("mmproj-")
 }
 
@@ -460,38 +538,19 @@ fn select_gguf_files(all_gguf: &[String], quant_hint: Option<&str>) -> Vec<Strin
         .cloned()
         .collect();
 
-    // Helper: find all files containing a case-insensitive pattern
-    let matches_pattern = |files: &[String], pat: &str| -> Vec<String> {
-        let pat_up = pat.to_uppercase();
-        files
-            .iter()
-            .filter(|f| f.to_uppercase().contains(&pat_up))
-            .cloned()
-            .collect()
-    };
-
-    // Determine which patterns to try first
-    let requested_patterns: &[&str] = quant_hint
-        .map(gguf_patterns_for_quant)
-        .unwrap_or(DEFAULT_GGUF_PATTERNS);
-
-    for &pat in requested_patterns {
-        let found = matches_pattern(&weights, pat);
-        if !found.is_empty() {
-            return found;
-        }
+    let found = first_matching(&weights, requested_patterns(quant_hint));
+    if !found.is_empty() {
+        return found;
     }
 
     // Requested quant not found → warn and fall back
     if let Some(q) = quant_hint {
         eprintln!("\n  ⚠  Quantization '{}' not available in this repo.", q);
         eprintln!("     Attempting fallback (Q4_K_S → Q4_K_M → Q8_0) …");
-        for &pat in &["Q4_K_S", "Q4_K_M", "Q8_0"] {
-            let found = matches_pattern(&weights, pat);
-            if !found.is_empty() {
-                eprintln!("     Using: {:?}", found);
-                return found;
-            }
+        let found = first_matching(&weights, &["Q4_K_S", "Q4_K_M", "Q8_0"]);
+        if !found.is_empty() {
+            eprintln!("     Using: {:?}", found);
+            return found;
         }
     }
 
@@ -576,11 +635,17 @@ mod tests {
             folder_name(&entry.hf_repo)
         };
         let qwen = folder("qwen3:0.6b:4bit");
-        assert_eq!(qwen, folder("qwen3:0.6b:8bit"), "one folder for both");
+        assert_eq!(qwen, folder("qwen3:0.6b:8bit"), "the old folder, for both");
         let named = shortcut(&qwen, Some("Qwen3-0.6B-UD-Q4_K_XL.gguf"));
         assert_eq!(named.as_deref(), Some("qwen3:0.6b:4bit"));
         let named = shortcut(&qwen, Some("Qwen3-0.6B-Q8_0.gguf"));
         assert_eq!(named.as_deref(), Some("qwen3:0.6b:8bit"));
+
+        let own = |quantization: &str| quantization_folder(&qwen, quantization);
+        let named = shortcut(&own("ud-q4_k_xl"), Some("Qwen3-0.6B-UD-Q4_K_XL.gguf"));
+        assert_eq!(named.as_deref(), Some("qwen3:0.6b:4bit"));
+        let other = shortcut(&own("ud-q4_k_xl"), Some("Qwen3-0.6B-Q8_0.gguf"));
+        assert_eq!(other, None, "the folder is for another quantization");
 
         assert_eq!(shortcut(&qwen, Some("Qwen3-0.6B-Q2_K.gguf")), None);
         assert_eq!(shortcut("my-own-model", Some("model-Q4_K_M.gguf")), None);
@@ -597,11 +662,16 @@ mod tests {
                 let quant = patterns.unwrap_or(DEFAULT_GGUF_PATTERNS).first();
                 format!("model-{}.gguf", quant.unwrap_or(&"unknown"))
             });
-            let folder = folder_name(&entry.hf_repo);
-            if let Some(found) = catalog_entry_of_folder(&folder, file.as_deref(), None) {
-                assert_eq!(found.shortcut, entry.shortcut);
-            } else {
-                panic!("{} ({}) is not found", entry.shortcut, entry.format);
+            let weights: Vec<String> = file.iter().cloned().collect();
+            for folder in [
+                folder_name(&entry.hf_repo),
+                gguf_folder_name(&entry.hf_repo, &weights),
+            ] {
+                if let Some(found) = catalog_entry_of_folder(&folder, file.as_deref(), None) {
+                    assert_eq!(found.shortcut, entry.shortcut);
+                } else {
+                    panic!("{} ({}) is not found", entry.shortcut, entry.format);
+                }
             }
         }
     }
@@ -613,6 +683,61 @@ mod tests {
         std::fs::write(dir.path().join("gguf.json"), catalog).unwrap();
         let entry = catalog_entry_of_folder("m-gguf", Some("M-Q4_K_M.gguf"), Some(dir.path()));
         assert!(entry.is_none());
+    }
+
+    // ── quantizations and their folders ──
+
+    #[test]
+    fn the_quantization_is_read_from_the_file_name() {
+        for (file, quantization) in [
+            ("Qwen3-0.6B-UD-Q4_K_XL.gguf", Some("UD-Q4_K_XL")),
+            ("Qwen3-0.6B-Q8_0.gguf", Some("Q8_0")),
+            ("nomic-embed-text-v1.5.f16.gguf", Some("F16")),
+            ("gemma-3-27b-it-BF16-00001-of-00002.gguf", Some("BF16")),
+            ("Q6_K/Big-70B-Q6_K-00001-of-00002.gguf", Some("Q6_K")),
+            ("gpt-oss-20b-mxfp4.gguf", Some("MXFP4")),
+            ("Qwen3-Coder-IQ2_XXS.gguf", Some("IQ2_XXS")),
+            ("bge_m3_Q4_K_M.gguf", Some("Q4_K_M")),
+            ("imatrix_unsloth.gguf", None),
+            ("Qwen3-0.6B.gguf", None),
+        ] {
+            assert_eq!(
+                quantization_of_file(file).as_deref(),
+                quantization,
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gguf_folder_is_named_after_the_repo_and_the_quantization() {
+        let folder = |files: &[&str]| {
+            let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
+            gguf_folder_name("unsloth/Qwen3-0.6B-GGUF", &files)
+        };
+        assert_eq!(folder(&["a-UD-Q4_K_XL.gguf"]), "qwen3-0.6b-gguf-ud-q4_k_xl");
+        let shards = ["a-Q8_0-00001-of-00002.gguf", "a-Q8_0-00002-of-00002.gguf"];
+        assert_eq!(folder(&shards), "qwen3-0.6b-gguf-q8_0");
+        assert_eq!(folder(&["a-F16.gguf", "a-BF16.gguf"]), "qwen3-0.6b-gguf");
+        assert_eq!(folder(&["a.gguf"]), "qwen3-0.6b-gguf");
+    }
+
+    #[test]
+    fn quantizations_of_a_repo_never_share_a_folder() {
+        let catalog = crate::model::catalog::list_for_ui("gguf");
+        let hints = ["4bit", "5bit", "6bit", "8bit", "f16"];
+        let files: Vec<String> = hints
+            .iter()
+            .map(|hint| format!("model-{}.gguf", gguf_patterns_for_quant(hint)[0]))
+            .collect();
+        let mut chosen = std::collections::HashMap::new();
+        for entry in catalog.iter().filter(|e| e.format == "gguf") {
+            let selected = select_gguf_files(&files, extract_quant_hint(&entry.shortcut));
+            let folder = gguf_folder_name(&entry.hf_repo, &selected);
+            let first = chosen.entry(folder).or_insert_with(|| selected.clone());
+            assert_eq!(*first, selected, "{}", entry.shortcut);
+        }
+        assert!(chosen.len() > 100);
     }
 
     // ── should_download_file ──────────────────────────────────────────────────
