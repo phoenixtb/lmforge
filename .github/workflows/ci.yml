@@ -109,6 +109,41 @@ jobs:
       - name: Build for the daemon (/ui)
         run: npm run build:web
 
+  # ── Desktop app: the Rust side, which `cargo test` in the root leaves out ──
+  desktop:
+    name: Desktop app — ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows has its own code for starting and stopping the engine.
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Rust toolchain pinned in rust-toolchain.toml
+        run: rustup toolchain install --no-self-update && rustc --version
+
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ matrix.os }}-desktop-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ matrix.os }}-desktop-
+
+      - name: Install Linux deps
+        if: runner.os == 'Linux'
+        run: >-
+          sudo apt-get update -qq && sudo apt-get install -y
+          libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+
+      - name: cargo clippy
+        run: cargo clippy -p lmforge-ui --all-targets --locked -- -D warnings
+      - name: cargo test
+        run: cargo test -p lmforge-ui --locked
+
   # ── Core unit + integration tests (macOS + Linux + Windows) ───────────────
   test:
     name: Tests — ${{ matrix.os }}
