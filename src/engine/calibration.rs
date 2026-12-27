@@ -75,9 +75,16 @@ impl CalibrationStore {
 
 /// Build the calibration signature for a load. Includes everything that
 /// materially changes the VRAM footprint: model id, effective context, the
-/// spec-dec mode actually used, and the role.
-pub fn signature(model_id: &str, ctx: u32, spec: SpecMode, role: ModelRole) -> String {
-    format!("{model_id}|ctx{ctx}|{spec:?}|{role:?}")
+/// spec-dec mode actually used, the role, and the size of the weights, which
+/// changes when a model id gets another file.
+pub fn signature(
+    model_id: &str,
+    ctx: u32,
+    spec: SpecMode,
+    role: ModelRole,
+    weights_gb: f32,
+) -> String {
+    format!("{model_id}|ctx{ctx}|{spec:?}|{role:?}|{weights_gb:.2}GB")
 }
 
 #[cfg(test)]
@@ -88,7 +95,7 @@ mod tests {
     fn records_and_reads_back_max() {
         let tmp = tempfile::tempdir().unwrap();
         let mut store = CalibrationStore::load(tmp.path());
-        let key = signature("qwen3:4b", 4096, SpecMode::Mtp, ModelRole::Chat);
+        let key = signature("qwen3:4b", 4096, SpecMode::Mtp, ModelRole::Chat, 2.5);
         store.record(key.clone(), 7.5);
         assert_eq!(store.get(&key), Some(7.5));
         // Lower reading must not lower the stored max.
@@ -100,10 +107,17 @@ mod tests {
     }
 
     #[test]
+    fn another_weights_file_is_measured_anew() {
+        let of = |gb| signature("qwen3:0.6b:4bit", 4096, SpecMode::Off, ModelRole::Chat, gb);
+        assert_eq!(of(0.377), of(0.377));
+        assert_ne!(of(0.377), of(0.75));
+    }
+
+    #[test]
     fn ignores_non_positive() {
         let tmp = tempfile::tempdir().unwrap();
         let mut store = CalibrationStore::load(tmp.path());
-        let key = signature("m", 4096, SpecMode::Off, ModelRole::Chat);
+        let key = signature("m", 4096, SpecMode::Off, ModelRole::Chat, 2.5);
         store.record(key.clone(), 0.0);
         store.record(key.clone(), -3.0);
         assert_eq!(store.get(&key), None);
@@ -112,7 +126,7 @@ mod tests {
     #[test]
     fn persists_across_reload() {
         let tmp = tempfile::tempdir().unwrap();
-        let key = signature("m", 2048, SpecMode::Off, ModelRole::Embed);
+        let key = signature("m", 2048, SpecMode::Off, ModelRole::Embed, 2.5);
         {
             let mut store = CalibrationStore::load(tmp.path());
             store.record(key.clone(), 3.3);

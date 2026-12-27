@@ -752,8 +752,13 @@ impl ProcessPoolResidency {
 
         let limited = self.plan_within_limits(profile.unified_mem, &mut plan);
         let cal_ctx = plan.runtime.ctx_size;
-        let cal_key =
-            crate::engine::calibration::signature(model_id, cal_ctx, plan.spec.mode, role);
+        let cal_key = crate::engine::calibration::signature(
+            model_id,
+            cal_ctx,
+            plan.spec.mode,
+            role,
+            plan.footprint.weights_gb,
+        );
         let measured_before = self.calibration.get(&cal_key).filter(|_| !limited);
         plan.footprint.calibrated_total_gb = measured_before;
 
@@ -999,8 +1004,13 @@ impl ProcessPoolResidency {
         let mut measured_gb = 0.0;
         if on_gpu {
             measured_gb = probed_now - self.probed_free_gb(&profile);
-            let key =
-                crate::engine::calibration::signature(model_id, cal_ctx, engine.spec_mode, role);
+            let key = crate::engine::calibration::signature(
+                model_id,
+                cal_ctx,
+                engine.spec_mode,
+                role,
+                plan.footprint.weights_gb,
+            );
             self.calibration.record(key, measured_gb);
         }
 
