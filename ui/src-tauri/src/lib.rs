@@ -1,23 +1,25 @@
+mod connection_commands;
+mod connections;
 mod engine_client;
+mod keys;
+mod probe;
 mod tray;
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use connections::{Connections, LOCAL_ENGINE};
 use engine_client::{EngineClient, PageRequest, ResponseHead};
+use keys::{Keys, SystemStore};
 use tauri::ipc::Channel;
 use tauri::webview::PageLoadEvent;
 use tauri::{Emitter, Manager, State};
-
-const LOCAL_ENGINE: &str = "http://127.0.0.1:11430";
 
 type Engine<'a> = State<'a, Arc<EngineClient>>;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let engine = EngineClient::new(LOCAL_ENGINE).expect("HTTP client");
-    tauri::Builder::default()
-        .manage(Arc::new(engine))
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_dialog::init())
@@ -57,23 +59,51 @@ pub fn run() {
 
             // The daemon is NOT started here — it must be running independently
             // (via `lmforge start`, `lmforge service`, or the user's shell).
-            let engine = Arc::clone(&app.state::<Arc<EngineClient>>());
-            tauri::async_runtime::spawn(watch_status(app_handle, engine));
+            tauri::async_runtime::spawn(watch_status(app_handle));
 
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             engine_request,
             cancel_request,
-            set_engine_key,
+            connection_commands::connections,
+            connection_commands::save_connection,
+            connection_commands::remove_connection,
+            connection_commands::use_connection,
+            connection_commands::test_connection,
+            connection_commands::save_key,
             start_engine,
             stop_engine,
             restart_engine,
             restart_service,
             get_service_status,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running LMForge");
+        .build(tauri::generate_context!())
+        .expect("error while starting LMForge");
+    // Before `run`, which opens the window: the page asks for the connections at once.
+    connect(&app).expect("error while starting LMForge");
+    app.run(|_, _| {});
+}
+
+/// Set up the connection the app was closed with.
+fn connect(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let connections = Connections::load(app.path().app_config_dir()?.join("connections.json"));
+    let service = app.config().identifier.clone();
+    let keys = Arc::new(Keys::new(SystemStore { service }));
+    let address = connections.active().address;
+    let engine = EngineClient::new(&address)?;
+    app.manage(connections);
+    app.manage(Arc::clone(&keys));
+    app.manage(Arc::new(engine));
+    // The store may ask the user to unlock it; the window does not wait for that.
+    let handle = app.handle().clone();
+    std::thread::spawn(move || {
+        if let Some(key) = keys.get(&address) {
+            handle.state::<Arc<EngineClient>>().set_key(&address, &key);
+            let _ = handle.emit("lf:key", ());
+        }
+    });
+    Ok(())
 }
 
 /// Tauri command: send a request of the page to the engine (`ui/src/lib/desktop.ts`).
@@ -90,12 +120,6 @@ async fn engine_request(
 #[tauri::command]
 fn cancel_request(engine: Engine<'_>, id: u32) {
     engine.cancel(id);
-}
-
-/// Tauri command: the key the status poll uses from now on.
-#[tauri::command]
-fn set_engine_key(engine: Engine<'_>, key: Option<String>) {
-    engine.set_key(key);
 }
 
 /// What one look at the engine found.
@@ -136,13 +160,22 @@ async fn look(engine: &EngineClient) -> Seen {
 ///     registers late.
 ///  3. The engine counts as offline only after several failures in a row. One
 ///     timeout must not wipe the download progress the page shows.
-async fn watch_status(app: tauri::AppHandle, engine: Arc<EngineClient>) {
+async fn watch_status(app: tauri::AppHandle) {
     const OFFLINE_THRESHOLD: u32 = 3;
+    let engine = Arc::clone(&app.state::<Arc<EngineClient>>());
     let mut failures: u32 = 0;
     tokio::time::sleep(Duration::from_millis(800)).await;
 
     loop {
-        let seen = look(&engine).await;
+        let connection = app.state::<Connections>().active();
+        // Dropped halfway when the user switches: it was about the other engine.
+        let seen = tokio::select! {
+            seen = look(&engine) => seen,
+            _ = engine.switched.notified() => {
+                failures = 0;
+                continue;
+            }
+        };
         if seen == Seen::Unreachable {
             failures = failures.saturating_add(1);
         } else {
@@ -157,9 +190,12 @@ async fn watch_status(app: tauri::AppHandle, engine: Arc<EngineClient>) {
             let _ = app.emit("lf:status", stopped_status());
         }
         if failures == 0 || failures >= OFFLINE_THRESHOLD {
-            tray::show(&app, &seen);
+            tray::show(&app, &connection, &seen);
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            _ = engine.switched.notified() => failures = 0,
+        }
     }
 }
 
@@ -178,6 +214,15 @@ fn stopped_status() -> serde_json::Value {
         "last_errors": {},
         "active_pull": null
     })
+}
+
+/// Starting and stopping works through the `lmforge` program on this computer. An
+/// address of this computer is not enough: a tunnel to another machine has one too.
+fn local_only(engine: &EngineClient) -> Result<(), String> {
+    if engine.address() == LOCAL_ENGINE {
+        return Ok(());
+    }
+    Err("The app can start and stop only the engine on this computer.".into())
 }
 
 /// Build a `lmforge` command that never flashes a console window on Windows.
@@ -238,8 +283,8 @@ fn spawn_lmforge_detached(bin: &str, args: &[&str]) -> Result<(), String> {
 /// Tauri command: start the LMForge engine (called from the "Engine offline" screen).
 /// Uses `lmforge start` which is idempotent — safe to call even if already running.
 #[tauri::command]
-#[cfg_attr(not(windows), allow(unused_variables))]
 async fn start_engine(engine: Engine<'_>) -> Result<String, String> {
+    local_only(&engine)?;
     let lmforge_bin = find_lmforge_binary();
 
     // Windows: spawn detached + poll /health. Never capture stdout — the detached
@@ -282,8 +327,8 @@ async fn start_engine(engine: Engine<'_>) -> Result<String, String> {
 /// avoid KeepAlive / `Restart=always` respawn races. Otherwise falls back to
 /// `lmforge stop` + `lmforge start` (foreground mode).
 #[tauri::command]
-#[cfg_attr(not(windows), allow(unused_variables))]
 async fn restart_engine(engine: Engine<'_>) -> Result<String, String> {
+    local_only(&engine)?;
     let lmforge_bin = find_lmforge_binary();
 
     // Windows: explicit stop → wait DOWN → start → wait UP, all via detached
@@ -345,8 +390,8 @@ async fn restart_engine(engine: Engine<'_>) -> Result<String, String> {
 /// Tauri command: restart the LMForge service via the native service manager.
 /// Requires the service to be installed; returns an error otherwise.
 #[tauri::command]
-#[cfg_attr(not(windows), allow(unused_variables))]
 async fn restart_service(engine: Engine<'_>) -> Result<String, String> {
+    local_only(&engine)?;
     let lmforge_bin = find_lmforge_binary();
 
     // Windows: same detached-spawn + health-poll strategy as restart_engine.
@@ -434,6 +479,7 @@ async fn is_service_installed(lmforge_bin: &str) -> bool {
 /// Only called from the explicit "Stop Engine" tray menu item.
 #[tauri::command]
 async fn stop_engine(engine: Engine<'_>) -> Result<(), String> {
+    local_only(&engine)?;
     let shutdown = engine.own_request(
         reqwest::Method::POST,
         "/lf/shutdown",
@@ -491,12 +537,7 @@ fn find_lmforge_binary() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine_client::tests::{answer, engine};
-
-    fn response(status: &str, body: &str) -> String {
-        let length = body.len();
-        format!("HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}")
-    }
+    use engine_client::tests::{answer, engine, response};
 
     /// What the app sees of an engine that is healthy and answers `/lf/status` like this.
     async fn seen_with(status: &str, body: &str) -> Seen {
@@ -527,5 +568,13 @@ mod tests {
         let loading = response("503 Service Unavailable", "{}");
         let (seen, _) = tokio::join!(look(&client), answer(&listener, &loading));
         assert_eq!(seen, Seen::Unreachable);
+    }
+
+    #[tokio::test]
+    async fn only_the_engine_on_this_computer_is_started_and_stopped() {
+        let (_, tunnel) = engine().await; // another port of this computer
+        assert!(local_only(&tunnel).is_err());
+        tunnel.connect(LOCAL_ENGINE, None);
+        assert!(local_only(&tunnel).is_ok());
     }
 }

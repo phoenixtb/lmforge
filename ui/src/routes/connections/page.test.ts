@@ -1,0 +1,137 @@
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
+import { render, screen, within } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import ConnectionSwitcher from '$lib/components/ConnectionSwitcher.svelte';
+import { setDesktopEngine } from '$lib/connection';
+import type { Overview, Probe } from '$lib/connections';
+import Page from './+page.svelte';
+
+const LOCAL = { name: 'This computer', address: 'http://127.0.0.1:11430' };
+const GPU = { name: 'gpu box', address: 'http://gpu:11430' };
+const NAS = { name: 'nas', address: 'http://nas:11430' };
+
+let calls: [string, unknown][];
+let probe: Probe;
+let failure: string | null;
+const assign = vi.fn();
+const user = userEvent.setup();
+
+const overview = (active = GPU): Overview => ({
+  local: LOCAL.address, active, all: [LOCAL, GPU, NAS], has_key: true, problem: null,
+});
+const show = (connections: Overview | null = overview()) => render(Page, { data: { connections } });
+const entry = (name: string) => within(screen.getByRole('listitem', { name }));
+const click = (name: string, scope: Pick<typeof screen, 'getByRole'> = screen) =>
+  user.click(scope.getByRole('button', { name }));
+
+beforeEach(() => {
+  calls = [];
+  failure = null;
+  probe = { result: 'manages', version: '0.3.1' };
+  assign.mockReset();
+  vi.stubGlobal('location', { origin: 'tauri://localhost', assign });
+  setDesktopEngine({ ...GPU, local: false });
+  mockIPC((command, args) => {
+    calls.push([command, args]);
+    if (failure) throw failure;
+    if (command === 'test_connection') return probe;
+    if (command === 'save_key') return { only_until_closed: null };
+    if (command === 'save_connection') {
+      const { name, address } = args as { name: string; address: string };
+      return { name, address: `http://${address.replace('http://', '')}` };
+    }
+  });
+});
+afterEach(() => {
+  clearMocks();
+  vi.unstubAllGlobals();
+});
+
+it('offers for each engine what makes sense', () => {
+  show();
+  const buttons = (name: string) => entry(name).getAllByRole('button').map((b) => b.textContent?.trim());
+  expect(buttons('This computer')).toEqual(['Use', 'Test']);
+  expect(buttons('gpu box')).toEqual(['Test', 'Edit', 'Remove']);
+  expect(buttons('nas')).toEqual(['Use', 'Test', 'Edit', 'Remove']);
+  expect(entry('gpu box').getByText('In use')).toBeInTheDocument();
+});
+
+it('tests with the saved key and says what came of it', async () => {
+  probe = { result: 'key_refused' };
+  show();
+  await click('Test', entry('nas'));
+  expect(calls).toEqual([['test_connection', { address: NAS.address, key: null }]]);
+  expect(entry('nas').getByRole('status')).toHaveTextContent('did not accept the key');
+});
+
+it('adds an engine and hands its key over apart from the address', async () => {
+  show();
+  await click('Add an engine…');
+  await user.type(screen.getByLabelText('Address'), 'new:11430');
+  await user.type(screen.getByLabelText('Key'), 's3cret');
+  await click('Test connection');
+  expect(calls.pop()).toEqual(['test_connection', { address: 'new:11430', key: 's3cret' }]);
+  await click('Save');
+  expect(calls).toEqual([
+    ['save_connection', { previous: null, name: '', address: 'new:11430' }],
+    ['save_key', { address: 'http://new:11430', key: 's3cret' }],
+  ]);
+  expect(screen.queryByLabelText('Address')).not.toBeInTheDocument();
+  expect(assign).not.toHaveBeenCalled();
+});
+
+it('keeps the form and says why when an engine cannot be saved', async () => {
+  show();
+  await click('Add an engine…');
+  await user.type(screen.getByLabelText('Address'), 'nas');
+  failure = '"nas" already has this address.';
+  await click('Save');
+  expect(await screen.findByText(failure)).toBeInTheDocument();
+  expect(screen.getByLabelText('Address')).toHaveValue('nas');
+});
+
+it('never shows a saved key, and keeps it when only the name changes', async () => {
+  show();
+  await click('Edit', entry('gpu box'));
+  expect(screen.getByLabelText('Key')).toHaveValue('');
+  await user.type(screen.getByLabelText('Name'), ' 2');
+  await click('Save');
+  expect(calls).toEqual([['save_connection', { previous: GPU.address, name: 'gpu box 2', address: GPU.address }]]);
+  expect(assign).not.toHaveBeenCalled();
+});
+
+it('starts over when the engine in use gets another address or is removed', async () => {
+  show();
+  await click('Edit', entry('gpu box'));
+  await user.type(screen.getByLabelText('Address'), '1');
+  await click('Save');
+  expect(assign).toHaveBeenCalledTimes(1);
+  await click('Remove', entry('gpu box'));
+  expect(calls.map(([command]) => command)).not.toContain('remove_connection');
+  await click('Remove', within(screen.getByRole('dialog')));
+  expect(calls.at(-1)).toEqual(['remove_connection', { address: GPU.address }]);
+  expect(assign).toHaveBeenCalledTimes(2);
+});
+
+it('shows a damaged list, and explains itself in a browser', () => {
+  const { unmount } = show({ ...overview(), problem: 'The list of connections was damaged.' });
+  expect(screen.getByRole('alert')).toHaveTextContent('damaged');
+  unmount();
+  show(null);
+  expect(screen.getByText(/belongs to the desktop app/)).toBeInTheDocument();
+});
+
+it('switches in the sidebar, and stays when that fails', async () => {
+  render(ConnectionSwitcher, { connections: overview() });
+  const select = screen.getByRole('combobox', { name: 'Engine' });
+  expect(select).toHaveValue(GPU.address);
+  failure = 'cannot save';
+  await user.selectOptions(select, 'nas');
+  expect(select).toHaveValue(GPU.address);
+  expect(assign).not.toHaveBeenCalled();
+  failure = null;
+  await user.selectOptions(select, 'nas');
+  expect(calls.at(-1)).toEqual(['use_connection', { address: NAS.address }]);
+  expect(assign).toHaveBeenCalledWith('/');
+});

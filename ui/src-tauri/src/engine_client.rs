@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::error::Error;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -22,11 +22,14 @@ const KEEPALIVE: Duration = Duration::from_secs(30);
 /// A request of the page.
 #[derive(Deserialize)]
 pub struct PageRequest {
+    /// Address of the engine the page was loaded for.
+    pub engine: String,
     pub method: String,
     /// Path and query. Never a URL.
     pub path: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
+    /// A key to try instead of the one in use.
     pub key: Option<String>,
 }
 
@@ -37,12 +40,19 @@ pub struct ResponseHead {
     pub headers: Vec<(String, String)>,
 }
 
-pub struct EngineClient {
-    http: reqwest::Client,
+/// The engine in use.
+#[derive(Clone)]
+struct Target {
     /// Without a trailing slash.
     address: String,
-    /// For the requests the app makes itself.
-    key: Mutex<Option<String>>,
+    key: Option<String>,
+}
+
+pub struct EngineClient {
+    http: reqwest::Client,
+    target: Mutex<Target>,
+    /// Another engine is in use now.
+    pub switched: tokio::sync::Notify,
     /// Requests of the page by the id of their channel. Dropping an entry cancels its request.
     running: Mutex<HashMap<u32, oneshot::Sender<()>>>,
 }
@@ -59,14 +69,39 @@ impl EngineClient {
             .build()?;
         Ok(Self {
             http,
-            address: address.to_string(),
-            key: Mutex::default(),
+            target: Mutex::new(Target {
+                address: address.to_string(),
+                key: None,
+            }),
+            switched: tokio::sync::Notify::new(),
             running: Mutex::default(),
         })
     }
 
-    pub fn set_key(&self, key: Option<String>) {
-        *self.key.lock().unwrap_or_else(PoisonError::into_inner) = key;
+    /// Use another engine from now on. What the page still waits for is cancelled.
+    pub fn connect(&self, address: &str, key: Option<String>) {
+        *self.target() = Target {
+            address: address.to_string(),
+            key,
+        };
+        self.cancel_all();
+        self.switched.notify_one();
+    }
+
+    pub fn address(&self) -> String {
+        self.target().address.clone()
+    }
+
+    pub fn has_key(&self) -> bool {
+        self.target().key.is_some()
+    }
+
+    /// Use this key, unless another engine is in use by now.
+    pub fn set_key(&self, address: &str, key: &str) {
+        let mut target = self.target();
+        if target.address == address {
+            target.key = Some(key.to_string());
+        }
     }
 
     /// Whether the engine answers `/health` with success.
@@ -76,19 +111,31 @@ impl EngineClient {
             .is_ok_and(|res| res.status().is_success())
     }
 
-    /// A request of the app itself, with the key it was given.
+    /// A request of the app itself to the engine in use.
     pub async fn own_request(
         &self,
         method: reqwest::Method,
         path: &str,
         timeout: Duration,
     ) -> Result<reqwest::Response, String> {
-        let key = self
-            .key
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let mut request = self.http.request(method, self.url(path)?).timeout(timeout);
+        let Target { address, key } = self.target().clone();
+        self.request_to(&address, key.as_deref(), method, path, timeout)
+            .await
+    }
+
+    /// A request to an engine that need not be the one in use.
+    pub async fn request_to(
+        &self,
+        address: &str,
+        key: Option<&str>,
+        method: reqwest::Method,
+        path: &str,
+        timeout: Duration,
+    ) -> Result<reqwest::Response, String> {
+        let mut request = self
+            .http
+            .request(method, url(address, path)?)
+            .timeout(timeout);
         if let Some(key) = key {
             request = request.bearer_auth(key);
         }
@@ -152,13 +199,18 @@ impl EngineClient {
     }
 
     async fn send(&self, request: PageRequest) -> Result<reqwest::Response, String> {
+        let Target { address, key } = self.target().clone();
+        // Sent just before the user switched: it must not reach the other engine.
+        if request.engine != address {
+            return Err("another engine is in use now".into());
+        }
         let method = reqwest::Method::from_bytes(request.method.as_bytes())
             .map_err(|_| format!("not an HTTP method: {}", request.method))?;
-        let mut out = self.http.request(method, self.url(&request.path)?);
+        let mut out = self.http.request(method, url(&address, &request.path)?);
         for (name, value) in request.headers {
             out = out.header(name, value);
         }
-        if let Some(key) = request.key {
+        if let Some(key) = request.key.or(key) {
             out = out.bearer_auth(key);
         }
         if let Some(body) = request.body {
@@ -167,17 +219,21 @@ impl EngineClient {
         out.send().await.map_err(|e| describe(&e))
     }
 
-    /// The address ends before the path starts, so a path with a leading slash cannot change the host.
-    fn url(&self, path: &str) -> Result<String, String> {
-        if !path.starts_with('/') {
-            return Err(format!("not a path: {path}"));
-        }
-        Ok(format!("{}{path}", self.address))
+    fn target(&self) -> MutexGuard<'_, Target> {
+        self.target.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn running(&self) -> std::sync::MutexGuard<'_, HashMap<u32, oneshot::Sender<()>>> {
+    fn running(&self) -> MutexGuard<'_, HashMap<u32, oneshot::Sender<()>>> {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// The address ends before the path starts, so a path with a leading slash cannot change the host.
+fn url(address: &str, path: &str) -> Result<String, String> {
+    if !path.starts_with('/') {
+        return Err(format!("not a path: {path}"));
+    }
+    Ok(format!("{address}{path}"))
 }
 
 async fn relay(response: &mut reqwest::Response, chunks: &Channel) -> Result<(), String> {
@@ -232,8 +288,14 @@ pub(crate) mod tests {
         request
     }
 
-    fn get(path: &str) -> PageRequest {
+    pub(crate) fn response(status: &str, body: &str) -> String {
+        let length = body.len();
+        format!("HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}")
+    }
+
+    fn get(client: &EngineClient, path: &str) -> PageRequest {
         PageRequest {
+            engine: client.address(),
             method: "GET".into(),
             path: path.into(),
             headers: vec![],
@@ -266,11 +328,12 @@ pub(crate) mod tests {
     async fn a_stream_arrives_in_order_and_while_it_is_still_being_written() {
         let (listener, client) = engine().await;
         let (chunks, mut rx) = page();
-        let (head, mut stream) = tokio::join!(client.start(get("/events"), chunks), async {
-            let (mut stream, _) = accept(&listener).await;
-            stream.write_all(STREAM_HEAD.as_bytes()).await.unwrap();
-            stream
-        });
+        let (head, mut stream) =
+            tokio::join!(client.start(get(&client, "/events"), chunks), async {
+                let (mut stream, _) = accept(&listener).await;
+                stream.write_all(STREAM_HEAD.as_bytes()).await.unwrap();
+                stream
+            });
         let head = head.unwrap();
         assert_eq!(head.status, 200);
         assert!(head
@@ -294,7 +357,10 @@ pub(crate) mod tests {
         let (listener, client) = engine().await;
         let (chunks, mut rx) = page();
         let cut = "HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nonly this";
-        let (head, _) = tokio::join!(client.start(get("/"), chunks), answer(&listener, cut));
+        let (head, _) = tokio::join!(
+            client.start(get(&client, "/"), chunks),
+            answer(&listener, cut)
+        );
         assert_eq!(head.unwrap().status, 200);
         assert_eq!(next(&mut rx).await.unwrap(), "only this");
         let end = next(&mut rx).await.unwrap();
@@ -306,11 +372,12 @@ pub(crate) mod tests {
         let (listener, client) = engine().await;
         let (chunks, mut rx) = page();
         let id = chunks.id();
-        let (head, mut stream) = tokio::join!(client.start(get("/events"), chunks), async {
-            let (mut stream, _) = accept(&listener).await;
-            stream.write_all(STREAM_HEAD.as_bytes()).await.unwrap();
-            stream
-        });
+        let (head, mut stream) =
+            tokio::join!(client.start(get(&client, "/events"), chunks), async {
+                let (mut stream, _) = accept(&listener).await;
+                stream.write_all(STREAM_HEAD.as_bytes()).await.unwrap();
+                stream
+            });
         head.unwrap();
         client.cancel(id);
         let read = tokio::time::timeout(PATIENCE, stream.read(&mut [0; 1])).await;
@@ -322,7 +389,7 @@ pub(crate) mod tests {
     async fn a_page_that_is_gone_cancels_a_request_that_has_no_answer_yet() {
         let (listener, client) = engine().await;
         let (chunks, _rx) = page();
-        let (result, ()) = tokio::join!(client.start(get("/slow"), chunks), async {
+        let (result, ()) = tokio::join!(client.start(get(&client, "/slow"), chunks), async {
             let (_stream, _) = accept(&listener).await;
             client.cancel_all();
         });
@@ -333,7 +400,9 @@ pub(crate) mod tests {
     async fn method_headers_body_and_key_reach_the_engine() {
         let (listener, client) = engine().await;
         let (chunks, _rx) = page();
+        client.set_key(&client.address(), "in use");
         let request = PageRequest {
+            engine: client.address(),
             method: "POST".into(),
             path: "/lf/model/pull?x=1".into(),
             headers: vec![("content-type".into(), "application/json".into())],
@@ -361,7 +430,10 @@ pub(crate) mod tests {
         let (listener, client) = engine().await;
         let (chunks, mut rx) = page();
         let refusal = "HTTP/1.1 401 Unauthorized\r\ncontent-length: 6\r\n\r\nno key";
-        let (head, _) = tokio::join!(client.start(get("/"), chunks), answer(&listener, refusal));
+        let (head, _) = tokio::join!(
+            client.start(get(&client, "/"), chunks),
+            answer(&listener, refusal)
+        );
         assert_eq!(head.unwrap().status, 401);
         assert_eq!(next(&mut rx).await.unwrap(), "no key");
     }
@@ -375,7 +447,10 @@ pub(crate) mod tests {
             "HTTP/1.1 307 Temporary Redirect\r\nlocation: http://{}/\r\ncontent-length: 0\r\n\r\n",
             elsewhere.local_addr().unwrap()
         );
-        let (head, _) = tokio::join!(client.start(get("/"), chunks), answer(&listener, &redirect));
+        let (head, _) = tokio::join!(
+            client.start(get(&client, "/"), chunks),
+            answer(&listener, &redirect)
+        );
         assert_eq!(head.unwrap().status, 307);
         let visit = tokio::time::timeout(Duration::from_millis(100), elsewhere.accept()).await;
         assert!(visit.is_err());
@@ -383,12 +458,12 @@ pub(crate) mod tests {
 
     #[test]
     fn a_path_cannot_name_another_host() {
-        let client = EngineClient::new("http://engine:11430").unwrap();
+        let address = "http://engine:11430";
         for path in ["http://evil/", "evil", "", "@evil/", ".evil/", ":80/"] {
-            assert!(client.url(path).is_err(), "{path}");
+            assert!(url(address, path).is_err(), "{path}");
         }
         for path in ["//evil/", "/\\evil/", "/@evil/", "/lf/status"] {
-            let url = reqwest::Url::parse(&client.url(path).unwrap()).unwrap();
+            let url = reqwest::Url::parse(&url(address, path).unwrap()).unwrap();
             assert_eq!((url.host_str(), url.port()), (Some("engine"), Some(11430)));
         }
     }
@@ -398,20 +473,48 @@ pub(crate) mod tests {
         let (listener, client) = engine().await;
         drop(listener);
         let (chunks, _rx) = page();
-        let error = client.start(get("/"), chunks).await.unwrap_err();
+        let error = client.start(get(&client, "/"), chunks).await.unwrap_err();
         assert!(error.matches(": ").count() >= 2, "{error}");
         assert!(client.running().is_empty());
         assert!(!client.is_healthy(PATIENCE).await);
     }
 
     #[tokio::test]
-    async fn the_apps_own_requests_carry_the_key_it_was_given() {
+    async fn requests_carry_the_key_in_use() {
         let (listener, client) = engine().await;
         let ok = "HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
         let (healthy, sent) = tokio::join!(client.is_healthy(PATIENCE), answer(&listener, ok));
         assert!(healthy && !sent.contains("authorization"));
-        client.set_key(Some("s3cret".into()));
-        let (_, sent) = tokio::join!(client.is_healthy(PATIENCE), answer(&listener, ok));
-        assert!(sent.contains("authorization: Bearer s3cret"));
+        client.set_key("http://elsewhere", "wrong");
+        assert!(!client.has_key());
+        client.set_key(&client.address(), "s3cret");
+        let (_, own) = tokio::join!(client.is_healthy(PATIENCE), answer(&listener, ok));
+        let (chunks, _rx) = page();
+        let request = client.start(get(&client, "/"), chunks);
+        let (_, of_page) = tokio::join!(request, answer(&listener, ok));
+        for sent in [own, of_page] {
+            assert!(sent.contains("authorization: Bearer s3cret"), "{sent}");
+        }
+    }
+
+    #[tokio::test]
+    async fn after_a_switch_the_old_page_reaches_neither_engine() {
+        let (old, client) = engine().await;
+        let (new, other) = engine().await;
+        client.set_key(&client.address(), "key of the old one");
+        let (chunks, _rx) = page();
+        let late = get(&client, "/lf/model/unload");
+        let waiting = client.start(get(&client, "/slow"), chunks);
+        let (waiting, ()) = tokio::join!(waiting, async {
+            let (_stream, _) = accept(&old).await;
+            client.connect(&other.address(), None);
+        });
+        assert_eq!(waiting.unwrap_err(), "cancelled");
+        assert!(!client.has_key(), "the key stays with its engine");
+        let (chunks, _rx) = page();
+        let refused = client.start(late, chunks).await.unwrap_err();
+        assert_eq!(refused, "another engine is in use now");
+        let visit = tokio::time::timeout(Duration::from_millis(100), new.accept()).await;
+        assert!(visit.is_err());
     }
 }

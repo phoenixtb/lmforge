@@ -166,6 +166,25 @@ WebView2 is required on Windows 10 (pre-installed on Windows 11). The installer 
 
 The UI is a pure client — closing it never affects the daemon or running models.
 
+#### Use an engine on another machine
+
+The app starts with the engine on its own computer. To use another one, open **Manage…** in the sidebar, choose
+**Add an engine…**, and enter its address, such as `192.168.1.20`. **Test connection** says whether the address works
+and what the key allows. The other machine needs this in its `config.toml`, and a restart:
+
+```toml
+bind_address = "0.0.0.0"     # listen on the network
+api_key = "..."              # needed to manage the engine from another machine
+```
+
+- Models, chat, logs and settings are then those of the chosen engine. The app starts and stops only the engine on its
+  own computer.
+- The key is kept in the key store of your computer: Keychain, Windows Credential Manager, or GNOME Keyring, KWallet and
+  the like on Linux. On Linux without one, the app asks again after each start.
+- macOS asks for your login password when an updated app reads the key for the first time. Choose **Always Allow**.
+- macOS asks once whether the app may find devices on your local network. Without that permission no other engine answers.
+- With plain `http`, others on the network path can read the key and your chats. Use it on networks you trust.
+
 ### Uninstall
 
 **macOS / Linux:**

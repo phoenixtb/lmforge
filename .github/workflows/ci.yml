@@ -143,6 +143,11 @@ jobs:
         run: cargo clippy -p lmforge-ui --all-targets --locked -- -D warnings
       - name: cargo test
         run: cargo test -p lmforge-ui --locked
+      # Credential Manager needs a user who is logged in, as the runner is. Linux
+      # runners have no Secret Service.
+      - name: cargo test (key store of the operating system)
+        if: runner.os == 'Windows'
+        run: cargo test -p lmforge-ui --locked the_store_of_the_operating_system -- --ignored
 
   # ── Core unit + integration tests (macOS + Linux + Windows) ───────────────
   test:

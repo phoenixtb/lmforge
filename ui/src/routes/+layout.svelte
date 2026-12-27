@@ -11,10 +11,15 @@
   import { loadHardware } from '$lib/stores/hardware';
   import { startSysInfoPolling, stopSysInfoPolling } from '$lib/stores/sysinfo';
   import { followStatus, isReachable, normalizeStatus } from '$lib/api';
-  import { currentKey, onKeyEntered } from '$lib/auth';
-  import { engineAddress, isDesktop } from '$lib/connection';
-  import { shareKey } from '$lib/desktop';
+  import { page } from '$app/stores';
+  import ConnectionSwitcher from '$lib/components/ConnectionSwitcher.svelte';
+  import { keyHeldByApp, onKeyEntered } from '$lib/auth';
+  import { engineAddress, engineMachine, isDesktop, managesThisComputer } from '$lib/connection';
+  import { listConnections, type Overview } from '$lib/connections';
 
+  export let data: { connections: Overview | null };
+
+  let unlistenKey: (() => void) | null = null;
   let unlistenHealth: (() => void) | null = null;
   let unlistenStatus: (() => void) | null = null;
   let healthPollTimer: ReturnType<typeof setInterval> | null = null;
@@ -57,8 +62,12 @@
 
   // ── Tauri-mode wiring (preferred when available) ────────────────────────
   async function setupTauriMode() {
-    canStartEngine = true;
+    canStartEngine = managesThisComputer();
     const { listen } = await import('@tauri-apps/api/event');
+    // At start the key store may answer after the page is there. Listen first, then ask:
+    // the other way round a key that arrives in between goes unnoticed.
+    unlistenKey = await listen('lf:key', keyHeldByApp);
+    if ((await listConnections()).has_key) keyHeldByApp();
 
     unlistenHealth = await listen<{ online: boolean }>('lf:health', (event) => {
       const wasOnline = $daemonOnline === true;
@@ -107,7 +116,6 @@
   }
 
   const stopWaitingForKey = onKeyEntered(() => {
-    if (isDesktop()) void shareKey(currentKey());
     if (!hardwareLoaded) tryLoadHardware();
   });
 
@@ -121,6 +129,7 @@
 
   onDestroy(() => {
     destroyed = true;
+    unlistenKey?.();
     unlistenHealth?.();
     unlistenStatus?.();
     if (hwRetryTimer) clearTimeout(hwRetryTimer);
@@ -131,14 +140,23 @@
   });
 </script>
 
-{#if connecting}
+{#if data.connections && $page.route.id === '/connections'}
+  <!-- Must work without an engine: this is where a wrong address is corrected. -->
+  <div class="app-shell">
+    <Sidebar connections={data.connections} />
+    <div class="content-region"><slot /></div>
+    <ToastContainer />
+  </div>
+
+{:else if connecting}
   <!-- ── Connecting splash (first 2-4s before first health event) ── -->
   <div class="daemon-screen">
     <div class="daemon-card">
       <img src={asset('/lmforge-logo.png')} alt="LMForge" class="lf-logo" />
       <h1>LMForge</h1>
-      <p class="status-line connecting">Connecting to engine…</p>
+      <p class="status-line connecting">Connecting to {data.connections ? engineMachine() : 'engine'}…</p>
       <div class="spinner"></div>
+      {#if data.connections}<ConnectionSwitcher connections={data.connections} />{/if}
     </div>
   </div>
 
@@ -148,7 +166,8 @@
     <div class="daemon-card">
       <img src={asset('/lmforge-logo.png')} alt="LMForge" class="lf-logo offline" />
       <h1>LMForge</h1>
-      <p class="status-line offline">Engine not running</p>
+      {#if data.connections}<ConnectionSwitcher connections={data.connections} />{/if}
+      <p class="status-line offline">{canStartEngine ? 'Engine not running' : 'Engine not reachable'}</p>
       <p class="hint">
         The LMForge engine is not reachable at <code>{engineAddress()}</code>.<br>
         {#if canStartEngine}Start it below, or run{:else}Run{/if} <code>lmforge start</code> in a terminal
@@ -183,7 +202,7 @@
 {:else}
   <!-- ── Normal app shell ── -->
   <div class="app-shell">
-    <Sidebar />
+    <Sidebar connections={data.connections} />
     <div class="content-region">
       <KeyBanner />
       <MigrationBanner />

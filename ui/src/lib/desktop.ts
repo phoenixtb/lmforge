@@ -5,6 +5,7 @@
  */
 
 import { Channel, invoke } from '@tauri-apps/api/core';
+import { baseUrl } from '$lib/connection';
 
 interface ResponseHead {
   status: number;
@@ -17,11 +18,14 @@ type Message = ArrayBuffer | { error: string | null };
 /** Statuses a `Response` accepts only without a body. */
 const NO_BODY = [204, 205, 304];
 
-/** Like `fetch`: resolves when the engine has answered, with a body that streams. */
+/**
+ * Like `fetch`: resolves when the engine has answered, with a body that streams.
+ * The app adds the key it holds, unless there is one to try.
+ */
 export async function engineFetch(
   path: string,
   init: RequestInit,
-  key: string | null,
+  key: string | null = null,
 ): Promise<Response> {
   const { signal } = init;
   signal?.throwIfAborted();
@@ -50,6 +54,7 @@ export async function engineFetch(
 
   const answer = invoke<ResponseHead>('engine_request', {
     request: {
+      engine: baseUrl(),
       method: init.method ?? 'GET',
       path,
       headers: [...new Headers(init.headers)],
@@ -78,6 +83,3 @@ export async function engineFetch(
   const { status, headers } = await Promise.race([answer.catch(failed), aborted]);
   return new Response(NO_BODY.includes(status) ? null : body, { status, headers });
 }
-
-/** Give the app's own status poll the key. */
-export const shareKey = (key: string | null): Promise<void> => invoke('set_engine_key', { key });

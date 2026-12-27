@@ -1,0 +1,205 @@
+<svelte:head><title>LMForge — Engines</title></svelte:head>
+
+<script lang="ts">
+  /** Desktop app only: the engines the app knows. A browser talks to the engine that served the page. */
+  import { invalidateAll } from '$app/navigation';
+  import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
+  import { setKey } from '$lib/auth';
+  import {
+    describeProbe, removeConnection, saveConnection, saveKey, startOver, switchTo, testConnection,
+    type Connection, type Overview,
+  } from '$lib/connections';
+  import { dragOnEmpty } from '$lib/drag';
+  import { toast } from '$lib/stores/toasts';
+
+  let { data }: { data: { connections: Overview | null } } = $props();
+  const overview = $derived(data.connections);
+
+  type Result = { ok: boolean; text: string };
+  /** Test results by address. */
+  let results = $state<Record<string, Result>>({});
+  let testing = $state<string | null>(null);
+  let removing = $state<Connection | null>(null);
+
+  let form = $state<{ previous: Connection | null; name: string; address: string; key: string } | null>(null);
+  let formResult = $state<Result | null>(null);
+  let busy = $state(false);
+
+  function edit(previous: Connection | null) {
+    form = { previous, name: previous?.name ?? '', address: previous?.address ?? '', key: '' };
+    formResult = null;
+  }
+
+  const probe = (address: string, key: string | null): Promise<Result> =>
+    testConnection(address, key).then(describeProbe, (e) => ({ ok: false, text: String(e) }));
+
+  async function test({ address }: Connection) {
+    testing = address;
+    results[address] = await probe(address, null);
+    testing = null;
+  }
+
+  async function testForm() {
+    if (!form) return;
+    busy = true;
+    formResult = await probe(form.address, form.key.trim() || null);
+    busy = false;
+  }
+
+  async function save(event: SubmitEvent) {
+    event.preventDefault();
+    if (!form || busy || !overview) return;
+    const { previous, name, address } = form;
+    const key = form.key.trim();
+    const inUse = previous?.address === overview.active.address;
+    busy = true;
+    try {
+      const saved = await saveConnection({ name, address }, previous?.address);
+      const moved = previous !== null && previous.address !== saved.address;
+      if (key && inUse && !moved) {
+        await setKey(key);
+      } else if (key) {
+        const notStored = await saveKey(saved.address, key);
+        if (notStored) toast.warn(`The key is kept only until the app closes: ${notStored}`, 10_000);
+      }
+      form = null;
+      delete results[saved.address];
+      if (inUse && moved) return startOver();
+      await invalidateAll();
+    } catch (e) {
+      formResult = { ok: false, text: String(e) };
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function remove() {
+    const gone = removing;
+    removing = null;
+    if (!gone) return;
+    const inUse = gone.address === overview?.active.address;
+    try {
+      await removeConnection(gone.address);
+    } catch (e) {
+      toast.error(String(e), 10_000);
+    }
+    if (inUse) startOver();
+    else await invalidateAll();
+  }
+
+  const use = ({ address }: Connection) =>
+    switchTo(address).catch((e) => toast.error(`Could not switch: ${e}`));
+</script>
+
+<div class="page">
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="toolbar" data-tauri-drag-region onpointerdown={dragOnEmpty}><h1>Engines</h1></div>
+
+  <div class="body">
+    {#if !overview}
+      <p class="lead">This page belongs to the desktop app. A browser uses the engine whose address it opened.</p>
+    {:else}
+      <p class="lead">The app works with one engine at a time: the one on this computer, or one on another machine.</p>
+      {#if overview.problem}<p class="result" role="alert">{overview.problem}</p>{/if}
+
+      <ul>
+        {#each overview.all as connection (connection.address)}
+          {@const { name, address } = connection}
+          {@const active = address === overview.active.address}
+          {@const result = results[address]}
+          <li class:active aria-label={name}>
+            <div class="row">
+              <div class="who">
+                <span class="name">{name}{#if active}<span class="badge">In use</span>{/if}</span>
+                <span class="address mono">{address}</span>
+              </div>
+              {#if !active}
+                <button type="button" class="btn btn--primary btn--sm" onclick={() => use(connection)}>Use</button>
+              {/if}
+              <button type="button" class="btn btn--ghost btn--sm" onclick={() => test(connection)} disabled={testing !== null}>
+                {testing === address ? 'Testing…' : 'Test'}
+              </button>
+              {#if address !== overview.local}
+                <button type="button" class="btn btn--ghost btn--sm" onclick={() => edit(connection)}>Edit</button>
+                <button type="button" class="btn btn--ghost btn--sm" onclick={() => (removing = connection)}>Remove</button>
+              {/if}
+            </div>
+            <p class="result" class:ok={result?.ok} role="status">{result?.text ?? ''}</p>
+          </li>
+        {/each}
+      </ul>
+
+      {#if form}
+        <form onsubmit={save}>
+          <h2>{form.previous ? `Edit ${form.previous.name}` : 'Add an engine'}</h2>
+          <label for="c-address">Address</label>
+          <!-- svelte-ignore a11y_autofocus -->
+          <input id="c-address" class="mono" bind:value={form.address} placeholder="192.168.1.20 or https://engine.example.com" required autofocus autocomplete="off" spellcheck="false" />
+          <label for="c-name">Name</label>
+          <input id="c-name" bind:value={form.name} placeholder="Optional" autocomplete="off" />
+          <label for="c-key">Key</label>
+          <input id="c-key" type="password" bind:value={form.key} autocomplete="off" spellcheck="false" aria-describedby="c-key-hint" />
+          <p id="c-key-hint" class="hint">
+            {#if form.previous}Leave empty to keep the saved key. A new address needs its key again.{:else}The engine's <code>api_key</code> or <code>admin_key</code>, if it has one.{/if}
+            It goes to the key store of this computer.
+          </p>
+          <p class="result" class:ok={formResult?.ok} role="status">{formResult?.text ?? ''}</p>
+          <div class="actions">
+            <button type="button" class="btn btn--ghost btn--sm" onclick={testForm} disabled={busy || !form.address.trim()}>Test connection</button>
+            <span class="gap"></span>
+            <button type="button" class="btn btn--ghost btn--sm" onclick={() => (form = null)}>Cancel</button>
+            <button type="submit" class="btn btn--primary btn--sm" disabled={busy}>Save</button>
+          </div>
+        </form>
+      {:else}
+        <button type="button" class="btn btn--primary btn--sm" onclick={() => edit(null)}>Add an engine…</button>
+      {/if}
+    {/if}
+  </div>
+</div>
+
+<ConfirmDialog
+  open={removing !== null}
+  title={`Remove ${removing?.name ?? ''}?`}
+  message="The app forgets this engine and its key. The engine itself is not changed."
+  confirmLabel="Remove"
+  onconfirm={remove}
+  oncancel={() => (removing = null)}
+/>
+
+<style>
+  .page { display: flex; flex-direction: column; height: 100%; overflow: hidden; }
+  .toolbar {
+    height: var(--toolbar-h); display: flex; align-items: center; flex-shrink: 0;
+    padding: 0 20px; border-bottom: 1px solid var(--border);
+  }
+  h1 { font-size: 14px; font-weight: 600; color: var(--text); }
+  h2 { font-size: 13px; font-weight: 600; color: var(--text); margin: 0 0 4px; }
+  .body { flex: 1; overflow-y: auto; padding: 16px 20px; max-width: 720px; }
+  .lead { font-size: 12.5px; color: var(--text-2); margin: 0 0 14px; }
+  ul { list-style: none; margin: 0 0 14px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  li, form {
+    background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: var(--radius-lg); padding: 10px 14px;
+  }
+  li.active { border-color: var(--accent); }
+  .row { display: flex; align-items: center; gap: 6px; }
+  .who { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .name { font-size: 13px; font-weight: 500; color: var(--text); }
+  .badge { margin-left: 8px; font-size: 10.5px; color: var(--accent-2); }
+  .address { font-size: 11px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; user-select: text; }
+  .result { margin: 6px 0 0; font-size: 12px; line-height: 1.5; color: color-mix(in srgb, var(--danger) 75%, white); user-select: text; }
+  .result.ok { color: var(--success); }
+  .result:empty { display: none; }
+  form { display: flex; flex-direction: column; gap: 6px; }
+  label { font-size: 12px; color: var(--text-2); margin-top: 4px; }
+  input {
+    background: var(--surface-3); color: var(--text);
+    border: 1px solid var(--border-2); border-radius: var(--radius-sm);
+    padding: 7px 10px; font-size: 12.5px;
+  }
+  input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .hint { margin: 0; font-size: 11.5px; color: var(--text-2); }
+  .actions { display: flex; gap: 6px; margin-top: 6px; }
+  .gap { flex: 1; }
+</style>

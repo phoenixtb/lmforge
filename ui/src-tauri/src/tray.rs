@@ -9,6 +9,7 @@
 //!
 //! Left-clicking the tray icon toggles window visibility (show ↔ hide).
 
+use crate::connections::{Connection, LOCAL_ENGINE};
 use crate::Seen;
 use tauri::{
     image::Image,
@@ -78,9 +79,9 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Show what the last look at the engine found.
-pub fn show(app: &AppHandle, seen: &Seen) {
-    let (Some(tray), Some((icon, tooltip))) = (app.tray_by_id("lmforge-tray"), appearance(seen))
-    else {
+pub fn show(app: &AppHandle, connection: &Connection, seen: &Seen) {
+    let look = appearance(connection, seen);
+    let (Some(tray), Some((icon, tooltip))) = (app.tray_by_id("lmforge-tray"), look) else {
         return;
     };
     if let Ok(icon) = Image::from_bytes(icon) {
@@ -90,15 +91,24 @@ pub fn show(app: &AppHandle, seen: &Seen) {
 }
 
 /// Icon and tooltip; `None` keeps the ones shown.
-fn appearance(seen: &Seen) -> Option<(&'static [u8], String)> {
-    let status = match seen {
-        Seen::Status(status) => status,
+fn appearance(connection: &Connection, seen: &Seen) -> Option<(&'static [u8], String)> {
+    let (icon, text) = match seen {
         Seen::NoStatus => return None,
-        Seen::Refused => return Some((ICON_DEGRADED, "LMForge — Access refused".into())),
-        Seen::Unreachable => return Some((ICON_OFFLINE, "LMForge — Offline".into())),
+        Seen::Refused => (ICON_DEGRADED, "Access refused".to_string()),
+        Seen::Unreachable => (ICON_OFFLINE, "Offline".to_string()),
+        Seen::Status(status) => status_appearance(status),
     };
+    let app = if connection.address == LOCAL_ENGINE {
+        "LMForge".to_string()
+    } else {
+        format!("LMForge on {}", connection.name)
+    };
+    Some((icon, format!("{app} — {text}")))
+}
+
+fn status_appearance(status: &serde_json::Value) -> (&'static [u8], String) {
     let loaded = status["running_models"].as_array().map_or(0, Vec::len);
-    let (icon, text) = match status["overall_status"].as_str() {
+    match status["overall_status"].as_str() {
         Some("ready") if loaded == 0 => (ICON_READY, "Ready".to_string()),
         Some("ready") if loaded == 1 => (ICON_READY, "1 model loaded".to_string()),
         Some("ready") => (ICON_READY, format!("{loaded} models loaded")),
@@ -106,8 +116,7 @@ fn appearance(seen: &Seen) -> Option<(&'static [u8], String)> {
         Some("degraded") => (ICON_DEGRADED, "Degraded".to_string()),
         Some("error") => (ICON_ERROR, "Error".to_string()),
         _ => (ICON_OFFLINE, "Offline".to_string()),
-    };
-    Some((icon, format!("LMForge — {text}")))
+    }
 }
 
 #[cfg(test)]
@@ -115,8 +124,15 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn at(address: &str) -> Connection {
+        Connection {
+            name: "gpu box".into(),
+            address: address.into(),
+        }
+    }
+
     fn tooltip(seen: Seen) -> Option<String> {
-        appearance(&seen).map(|(_, text)| text)
+        appearance(&at(LOCAL_ENGINE), &seen).map(|(_, text)| text)
     }
 
     fn status(overall: &str, models: serde_json::Value) -> Seen {
@@ -136,5 +152,11 @@ mod tests {
         assert_eq!(tooltip(Seen::Refused).unwrap(), "LMForge — Access refused");
         assert_eq!(tooltip(Seen::Unreachable).unwrap(), "LMForge — Offline");
         assert_eq!(tooltip(Seen::NoStatus), None);
+    }
+
+    #[test]
+    fn the_tooltip_names_an_engine_on_another_machine() {
+        let (_, text) = appearance(&at("http://gpu:11430"), &Seen::Unreachable).unwrap();
+        assert_eq!(text, "LMForge on gpu box — Offline");
     }
 }

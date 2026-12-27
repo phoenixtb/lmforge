@@ -8,7 +8,7 @@
   import { onMount } from 'svelte';
   import { type as osType, arch as osArch } from '@tauri-apps/plugin-os';
   import { onKeyEntered } from '$lib/auth';
-  import { engineAddress, isDesktop } from '$lib/connection';
+  import { engineAddress, engineMachine, managesThisComputer } from '$lib/connection';
   import { dragOnEmpty } from '$lib/drag';
   import { toast } from '$lib/stores/toasts';
   import { statusStore } from '$lib/stores/status';
@@ -28,8 +28,8 @@
   /** Persisted restart_required — set after storage apply or config save. */
   let restartNeeded = $state(false);
 
-  /** Folder picker, service status and restart come from the desktop shell. */
-  const desktop = isDesktop();
+  /** Folder picker, service status and restart work for the engine on this computer, in the desktop app. */
+  const thisComputer = managesThisComputer();
   let configLoaded = false;
 
   // ── Storage change flow ──────────────────────────────────────────────────────
@@ -62,7 +62,7 @@
   let restartingDaemon  = $state(false);
 
   async function loadServiceStatus() {
-    if (!desktop) return;
+    if (!thisComputer) return;
     loadingServiceStatus = true;
     try {
       serviceStatus = await invoke<ServiceStatus>('get_service_status');
@@ -344,6 +344,7 @@
             Point <strong>Models</strong> at a shared volume (e.g. a virtio-fs mount) to reuse one
             weights library across VMs. The data root is fixed at install time. A daemon restart
             is required for a models-dir change to take effect.
+            {#if !thisComputer}Paths are on <strong>{engineMachine()}</strong>.{/if}
           </p>
 
           {#if restartNeeded && !showRestartModal}
@@ -375,7 +376,7 @@
                   placeholder="(default: data_dir/models)"
                   bind:value={pendingModelsDir}
                 />
-                {#if desktop}
+                {#if thisComputer}
                   <button class="btn btn--ghost btn--sm" onclick={async () => {
                     const p = await browseDir('Select models directory');
                     if (p) pendingModelsDir = p;
@@ -504,13 +505,13 @@
                   them and the app stays usable while they download.
                 {/if}
               </p>
-              {#if !desktop}
+              {#if !thisComputer}
                 <p class="modal-body">
-                  Run <code>lmforge service restart</code> on the machine the daemon runs on.
+                  Run <code>lmforge service restart</code> on {engineMachine()}, where the daemon runs.
                 </p>
               {/if}
               <div class="modal-actions modal-actions--col">
-                {#if desktop}
+                {#if thisComputer}
                   <button
                     class="btn btn--primary btn--sm"
                     onclick={doRestartDaemon}
@@ -520,7 +521,7 @@
                   </button>
                 {/if}
                 <button class="btn btn--ghost btn--sm" onclick={ackRestart}>
-                  {desktop ? "I'll restart later" : 'Close'}
+                  {thisComputer ? "I'll restart later" : 'Close'}
                 </button>
               </div>
             </div>
@@ -534,6 +535,7 @@
           <p class="section-desc">
             LMForge ships with a built-in recommended catalog. You can point to a custom directory
             of <code>.json</code> catalog files to override or extend it.
+            {#if !thisComputer}The path is on <strong>{engineMachine()}</strong>.{/if}
           </p>
 
           <div class="setting-row">
@@ -553,7 +555,7 @@
                   placeholder="(default built-in)"
                   bind:value={catalogDir}
                 />
-                {#if desktop}
+                {#if thisComputer}
                   <button class="btn btn--ghost btn--sm" onclick={browseCatalogDir}>
                     Browse…
                   </button>
@@ -724,17 +726,17 @@
         <section class="settings-section">
           <div class="row-spread">
             <h2 class="section-title">Daemon &amp; Service</h2>
-            {#if desktop}
+            {#if thisComputer}
               <button class="btn btn--ghost btn--sm" onclick={loadServiceStatus} disabled={loadingServiceStatus}>
                 {loadingServiceStatus ? 'Refreshing…' : 'Refresh'}
               </button>
             {/if}
           </div>
           <p class="section-desc">
-            {#if desktop}
+            {#if thisComputer}
               Control the LMForge daemon process and, if installed, the system service.
             {:else}
-              A browser cannot restart the daemon. Use the commands below on the machine it runs on.
+              The daemon runs on {engineMachine()} and can be restarted only there, with the commands below.
             {/if}
             Restarting picks up config changes that require a restart (storage dirs, port, etc.).
           </p>
@@ -777,7 +779,7 @@
             </div>
           {/if}
 
-          {#if desktop}
+          {#if thisComputer}
             <div class="daemon-actions">
               <button
                 class="btn btn--primary btn--sm"
@@ -791,7 +793,7 @@
 
           <div class="info-card">
             <div class="info-card-title">CLI commands</div>
-            {#if desktop}<p class="info-card-body">You can also manage the daemon from the terminal:</p>{/if}
+            {#if thisComputer}<p class="info-card-body">You can also manage the daemon from the terminal:</p>{/if}
             <pre class="info-code">{`lmforge stop && lmforge start   # restart foreground daemon
 lmforge service restart         # restart via service manager
 lmforge service status          # show installation status`}</pre>

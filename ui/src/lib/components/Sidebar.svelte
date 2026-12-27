@@ -9,6 +9,12 @@
   import { page } from '$app/stores';
   import { statusStore, isOnline } from '$lib/stores/status';
   import { dragAlways } from '$lib/drag';
+  import { keyNeeded } from '$lib/auth';
+  import ConnectionSwitcher from '$lib/components/ConnectionSwitcher.svelte';
+  import type { Overview } from '$lib/connections';
+
+  /** Null in a browser, which uses the engine that served the page. */
+  export let connections: Overview | null = null;
 
   $: status = $statusStore.overall_status;
   $: engine = $statusStore.engine_id;
@@ -21,7 +27,8 @@
     stopped: 'dot dot--stopped',
   } as Record<string,string>)[status] ?? 'dot dot--stopped';
 
-  $: statusLabel = ({
+  // The status itself takes a key on some engines: not knowing it is not "Offline".
+  $: statusLabel = status === 'stopped' && $keyNeeded ? 'Key needed' : ({
     ready: 'Ready', degraded: 'Degraded', error: 'Error',
     starting: 'Starting…', stopped: 'Offline',
   } as Record<string,string>)[status] ?? 'Offline';
@@ -77,6 +84,10 @@
 
   <!-- Traffic-light zone: macOS Overlay mode paints 🔴🟡🟢 here -->
   <div class="tl-zone" data-tauri-drag-region onpointerdown={dragAlways} aria-hidden="true"></div>
+
+  {#if connections}
+    <div class="engine-choice"><ConnectionSwitcher {connections} /></div>
+  {/if}
 
   <!-- Navigation -->
   <div class="nav-body">
@@ -143,6 +154,8 @@
     flex-shrink: 0;
     cursor: default;
   }
+
+  .engine-choice { padding: 0 10px 14px; flex-shrink: 0; }
 
   .nav-body {
     flex: 1; overflow-y: auto;
