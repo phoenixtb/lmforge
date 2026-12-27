@@ -132,7 +132,7 @@ test('nothing on the page needs the desktop app', async ({ page }) => {
   await expect(page.getByLabel('Models directory')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Browse…' })).toHaveCount(0);
   await page.locator('.snav-item', { hasText: 'Daemon' }).click();
-  await expect(page.getByText('A browser cannot restart the daemon')).toBeVisible();
+  await expect(page.getByText('can be restarted only there')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Restart daemon' })).toHaveCount(0);
   await page.locator('.snav-item', { hasText: 'About' }).click();
   await expect(page.getByRole('definition').filter({ hasText: new URL(remote.url).host })).toBeVisible();

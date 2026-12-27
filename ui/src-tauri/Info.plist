@@ -16,5 +16,8 @@
   -->
   <key>LSUIElement</key>
   <true/>
+  <!-- macOS shows this once, when the app first reaches for another machine. -->
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>LMForge connects to the engines you add from other machines on your network.</string>
 </dict>
 </plist>

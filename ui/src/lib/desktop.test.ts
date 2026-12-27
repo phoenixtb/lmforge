@@ -1,11 +1,13 @@
 import type { Channel } from '@tauri-apps/api/core';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { request, errorFrom } from './http';
+import { registerPrompt, setKey } from './auth';
+import { setDesktopEngine } from './connection';
+import { checkKey, errorFrom, request } from './http';
 import { readEvents } from './sse';
 
 interface Sent {
-  request: { method: string; path: string; headers: [string, string][]; body: string | null; key: string | null };
+  request: { engine: string; method: string; path: string; headers: [string, string][]; body: string | null; key: string | null };
   chunks: Channel;
 }
 
@@ -13,6 +15,7 @@ const HEAD = { status: 200, headers: [['content-type', 'text/event-stream']] };
 
 let sent: Sent[];
 let cancelled: number[];
+let savedKeys: unknown[];
 let answer: () => unknown;
 
 /** Deliver to the page what the app sends through the channel of the last request. */
@@ -25,9 +28,12 @@ function deliver(message: string | { error: string | null }, index: number) {
 beforeEach(() => {
   sent = [];
   cancelled = [];
+  savedKeys = [];
   answer = () => HEAD;
+  setDesktopEngine({ name: 'gpu box', address: 'http://gpu:11430', local: false });
   mockIPC((command, args) => {
     if (command === 'cancel_request') return void cancelled.push((args as { id: number }).id);
+    if (command === 'save_key') return (savedKeys.push(args), { only_until_closed: null });
     expect(command).toBe('engine_request');
     sent.push(args as unknown as Sent);
     return answer();
@@ -43,12 +49,33 @@ describe('a request in the desktop app', () => {
       body: '{"a":1}',
     });
     expect(sent[0].request).toEqual({
+      engine: 'http://gpu:11430',
       method: 'POST',
       path: '/lf/config',
       headers: [['content-type', 'application/json']],
       body: '{"a":1}',
       key: null,
     });
+  });
+
+  it('leaves the key to the app, except for one that is being tried', async () => {
+    await setKey('s3cret');
+    expect(savedKeys).toEqual([{ address: 'http://gpu:11430', key: 's3cret' }]);
+    await request('/lf/status');
+    await checkKey('another');
+    expect(sent.map(({ request }) => request.key)).toEqual([null, 'another']);
+  });
+
+  it('asks for the key and repeats a refused change', async () => {
+    const answers = [401, 200];
+    answer = () => {
+      deliver('{"error":{"message":"","code":"management_key_required"}}', 0);
+      deliver({ error: null }, 1);
+      return { status: answers.shift(), headers: [] };
+    };
+    const forget = registerPrompt(async () => (await setKey('s3cret'), true));
+    expect((await request('/lf/config', { method: 'POST' })).status).toBe(200);
+    forget();
   });
 
   it('streams the body in order, also when parts arrive out of order', async () => {

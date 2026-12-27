@@ -4,7 +4,7 @@
   import { statusStore, activePull } from '$lib/stores/status';
   import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
   import { open } from '@tauri-apps/plugin-dialog';
-  import { isDesktop } from '$lib/connection';
+  import { engineMachine, managesThisComputer } from '$lib/connection';
 
   // Svelte 5 prop — pre-filled model ID (e.g. from a future entry point)
   let { prefill = '', ondone }: { prefill?: string; ondone?: () => void } = $props();
@@ -175,7 +175,7 @@
           </span>
         {/if}
       </div>
-      {#if isDesktop()}
+      {#if managesThisComputer()}
         <button class="btn btn--ghost btn--sm browse-btn" onclick={browsePath} disabled={pulling} title="Pick a local model directory">
           Browse…
         </button>
@@ -268,10 +268,10 @@
       <div class="help-icon">📁</div>
       <div class="help-title">Local Directory</div>
       <div class="help-desc">
-        {#if isDesktop()}
+        {#if managesThisComputer()}
           Point to an existing local model directory. Click <em>Browse…</em> to pick one with the file picker.
         {:else}
-          Type the path of an existing model directory on the machine the engine runs on.
+          Type the path of an existing model directory on the machine the engine runs on ({engineMachine()}).
         {/if}
       </div>
       <div class="help-example mono">/path/to/my-model</div>

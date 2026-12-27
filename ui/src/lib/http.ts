@@ -1,6 +1,6 @@
 /** Requests to the daemon: its address, the key, and what happens when it is refused. */
 
-import { askForKey, currentKey, keyNeeded, type KeyNeed } from '$lib/auth';
+import { askForKey, currentKey, keyChanges, keyNeeded, type KeyNeed } from '$lib/auth';
 import { baseUrl, isDesktop } from '$lib/connection';
 import { engineFetch } from '$lib/desktop';
 
@@ -26,8 +26,10 @@ export interface RequestOptions {
   interactive?: boolean;
 }
 
-function send(path: string, init: RequestInit, key: string | null): Promise<Response> {
-  if (isDesktop()) return engineFetch(path, init, key);
+/** Send a request with the key in use, or with one to try. */
+function send(path: string, init: RequestInit, tried: string | null = null): Promise<Response> {
+  if (isDesktop()) return engineFetch(path, init, tried);
+  const key = tried ?? currentKey();
   const headers = new Headers(init.headers);
   if (key) headers.set('Authorization', `Bearer ${key}`);
   return fetch(`${baseUrl()}${path}`, { ...init, headers });
@@ -54,8 +56,8 @@ export async function request(
 ): Promise<Response> {
   let met: KeyNeed | null = null;
   for (;;) {
-    const sentKey = currentKey();
-    const res = await send(path, init, sentKey);
+    const sentWith = keyChanges();
+    const res = await send(path, init);
     const need = await keyNeededFor(res);
     if (!need) return res;
     if (!interactive) {
@@ -65,7 +67,7 @@ export async function request(
     if (met === need || met === 'manage') return res;
     met = need;
     // The key may have been entered while this request was under way.
-    if (currentKey() === sentKey && !(await askForKey(need))) return res;
+    if (keyChanges() === sentWith && !(await askForKey(need))) return res;
   }
 }
 
@@ -90,7 +92,7 @@ export async function checkKey(key: string): Promise<KeyNeed | null> {
 /** Which keys the daemon has; null when it does not tell this client. */
 export async function configuredKeys(): Promise<{ api: boolean; admin: boolean } | null> {
   try {
-    const res = await send('/lf/config', { cache: 'no-store' }, currentKey());
+    const res = await send('/lf/config', { cache: 'no-store' });
     if (!res.ok) return null;
     const config = await res.json();
     return { api: Boolean(config.api_key_set), admin: Boolean(config.admin_key_set) };

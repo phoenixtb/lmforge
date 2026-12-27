@@ -5,8 +5,8 @@
    * request that needed it is not sent with one that does not help.
    */
   import { onMount } from 'svelte';
-  import { currentKey, registerPrompt, setKey, type KeyNeed } from '$lib/auth';
-  import { engineAddress } from '$lib/connection';
+  import { hasKey, registerPrompt, setKey, type KeyNeed } from '$lib/auth';
+  import { engineAddress, isDesktop } from '$lib/connection';
   import { checkKey, configuredKeys } from '$lib/http';
 
   let dialog: HTMLDialogElement;
@@ -34,7 +34,7 @@
     dialog.showModal();
     void configuredKeys().then((keys) => {
       configured = keys;
-      hasLesserKey = needed === 'manage' && Boolean(currentKey()) && keys?.admin === true;
+      hasLesserKey = needed === 'manage' && hasKey() && keys?.admin === true;
     });
     return new Promise((resolve) => (answer = resolve));
   }
@@ -50,7 +50,7 @@
       const goodFor = await checkKey(key);
       if (answer !== waiting) return; // cancelled meanwhile
       if (goodFor === 'manage' || goodFor === need) {
-        setKey(key);
+        await setKey(key);
         answer?.(true);
         answer = null;
         dialog.close();
@@ -116,8 +116,8 @@
         {:else}
           The engine at <strong>{engineAddress()}</strong> needs its key for this. It is
         {/if}
-        <code>{setting}</code> in <code>config.toml</code> on that machine, and is kept only until this page is
-        closed or reloaded.
+        <code>{setting}</code> in <code>config.toml</code> on that machine, and is kept
+        {isDesktop() ? 'in the key store of this computer' : 'only until this page is closed or reloaded'}.
       </p>
       <label for="key-dialog-input">{keyName}</label>
       <!-- svelte-ignore a11y_autofocus -->
