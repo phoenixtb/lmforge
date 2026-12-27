@@ -398,6 +398,7 @@ save a setting. On one machine: `npm run test:e2e` in `ui/`, which gives the dae
 | `service install` says "starts at boot" only when linger is actually on, and otherwise prints the exact command | `install_message_says_boot_only_when_linger_is_on`, `refused_message_gives_the_exact_command` |
 | Linger is enabled only when known to be off, and unknown is never reported as off | `linger_outcome_does_not_try_to_enable_when_already_on_or_unknown`, `linger_outcome_reports_whether_enabling_worked`, `parses_linger_value_output` |
 | A memory limit counts loaded models by the memory they are in, evicts idle ones, and never adds memory | `loaded_models_count_against_the_limit_of_the_memory_they_are_in`, `an_idle_model_is_unloaded_to_stay_below_the_limit`, `a_limit_only_ever_lowers_what_is_free` |
+| The engine keeps the GPU limit as well, whatever context the model was trained with | `a_limit_tells_the_engine_how_much_to_leave_free`, `a_draft_model_is_not_used_when_it_would_break_the_limit` |
 | A limit that cannot be kept is refused, not ignored | `a_memory_limit_must_be_more_than_zero`, `a_memory_limit_of_zero_is_a_400_and_is_not_saved` |
 | A config file with removed settings loads, and each one is named | `a_file_with_removed_settings_loads_and_each_one_is_named_once`, `a_project_file_is_named_but_not_read` |
 | Admission works with the RAM the machine has now | `grown_ram_replaces_the_recorded_total_and_leaves_the_gpu_alone` |

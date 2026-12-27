@@ -16,12 +16,18 @@ everything that is free at the moment of the load, and the other program finds t
    models.
 2. **A limit lowers the free memory that admission works with**, to `limit - what loaded models take`, and never raises
    it. Everything after that is the existing path: evict idle models, offload fewer layers, refuse.
-3. **What a model takes is its planned footprint**, split into a GPU and a system memory share by the number of
-   offloaded layers. Measured use per process is not available on every platform.
-4. **Unified memory counts against both limits**, because it is one memory.
-5. **llama.cpp only.** oMLX, vLLM, SGLang and TabbyAPI manage a share of the memory themselves. The daemon logs that the
+3. **The engine keeps the limit too.** For a chat model on a GPU, llama-server chooses the context, and it takes the
+   whole trained context when that fits: Qwen3 4B needs 3.6 GB with 4,096 tokens and takes 8.4 GB with its 40,960. A
+   limit that only LMForge's plan respects would not hold. So the pool passes `--fit-target`, the memory to leave free,
+   and llama-server shortens the context until it fits. It does not count a draft model for speculative decoding, which
+   took another 4.6 GB, so no draft model is used while a limit is set.
+4. **What a loaded model takes is what the load took from the GPU**, or the planned footprint when that is more. The part
+   in system memory is the plan. Sizes measured in earlier loads are ignored for such models while a limit is set,
+   because without the limit they were larger.
+5. **Unified memory counts against both limits**, because it is one memory.
+6. **llama.cpp only.** oMLX, vLLM, SGLang and TabbyAPI manage a share of the memory themselves. The daemon logs that the
    limits are not applied.
-6. **A limit of zero or less, or one that is not a number, stops the start**, and `POST /lf/config` refuses it. Running
+7. **A limit of zero or less, or one that is not a number, stops the start**, and `POST /lf/config` refuses it. Running
    without the limit the user asked for is worse than not running.
 
 Alternatives considered:
@@ -32,5 +38,7 @@ Alternatives considered:
 
 ## Consequences
 
-- Real use can differ from the plan by the planner's error, so a limit needs some headroom.
+- A limit works like a smaller graphics card. A chat model that is alone takes as much of it as it can use, so the next
+  model usually evicts it, and long conversations get less context.
+- Models that are not on a GPU, and vision models, are kept by the plan alone, whose error is a few hundred MB.
 - A limit set in v0.3.0 or earlier, where it did nothing, starts to work with the upgrade.

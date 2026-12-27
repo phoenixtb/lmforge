@@ -25,8 +25,9 @@ pub struct ActiveSlot {
     /// Byte-size of the model weights — used for VRAM budgeting and the
     /// calibration cache. Sourced from the model index at load time.
     pub size_bytes: u64,
-    /// Planned footprint (GB), split by where it lives. Counted against the
-    /// configured memory limits.
+    /// Footprint (GB), split by where it lives: the plan, or what the load
+    /// took from the GPU when that was more. Counted against the configured
+    /// memory limits.
     pub gpu_gb: f32,
     pub ram_gb: f32,
     pub status: EngineStatus,
@@ -264,6 +265,42 @@ impl ProcessPoolResidency {
         } else {
             free_gb
         }
+    }
+
+    /// How much GPU memory llama-server must leave free so that a context it
+    /// sizes itself stays within the limits. `None` when they allow all of
+    /// `probed_gb`, or when the context is fixed and so in the plan.
+    fn fit_target_mib(
+        probed_gb: f32,
+        allowed_gb: f32,
+        vendor: crate::hardware::probe::GpuVendor,
+        plan: &crate::engine::adapter::LoadPlan,
+    ) -> Option<u32> {
+        // llama-server's own default for `--fit-target`.
+        const DEFAULT_MIB: f32 = 1024.0;
+        if !plan.runtime.ctx_fitted || probed_gb <= allowed_gb {
+            return None;
+        }
+        let free_gb = probed_gb + crate::hardware::vram::vram_pad_gb(vendor);
+        let reserve_gb = free_gb - allowed_gb + plan.footprint.spec_gb.max(0.0);
+        Some((reserve_gb * 1024.0).max(DEFAULT_MIB).ceil() as u32)
+    }
+
+    /// Make the plan of a model whose context the engine sizes fit the limits.
+    /// Sizes measured without a limit do not apply, and no draft model: it gets
+    /// as much context as the model, on top of what `--fit-target` leaves.
+    /// Returns whether the plan is such a one.
+    fn plan_within_limits(&self, plan: &mut crate::engine::adapter::LoadPlan) -> bool {
+        use crate::engine::speculative::{SpecMode, SpecResolved};
+        if !plan.runtime.ctx_fitted || self.limits == MemoryLimits::default() {
+            return false;
+        }
+        if plan.spec.mode == SpecMode::DraftModel {
+            plan.spec =
+                SpecResolved::off("a memory limit is set, which a draft model would exceed");
+            plan.footprint.spec_gb = 0.0;
+        }
+        true
     }
 
     /// The limits as the reader of a refusal needs them; empty without any.
@@ -706,12 +743,12 @@ impl ProcessPoolResidency {
             free_before,
         );
 
+        let limited = self.plan_within_limits(&mut plan);
         let cal_ctx = plan.runtime.ctx_size;
         let cal_key =
             crate::engine::calibration::signature(model_id, cal_ctx, plan.spec.mode, role);
-        if let Some(measured) = self.calibration.get(&cal_key) {
-            plan.footprint.calibrated_total_gb = Some(measured);
-        }
+        let measured_before = self.calibration.get(&cal_key).filter(|_| !limited);
+        plan.footprint.calibrated_total_gb = measured_before;
 
         self.evict_for_memory(plan.footprint.effective_total_gb())
             .await?;
@@ -738,7 +775,8 @@ impl ProcessPoolResidency {
             }
         }
 
-        let free_now = self.memory_free_gb(&profile);
+        let probed_now = self.probed_free_gb(&profile);
+        let free_now = self.within_limits(&profile, probed_now);
         let mut plan = self.adapter.plan_load(
             model_id,
             &model_dir,
@@ -747,9 +785,8 @@ impl ProcessPoolResidency {
             size_bytes,
             free_now,
         );
-        if let Some(measured) = self.calibration.get(&cal_key) {
-            plan.footprint.calibrated_total_gb = Some(measured);
-        }
+        self.plan_within_limits(&mut plan);
+        plan.footprint.calibrated_total_gb = measured_before;
         let needed = plan.footprint.effective_total_gb();
         let base = plan.footprint.base_gb();
 
@@ -887,6 +924,9 @@ impl ProcessPoolResidency {
             }
         }
 
+        plan.runtime.fit_target_mib =
+            Self::fit_target_mib(probed_now, free_now, profile.gpu_vendor, &plan);
+
         let vram_est_gb = plan.footprint.effective_total_gb();
         let port = self.allocate_port();
 
@@ -908,7 +948,6 @@ impl ProcessPoolResidency {
         }
 
         let on_gpu = profile.gpu_vendor != crate::hardware::probe::GpuVendor::None;
-        let free_pre_spawn = if on_gpu { free_now } else { 0.0 };
 
         let mut engine = match self
             .spawn_adapter_process(model_id, &model_dir, port, role, &plan)
@@ -950,12 +989,12 @@ impl ProcessPoolResidency {
             }
         }
 
+        let mut measured_gb = 0.0;
         if on_gpu {
-            let free_after = self.memory_free_gb(&profile);
-            let measured = free_pre_spawn - free_after;
+            measured_gb = probed_now - self.probed_free_gb(&profile);
             let key =
                 crate::engine::calibration::signature(model_id, cal_ctx, engine.spec_mode, role);
-            self.calibration.record(key, measured);
+            self.calibration.record(key, measured_gb);
         }
 
         let footprint_gb = plan.footprint.effective_total_gb();
@@ -972,7 +1011,7 @@ impl ProcessPoolResidency {
                 last_accessed: keepalive::now_secs(),
                 keep_alive_secs,
                 size_bytes,
-                gpu_gb: footprint_gb - ram_gb,
+                gpu_gb: (footprint_gb - ram_gb).max(measured_gb),
                 ram_gb,
                 status: EngineStatus::Ready,
                 role,
@@ -1322,6 +1361,56 @@ mod tests {
         assert_eq!(pool.within_limits(&discrete, 20.0), 20.0);
         assert_eq!(pool.within_limits(&unified, 20.0), 1.0, "one memory");
         assert_eq!(pool.within_limits(&cpu, 20.0), 7.0);
+    }
+
+    fn chat_plan(ctx_fitted: bool) -> crate::engine::adapter::LoadPlan {
+        crate::engine::adapter::LoadPlan {
+            footprint: crate::hardware::vram::VramFootprint {
+                spec_gb: 0.5,
+                ..crate::hardware::vram::VramFootprint::from_size_bytes(0)
+            },
+            spec: crate::engine::speculative::SpecResolved::off("test"),
+            runtime: crate::engine::adapters::llamacpp::RuntimePlan {
+                ctx_fitted,
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn a_limit_tells_the_engine_how_much_to_leave_free() {
+        use crate::hardware::probe::GpuVendor::{Apple, Nvidia};
+        let target = |probed, allowed, fitted| {
+            ProcessPoolResidency::fit_target_mib(probed, allowed, Apple, &chat_plan(fitted))
+        };
+        assert_eq!(target(15.0, 6.0, true), Some(9728), "9 GB and spec's 0.5");
+        assert_eq!(
+            ProcessPoolResidency::fit_target_mib(15.0, 6.0, Nvidia, &chat_plan(true)),
+            Some(10240),
+            "and the 0.5 that the probe leaves out"
+        );
+        assert_eq!(target(6.2, 6.0, true), Some(1024), "not below the default");
+        assert_eq!(target(6.0, 6.0, true), None, "nothing is held back");
+        assert_eq!(target(15.0, 6.0, false), None, "the context is fixed");
+    }
+
+    #[test]
+    fn a_draft_model_is_not_used_when_it_would_break_the_limit() {
+        use crate::engine::speculative::SpecMode;
+        let (mut pool, _tmp) = test_pool();
+        let planned = |pool: &ProcessPoolResidency, mode, ctx_fitted| {
+            let mut plan = chat_plan(ctx_fitted);
+            plan.spec.mode = mode;
+            let limited = pool.plan_within_limits(&mut plan);
+            (limited, plan.spec.mode, plan.footprint.spec_gb)
+        };
+        let draft = SpecMode::DraftModel;
+        assert_eq!(planned(&pool, draft, true), (false, draft, 0.5));
+        pool.limits.gpu_gb = Some(6.0);
+        assert_eq!(planned(&pool, draft, true), (true, SpecMode::Off, 0.0));
+        let mtp = SpecMode::Mtp;
+        assert_eq!(planned(&pool, mtp, true), (true, mtp, 0.5), "in the plan");
+        assert_eq!(planned(&pool, draft, false), (false, draft, 0.5));
     }
 
     #[tokio::test]

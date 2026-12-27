@@ -884,9 +884,9 @@ embed_batch_size  = 32            # max inputs per engine call for /v1/embedding
 # auto_load = []
 ```
 
-A limit on memory works like less memory: idle models are unloaded to stay below it, fewer layers go to the GPU, and a
-model that still does not fit is refused. On Apple Silicon, both limits count the same memory. A limit is compared with
-the size LMForge plans for a model, so leave some room.
+A limit works like having less memory: chat models get a shorter context and no draft model, idle models are unloaded to
+make room, and a model that still does not fit is refused. On Apple Silicon, both limits count the same memory. Sizes
+are partly estimates, so leave a few hundred MB of room.
 
 v0.3.0 and earlier accepted `max_gpu_memory_fraction`, `min_free_disk_gb`, `max_model_storage_gb`, `default_chat_model`
 and `default_embed_model` without using them. They are gone: a file that has them still loads, and `lmforge start` names

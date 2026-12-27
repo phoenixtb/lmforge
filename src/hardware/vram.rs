@@ -81,6 +81,17 @@ pub fn get_free_vram(profile: &HardwareProfile) -> Option<f32> {
     free_vram
 }
 
+/// Kept back from the free VRAM of NVIDIA and AMD GPUs for the system and driver.
+const VRAM_PAD_GB: f32 = 0.5;
+
+/// What [`get_free_vram`] leaves out of the free VRAM that an engine sees.
+pub fn vram_pad_gb(vendor: GpuVendor) -> f32 {
+    match vendor {
+        GpuVendor::Nvidia | GpuVendor::Amd => VRAM_PAD_GB,
+        _ => 0.0,
+    }
+}
+
 /// Ledger-based fallback for [`get_free_vram`] returning `None` (probe
 /// failure) on a box whose *identity* says GPU. Rather than silently
 /// treating a failed probe as "0 GB free" (which degrades a healthy GPU box
@@ -322,7 +333,7 @@ fn get_free_nvidia_vram() -> Option<f32> {
         && let Ok(free_mib) = first_line.trim().parse::<f32>()
     {
         let free_gb = free_mib / 1024.0;
-        return Some((free_gb - 0.5).max(0.0)); // 512MB safety pad
+        return Some((free_gb - VRAM_PAD_GB).max(0.0));
     }
     None
 }
@@ -422,7 +433,7 @@ fn get_free_amd_vram() -> Option<f32> {
     if let Some(total) = windows_amd_adapter_ram_gb() {
         // AdapterRAM is total dedicated memory; no free-memory API without ADL.
         // Return total minus a conservative OS/driver pad.
-        return Some((total - 0.5).max(0.0));
+        return Some((total - VRAM_PAD_GB).max(0.0));
     }
 
     if let Ok(output) = crate::util::subprocess::hidden("rocm-smi")
@@ -448,7 +459,7 @@ fn get_free_amd_vram() -> Option<f32> {
             }
         }
         if total > 0.0 {
-            return Some((total - used - 0.5).max(0.0) as f32); // 512MB safety pad
+            return Some(((total - used) as f32 - VRAM_PAD_GB).max(0.0));
         }
     }
     None
