@@ -98,11 +98,20 @@ function E2eEnsureCargo {
     Write-Host "cargo resolved at $((Get-Command cargo).Source)"
 }
 
+# The binary a release would contain, so with the dashboard inside.
 function E2eBuildLocal {
     E2eEnsureCargo
+    if (-not (Get-Command npm -ErrorAction SilentlyContinue)) { throw "npm not on PATH; install Node.js (the dashboard is part of the binary)" }
+    Push-Location (Join-Path $E2E_RepoRoot "ui")
+    try {
+        & npm ci --no-audit --no-fund
+        if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+        & npm run build:web
+        if ($LASTEXITCODE -ne 0) { throw "dashboard build failed" }
+    } finally { Pop-Location }
     Push-Location $E2E_RepoRoot
     try {
-        & cargo build --release --bin lmforge
+        & cargo build --release --bin lmforge --features dashboard
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
     } finally { Pop-Location }
     $b = Join-Path $E2E_RepoRoot "target\release\lmforge.exe"
@@ -189,6 +198,15 @@ function E2eSysinfoOk {
     $json = (Invoke-WebRequest "$E2E_Api/lf/sysinfo" -UseBasicParsing -TimeoutSec 15).Content | ConvertFrom-Json
     if ($null -eq $json.cpu_pct) { throw "no cpu_pct" }
     Write-Host "sysinfo ok (cpu_pct=$($json.cpu_pct))"
+}
+# The dashboard's page loads and names a script that loads too.
+function E2eDashboardOk {
+    $page = (Invoke-WebRequest "$E2E_Api/ui/" -UseBasicParsing -TimeoutSec 15).Content
+    if ($page -notmatch '/ui/_app/[^"]*\.js') { throw "the page names no script under /ui" }
+    $script = $Matches[0]
+    $type = (Invoke-WebRequest "$E2E_Api$script" -UseBasicParsing -TimeoutSec 15).Headers["Content-Type"]
+    if ("$type" -notmatch "javascript") { throw "$script is $type" }
+    Write-Host "dashboard ok ($script)"
 }
 
 function E2eServiceStatusOk {

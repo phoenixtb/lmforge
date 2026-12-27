@@ -32,11 +32,39 @@ env:
   REPO: phoenixtb/lmforge
 
 jobs:
+  # One bundle for every platform: its security policy holds hashes of the
+  # page's script, so all binaries must contain the same bytes.
+  dashboard-bundle:
+    name: Dashboard bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Build
+        working-directory: ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build:web
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: dashboard-bundle
+          path: ui/build-web
+          if-no-files-found: error
+          retention-days: 1
+
   # ─────────────────────────────────────────────────────────────────────────────
   #  Core binary — one job per platform/arch
   # ─────────────────────────────────────────────────────────────────────────────
   build-core:
     name: Core — ${{ matrix.asset_name }}
+    needs: dashboard-bundle
     runs-on: ${{ matrix.os }}
     env:
       # Keep the minimum macOS at 14 on the macos-15 runner. rustc honours this directly; build.rs turns it into
@@ -86,13 +114,19 @@ jobs:
         if: matrix.cross == true
         run: cargo install cross --git https://github.com/cross-rs/cross
 
+      - name: Download the dashboard bundle
+        uses: actions/download-artifact@v7
+        with:
+          name: dashboard-bundle
+          path: ui/build-web
+
       - name: Build (native)
         if: matrix.cross != true
-        run: cargo build --release --bin lmforge --target ${{ matrix.target }}
+        run: cargo build --release --bin lmforge --features dashboard --target ${{ matrix.target }}
 
       - name: Build (cross)
         if: matrix.cross == true
-        run: cross build --release --bin lmforge --target ${{ matrix.target }}
+        run: cross build --release --bin lmforge --features dashboard --target ${{ matrix.target }}
 
       - name: Rename artifact (Unix)
         if: runner.os != 'Windows'
@@ -430,9 +464,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Download all artifacts
+      # Every file in artifacts/ is published, so the dashboard's own files
+      # must not be among them.
+      - name: Download the release artifacts
         uses: actions/download-artifact@v7
         with:
+          pattern: "{lmforge,LMForge-UI}-*"
           path: artifacts/
           merge-multiple: true
 

@@ -29,6 +29,7 @@ E2eStep "install-core"         { E2eInstallCore }
 E2eStep "binary installed"     { E2eBinaryInstalled }
 E2eStep "health"               { E2eHealthOk }
 E2eStep "sysinfo"              { E2eSysinfoOk }
+E2eStep "dashboard"            { E2eDashboardOk }
 E2eStep "service status"       { E2eServiceStatusOk }
 E2eStep "autostart registered" { E2eAutostartRegistered }
 E2eStep "uninstall-core"       { E2eUninstallCore }

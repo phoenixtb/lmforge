@@ -374,6 +374,7 @@ if ($InitOk -and $DaemonUp) {
         Write-Host "  Retry: lmforge service install" -ForegroundColor Yellow
     }
     Write-Host "  API:  http://127.0.0.1:11430" -ForegroundColor White
+    Write-Host "  Dashboard: http://127.0.0.1:11430/ui" -ForegroundColor White
 } else {
     Warn "LMForge $Version installed WITH PROBLEMS - it is not usable yet:"
     Write-Host ""

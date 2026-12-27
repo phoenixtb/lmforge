@@ -324,6 +324,7 @@ else
     echo -e "${YELLOW}  Retry: lmforge service install${NC}"
 fi
 echo    "  API:   http://127.0.0.1:11430"
+echo    "  Dashboard: http://127.0.0.1:11430/ui"
 echo    "  Logs:  ${HOME}/.lmforge/logs/daemon.out.log"
 echo ""
 echo    "  Quick start:"
