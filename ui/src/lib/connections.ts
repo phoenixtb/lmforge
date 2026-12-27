@@ -2,6 +2,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { setDesktopEngine } from '$lib/connection';
+import { versionMismatch } from '$lib/version';
 
 export interface Connection {
   name: string;
@@ -20,7 +21,8 @@ export interface Overview {
 
 /** What an address and a key are good for. */
 export type Probe =
-  | { result: 'unreachable'; reason: string }
+  | { result: 'unreachable' | 'certificate_refused'; reason: string }
+  | { result: 'engine_behind_proxy_down' }
   | { result: 'not_lmforge' | 'host_not_allowed' | 'key_needed' | 'key_refused' }
   | { result: 'works_without_key' | 'runs_models' | 'manages'; version: string }
   | { result: 'unclear'; status: number };
@@ -64,8 +66,13 @@ export function startOver(): void {
   window.location.assign('/');
 }
 
-export function describeProbe(probe: Probe): { ok: boolean; text: string } {
-  const works = (text: string) => ({ ok: true, text });
+/** What to tell the user. `appVersion` adds a hint when the engine is of another version. */
+export function describeProbe(probe: Probe, appVersion = ''): { ok: boolean; text: string } {
+  const mismatch = 'version' in probe && versionMismatch(appVersion, probe.version);
+  const hint = mismatch
+    ? ` It is ${mismatch === 'engine_older' ? 'older' : 'newer'} than this app (${appVersion}); update the older one if something does not work.`
+    : '';
+  const works = (text: string) => ({ ok: true, text: text + hint });
   const fails = (text: string) => ({ ok: false, text });
   switch (probe.result) {
     case 'manages':
@@ -82,6 +89,10 @@ export function describeProbe(probe: Probe): { ok: boolean; text: string } {
       return fails('The engine does not know this host name. Use its IP address, enter a key, or add the name to allowed_hosts in its config.toml.');
     case 'not_lmforge':
       return fails('Something answers at this address, but it is not an LMForge engine.');
+    case 'certificate_refused':
+      return fails(`Something answers at this address, but this computer does not trust its certificate. Install the certificate authority of the engine's proxy here, or check the name in the address. (${probe.reason})`);
+    case 'engine_behind_proxy_down':
+      return fails('A proxy answers at this address, but it does not reach the engine. Is the engine running?');
     case 'unreachable':
       return fails(`Nothing answers at this address. The engine must be running, with bind_address = "0.0.0.0" in its config.toml. (${probe.reason})`);
     case 'unclear':

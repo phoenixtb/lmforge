@@ -6,6 +6,7 @@
   import ToastContainer from '$lib/components/ToastContainer.svelte';
   import MigrationBanner from '$lib/components/MigrationBanner.svelte';
   import KeyBanner from '$lib/components/KeyBanner.svelte';
+  import VersionBanner from '$lib/components/VersionBanner.svelte';
   import KeyDialog from '$lib/components/KeyDialog.svelte';
   import { statusStore, daemonOnline, isConnecting } from '$lib/stores/status';
   import { loadHardware } from '$lib/stores/hardware';
@@ -205,6 +206,7 @@
     <Sidebar connections={data.connections} />
     <div class="content-region">
       <KeyBanner />
+      <VersionBanner />
       <MigrationBanner />
       <slot />
     </div>

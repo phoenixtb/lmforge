@@ -3,6 +3,7 @@
 <script lang="ts">
   /** Desktop app only: the engines the app knows. A browser talks to the engine that served the page. */
   import { invalidateAll } from '$app/navigation';
+  import { getVersion } from '@tauri-apps/api/app';
   import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
   import { setKey } from '$lib/auth';
   import {
@@ -31,7 +32,10 @@
   }
 
   const probe = (address: string, key: string | null): Promise<Result> =>
-    testConnection(address, key).then(describeProbe, (e) => ({ ok: false, text: String(e) }));
+    testConnection(address, key).then(
+      async (result) => describeProbe(result, await getVersion()),
+      (e) => ({ ok: false, text: String(e) }),
+    );
 
   async function test({ address }: Connection) {
     testing = address;

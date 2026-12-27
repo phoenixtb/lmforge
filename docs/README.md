@@ -20,6 +20,7 @@ Proposed ADRs live under [`architecture/proposals/`](./architecture/proposals/) 
 | [INSTALL_LINUX.md](./dev/INSTALL_LINUX.md) | Linux + NVIDIA dev setup |
 | [INSTALL_MACOS.md](./dev/INSTALL_MACOS.md) | Apple Silicon dev setup |
 | [INSTALL_WINDOWS.md](./dev/INSTALL_WINDOWS.md) | Native Windows + WSL2 |
+| [REMOTE_ACCESS.md](./dev/REMOTE_ACCESS.md) | Using a daemon from other machines: network, tunnel, reverse proxy with https |
 | [RELEASE.md](./dev/RELEASE.md) | Tag → draft → publish (maintainer) |
 
 Pinned versions: [versions.md](./versions.md). HTTP contracts: [contracts/](./contracts/).
