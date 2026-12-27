@@ -161,14 +161,17 @@ async fn separate_quantizations(config: &LmForgeConfig) {
             .into_iter()
             .filter_map(|id| Some((idx.get(&id)?.path.clone(), id)))
             .collect();
+        let mut left_alone = std::collections::HashSet::new();
         for separation in &separations {
             let folder = &separation.folder;
             let path = models_dir.join(folder).to_string_lossy().into_owned();
             if let Some(id) = in_use.get(&path) {
-                println!(
-                    "⚠ {folder} holds several quantizations, but {id} is loaded. Run \
-                     `lmforge models unload`, then scan again."
-                );
+                if left_alone.insert(folder) {
+                    println!(
+                        "⚠ {folder} holds several quantizations, but {id} is loaded. Run \
+                         `lmforge models unload`, then scan again."
+                    );
+                }
                 continue;
             }
             match folders::separate(separation, &mut idx, &data_dir, &models_dir) {
