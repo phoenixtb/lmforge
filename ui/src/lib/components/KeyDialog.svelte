@@ -1,27 +1,41 @@
 <script lang="ts">
   /**
-   * Asks for the daemon's API key. Mounted once, in the layout; requests open it
+   * Asks for the daemon's key. Mounted once, in the layout; requests open it
    * through `askForKey()`. A key is checked before it is accepted, so the
-   * request that needed it is not sent with a wrong one.
+   * request that needed it is not sent with one that does not help.
    */
   import { onMount } from 'svelte';
-  import { registerPrompt, setKey } from '$lib/auth';
+  import { currentKey, registerPrompt, setKey, type KeyNeed } from '$lib/auth';
   import { engineAddress } from '$lib/connection';
-  import { hasKeyConfigured, isKeyAccepted } from '$lib/http';
+  import { checkKey, configuredKeys } from '$lib/http';
 
   let dialog: HTMLDialogElement;
   let value = $state('');
   let error = $state('');
   let checking = $state(false);
-  /** False: the daemon has no key, so nothing typed here can work. Null: it does not say. */
-  let configured = $state<boolean | null>(null);
+  let need = $state<KeyNeed>('use');
+  /** Null until the daemon says which keys it has, or when it does not. */
+  let configured = $state<{ api: boolean; admin: boolean } | null>(null);
+  /** The key in use opened something, but not what is needed now. */
+  let hasLesserKey = $state(false);
   let answer: ((entered: boolean) => void) | null = null;
 
-  function ask(): Promise<boolean> {
+  /** Nothing typed here can work. */
+  const noKeyExists = $derived(configured !== null && !configured.api && !configured.admin);
+  const wantsAdminKey = $derived(need === 'manage' && configured?.admin === true);
+  const keyName = $derived(wantsAdminKey ? 'Admin key' : 'API key');
+  const setting = $derived(wantsAdminKey ? 'admin_key' : 'api_key');
+
+  function ask(needed: KeyNeed): Promise<boolean> {
+    need = needed;
     error = '';
     configured = null;
+    hasLesserKey = false;
     dialog.showModal();
-    void hasKeyConfigured().then((has) => (configured = has));
+    void configuredKeys().then((keys) => {
+      configured = keys;
+      hasLesserKey = needed === 'manage' && Boolean(currentKey()) && keys?.admin === true;
+    });
     return new Promise((resolve) => (answer = resolve));
   }
 
@@ -33,13 +47,15 @@
     checking = true;
     error = '';
     try {
-      const accepted = await isKeyAccepted(key);
+      const goodFor = await checkKey(key);
       if (answer !== waiting) return; // cancelled meanwhile
-      if (accepted) {
+      if (goodFor === 'manage' || goodFor === need) {
         setKey(key);
         answer?.(true);
         answer = null;
         dialog.close();
+      } else if (goodFor) {
+        error = 'This is the API key. It can run models, but not manage the engine.';
       } else {
         error = 'The engine did not accept this key.';
       }
@@ -77,8 +93,8 @@
   onkeydown={(e) => e.stopPropagation()}
 >
   <form onsubmit={submit}>
-    <h2 id="key-dialog-title">API key needed</h2>
-    {#if configured === false}
+    <h2 id="key-dialog-title">{keyName} needed</h2>
+    {#if noKeyExists}
       <div id="key-dialog-text">
         <p>
           The engine at <strong>{engineAddress()}</strong> has no API key, so it can only be managed from the
@@ -94,11 +110,16 @@
       </div>
     {:else}
       <p id="key-dialog-text">
-        The engine at <strong>{engineAddress()}</strong> needs its key for this. It is
-        <code>api_key</code> in <code>config.toml</code> on that machine, and is kept only until this page is
+        {#if hasLesserKey}
+          The key you entered can run models, but not manage the engine at <strong>{engineAddress()}</strong>.
+          That takes its admin key,
+        {:else}
+          The engine at <strong>{engineAddress()}</strong> needs its key for this. It is
+        {/if}
+        <code>{setting}</code> in <code>config.toml</code> on that machine, and is kept only until this page is
         closed or reloaded.
       </p>
-      <label for="key-dialog-input">API key</label>
+      <label for="key-dialog-input">{keyName}</label>
       <!-- svelte-ignore a11y_autofocus -->
       <input
         id="key-dialog-input"

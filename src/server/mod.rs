@@ -89,7 +89,9 @@ pub struct AppState {
     /// relocated (config/env/CLI) — e.g. a shared virtio-fs volume. Captured at
     /// daemon start; changing it via the config API requires a restart.
     pub models_dir: std::path::PathBuf,
-    pub api_key: Option<String>,
+    /// Whether the daemon has these keys; `auth` holds the keys themselves.
+    pub api_key_set: bool,
+    pub admin_key_set: bool,
     pub bind_address: String,
     pub config: Arc<RwLock<crate::config::LmForgeConfig>>,
     pub command_tx: tokio::sync::mpsc::Sender<ManagerCommand>,

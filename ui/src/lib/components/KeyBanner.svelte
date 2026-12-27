@@ -5,8 +5,8 @@
 
 {#if $keyNeeded}
   <div class="key-banner" role="status">
-    <span>This engine needs its API key to show everything here.</span>
-    <button type="button" class="btn btn--primary btn--sm" onclick={() => void askForKey()}>Enter key</button>
+    <span>This engine needs a key to show everything here.</span>
+    <button type="button" class="btn btn--primary btn--sm" onclick={() => void askForKey($keyNeeded ?? 'use')}>Enter key</button>
   </div>
 {/if}
 

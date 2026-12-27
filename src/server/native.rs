@@ -940,8 +940,9 @@ pub async fn model_delete(
 
 /// `GET /lf/config` — Get the current LMForge config
 ///
-/// The API key is never returned: `api_key` is always null, and `api_key_set`
-/// tells whether the daemon has one (from the file or the environment).
+/// Keys are never returned: `api_key` and `admin_key` are always null, and
+/// `api_key_set` and `admin_key_set` tell whether the daemon has them (from the
+/// file or the environment).
 ///
 /// Injects `restart_required: true` when the saved config's storage dirs differ
 /// from the live AppState dirs (i.e. a UI change is pending a restart).
@@ -953,7 +954,9 @@ pub async fn config_get(State(state): State<AppState>) -> impl IntoResponse {
         serde_json::to_value(&*config).unwrap_or(serde_json::Value::Object(Default::default()));
     if let Some(obj) = val.as_object_mut() {
         obj.insert("api_key".to_string(), serde_json::Value::Null);
-        obj.insert("api_key_set".to_string(), state.api_key.is_some().into());
+        obj.insert("api_key_set".to_string(), state.api_key_set.into());
+        obj.insert("admin_key".to_string(), serde_json::Value::Null);
+        obj.insert("admin_key_set".to_string(), state.admin_key_set.into());
         obj.insert("restart_required".to_string(), restart_required.into());
     }
 
@@ -969,6 +972,7 @@ pub async fn config_get(State(state): State<AppState>) -> impl IntoResponse {
 /// so that access to the API can never be turned into more access.
 const FILE_ONLY_SETTINGS: &[&str] = &[
     "api_key",
+    "admin_key",
     "trusted_networks",
     "management_networks",
     "unsafe_disable_auth",

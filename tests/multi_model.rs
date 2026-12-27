@@ -179,7 +179,8 @@ fn build_app_state(
         )),
         models_dir: data_dir.join("models"),
         data_dir,
-        api_key: None,
+        api_key_set: false,
+        admin_key_set: false,
         bind_address: "127.0.0.1:11430".to_string(),
         config: Arc::new(RwLock::new(cfg)),
         command_tx: cmd_tx,
@@ -196,7 +197,7 @@ fn build_app_state(
     // so ConnectInfo is absent; using unsafe_disable_auth keeps the test
     // surface focused on routing/handler behaviour rather than auth wiring.
     let auth_policy = Arc::new(lmforge::server::auth::AuthPolicy::from_config(
-        None,
+        lmforge::server::auth::Keys::default(),
         &toml::from_str("unsafe_disable_auth = true").unwrap(),
     ));
     let concurrency = lmforge::server::concurrency::ConcurrencyLimit::new(0, 0);
@@ -720,7 +721,8 @@ async fn tc09_request_body_limit_enforced_and_configurable() {
         )),
         models_dir: tmp.path().join("models"),
         data_dir: tmp.path().to_path_buf(),
-        api_key: None,
+        api_key_set: false,
+        admin_key_set: false,
         bind_address: "127.0.0.1:11430".to_string(),
         config: Arc::new(RwLock::new(cfg)),
         command_tx: cmd_tx,
@@ -733,7 +735,7 @@ async fn tc09_request_body_limit_enforced_and_configurable() {
     spawn_fake_manager(port_map, cmd_rx);
 
     let auth_policy = Arc::new(AuthPolicy::from_config(
-        None,
+        lmforge::server::auth::Keys::default(),
         &toml::from_str("unsafe_disable_auth = true").unwrap(),
     ));
     let concurrency = ConcurrencyLimit::new(0, 0);
@@ -960,7 +962,8 @@ async fn tc14_model_list_resolves_relative_index_against_custom_models_dir() {
         )),
         models_dir: models_dir.clone(),
         data_dir: data_dir.clone(),
-        api_key: None,
+        api_key_set: false,
+        admin_key_set: false,
         bind_address: "127.0.0.1:11430".to_string(),
         config: Arc::new(RwLock::new(lmforge::config::LmForgeConfig::default())),
         command_tx: cmd_tx,
@@ -973,7 +976,7 @@ async fn tc14_model_list_resolves_relative_index_against_custom_models_dir() {
     spawn_fake_manager(HashMap::new(), cmd_rx);
 
     let auth_policy = Arc::new(AuthPolicy::from_config(
-        None,
+        lmforge::server::auth::Keys::default(),
         &toml::from_str("unsafe_disable_auth = true").unwrap(),
     ));
     let concurrency = ConcurrencyLimit::new(0, 0);

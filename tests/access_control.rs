@@ -20,10 +20,11 @@ use lmforge::engine::adapters::llamacpp::LlamacppAdapter;
 use lmforge::engine::manager::{EngineMetrics, EngineState, EngineStatus};
 use lmforge::engine::registry::EngineConfig;
 use lmforge::server::AppState;
-use lmforge::server::auth::AuthPolicy;
+use lmforge::server::auth::{AuthPolicy, Keys};
 use lmforge::server::concurrency::ConcurrencyLimit;
 
 const KEY: &str = "s3cret-key";
+const ADMIN_KEY: &str = "s3cret-admin-key";
 const LOOPBACK: &str = "127.0.0.1";
 const LAN: &str = "192.168.1.42";
 const EVIL: &str = "https://evil.example";
@@ -54,10 +55,15 @@ struct Daemon {
 /// A daemon with the default settings and an API key, writing its config into
 /// a temp dir.
 fn daemon() -> Daemon {
+    daemon_with(&format!("api_key = \"{KEY}\"\n"))
+}
+
+/// `settings`: the content of its config file.
+fn daemon_with(settings: &str) -> Daemon {
     default_dir();
     let dir = tempfile::tempdir().unwrap();
     let config_path = dir.path().join("config.toml");
-    std::fs::write(&config_path, format!("api_key = \"{KEY}\"\n")).unwrap();
+    std::fs::write(&config_path, settings).unwrap();
     let cli = <lmforge::cli::Cli as clap::Parser>::parse_from([
         "lmforge",
         "--config",
@@ -67,7 +73,8 @@ fn daemon() -> Daemon {
         "init",
     ]);
     let config = lmforge::config::load(&cli).unwrap();
-    let policy = Arc::new(AuthPolicy::from_config(config.api_key.clone(), &config));
+    let keys = Keys::new(config.api_key.clone(), config.admin_key.clone());
+    let policy = Arc::new(AuthPolicy::from_config(keys, &config));
     let state = app_state(dir.path(), config);
     let router =
         lmforge::server::build_router(state, policy, ConcurrencyLimit::new(0, 0), 1024 * 1024);
@@ -94,7 +101,8 @@ fn app_state(data_dir: &Path, config: LmForgeConfig) -> AppState {
         adapter: Arc::new(EngineAdapterInstance::Llamacpp(LlamacppAdapter::default())),
         data_dir: data_dir.to_path_buf(),
         models_dir: data_dir.join("models"),
-        api_key: config.api_key.clone(),
+        api_key_set: config.api_key.is_some(),
+        admin_key_set: config.admin_key.is_some(),
         bind_address: "127.0.0.1".to_string(),
         config: Arc::new(RwLock::new(config)),
         command_tx,
@@ -197,6 +205,70 @@ async fn lan_client_needs_key_for_management() {
         assert!(!is_refusal(with_key.status()), "{path} with key");
         assert!(!is_refusal(send(LOOPBACK, &[]).await.status()), "{path}");
     }
+}
+
+/// Every route that changes the daemon or reads its logs, and one that does not exist.
+const MANAGEMENT: &[(Method, &str)] = &[
+    (Method::POST, "/lf/config"),
+    (Method::POST, "/lf/model/pull"),
+    (Method::POST, "/lf/model/switch"),
+    (Method::POST, "/lf/model/unload"),
+    (Method::DELETE, "/lf/model/delete/some-model"),
+    (Method::POST, "/lf/storage/apply"),
+    (Method::POST, "/lf/migration/cancel"),
+    (Method::POST, "/lf/migration/retry"),
+    (Method::POST, "/lf/errors/dismiss"),
+    (Method::GET, "/lf/logs/list"),
+    (Method::GET, "/lf/logs/tail"),
+    (Method::GET, "/lf/logs/stream"),
+    (Method::GET, "/lf/unknown"),
+];
+
+fn both_keys(more: &str) -> String {
+    format!("api_key = \"{KEY}\"\nadmin_key = \"{ADMIN_KEY}\"\n{more}")
+}
+
+#[tokio::test]
+async fn api_key_cannot_manage_when_an_admin_key_is_set() {
+    let open = daemon_with(&both_keys(""));
+    let closed = daemon_with(&both_keys("trusted_networks = []\n"));
+    let api = format!("Bearer {KEY}");
+    let admin = format!("Bearer {ADMIN_KEY}");
+    for (daemon, ip) in [(&open, LAN), (&open, "8.8.8.8"), (&closed, LOOPBACK)] {
+        for (method, path) in MANAGEMENT {
+            let send = |key| {
+                let headers = [(header::AUTHORIZATION, key)];
+                async move { daemon.send(ip, method.clone(), path, &headers, "{}").await }
+            };
+            assert_refused(
+                send(&api).await,
+                StatusCode::FORBIDDEN,
+                "admin_key_required",
+            )
+            .await;
+            let accepted = send(&admin).await.status();
+            assert!(!is_refusal(accepted), "{ip} {method} {path}: {accepted}");
+        }
+        for key in [&api, &admin] {
+            let headers = [(header::AUTHORIZATION, key.as_str())];
+            let response = daemon
+                .send(ip, Method::GET, "/lf/status", &headers, "")
+                .await;
+            assert_eq!(response.status(), StatusCode::OK, "{ip}");
+        }
+    }
+}
+
+/// Only the refusal is sent, see below.
+#[tokio::test]
+async fn shutdown_needs_the_admin_key_on_a_closed_daemon() {
+    let daemon = daemon_with(&both_keys("trusted_networks = []\n"));
+    let bearer = format!("Bearer {KEY}");
+    let headers = [(header::AUTHORIZATION, bearer.as_str())];
+    let response = daemon
+        .send(LOOPBACK, Method::POST, "/lf/shutdown", &headers, "")
+        .await;
+    assert_refused(response, StatusCode::FORBIDDEN, "admin_key_required").await;
 }
 
 /// Only refusals are sent: an accepted shutdown would end the test process.
@@ -370,8 +442,8 @@ async fn containers_reach_the_api_by_their_usual_host_names() {
 // ── /lf/config ───────────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn config_get_never_returns_the_api_key() {
-    let daemon = daemon();
+async fn config_get_never_returns_a_key() {
+    let daemon = daemon_with(&both_keys(""));
     let bearer = format!("Bearer {KEY}");
     let headers = [(header::AUTHORIZATION, bearer.as_str())];
     let response = daemon
@@ -380,13 +452,19 @@ async fn config_get_never_returns_the_api_key() {
     let config = json_body(response).await;
     assert_eq!(config["api_key"], Value::Null);
     assert_eq!(config["api_key_set"], true);
-    assert!(!config.to_string().contains(KEY));
+    assert_eq!(config["admin_key"], Value::Null);
+    assert_eq!(config["admin_key_set"], true);
+    for key in [KEY, ADMIN_KEY] {
+        assert!(!config.to_string().contains(key));
+    }
+    let config = json_body(self::daemon().get(LOOPBACK, "/lf/config").await).await;
+    assert_eq!(config["admin_key_set"], false);
 }
 
 /// What the settings page does: read, change one setting, write everything.
 #[tokio::test]
-async fn config_round_trip_changes_the_setting_and_keeps_the_key() {
-    let daemon = daemon();
+async fn config_round_trip_changes_the_setting_and_keeps_the_keys() {
+    let daemon = daemon_with(&both_keys(""));
     let mut config = json_body(daemon.get(LOOPBACK, "/lf/config").await).await;
     config["orchestrator"]["keep_alive"] = json!("30m");
     let response = daemon.post(LOOPBACK, "/lf/config", config).await;
@@ -395,6 +473,7 @@ async fn config_round_trip_changes_the_setting_and_keeps_the_key() {
     let saved = daemon.saved_config();
     assert_eq!(saved.orchestrator.keep_alive, "30m");
     assert_eq!(saved.api_key.as_deref(), Some(KEY));
+    assert_eq!(saved.admin_key.as_deref(), Some(ADMIN_KEY));
     let stray_files = std::fs::read_dir(default_dir()).unwrap();
     assert_eq!(stray_files.count(), 0, "saved outside the loaded config");
     assert_eq!(
@@ -408,6 +487,7 @@ async fn config_post_cannot_change_who_may_call_the_daemon() {
     let daemon = daemon();
     for (setting, value) in [
         ("api_key", json!("mine now")),
+        ("admin_key", json!("mine now")),
         ("trusted_networks", json!(["0.0.0.0/0"])),
         ("management_networks", json!(["0.0.0.0/0"])),
         ("unsafe_disable_auth", json!(true)),

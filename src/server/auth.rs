@@ -3,12 +3,15 @@
 //! Every route belongs to a [`Tier`], set where the route is registered
 //! (`server::api_routes`). A request passes when
 //!
-//! | Tier         | without a key                                      | with the key |
-//! |--------------|----------------------------------------------------|--------------|
-//! | `Public`     | always                                             | always       |
-//! | `Inference`  | client in `trusted_networks`                       | always       |
-//! | `Management` | client in `trusted_networks` and `management_networks` | always   |
-//! | `Loopback`   | loopback client in `trusted_networks`              | loopback client |
+//! | Tier         | without a key                                      | with the admin key |
+//! |--------------|----------------------------------------------------|--------------------|
+//! | `Public`     | always                                             | always             |
+//! | `Inference`  | client in `trusted_networks`                       | always             |
+//! | `Management` | client in `trusted_networks` and `management_networks` | always         |
+//! | `Loopback`   | loopback client in `trusted_networks`              | loopback client    |
+//!
+//! `api_key` is the admin key unless `admin_key` is set. Then it opens the
+//! `Inference` tier only, and counts as no key on the tiers below it.
 //!
 //! On top of that, web pages of unknown origins are refused, and so are
 //! keyless requests for a host name the daemon does not go by; see
@@ -82,6 +85,7 @@ impl RouteTiers {
 pub enum Denial {
     KeyRequired,
     ManagementKeyRequired,
+    AdminKeyRequired,
     LoopbackOnly,
     OriginNotAllowed,
     HostNotAllowed,
@@ -91,9 +95,10 @@ impl Denial {
     fn status(self) -> StatusCode {
         match self {
             Self::KeyRequired | Self::ManagementKeyRequired => StatusCode::UNAUTHORIZED,
-            Self::LoopbackOnly | Self::OriginNotAllowed | Self::HostNotAllowed => {
-                StatusCode::FORBIDDEN
-            }
+            Self::AdminKeyRequired
+            | Self::LoopbackOnly
+            | Self::OriginNotAllowed
+            | Self::HostNotAllowed => StatusCode::FORBIDDEN,
         }
     }
 
@@ -101,6 +106,7 @@ impl Denial {
         match self {
             Self::KeyRequired => "missing_or_invalid_api_key",
             Self::ManagementKeyRequired => "management_key_required",
+            Self::AdminKeyRequired => "admin_key_required",
             Self::LoopbackOnly => "loopback_only",
             Self::OriginNotAllowed => "origin_not_allowed",
             Self::HostNotAllowed => "host_not_allowed",
@@ -114,8 +120,13 @@ impl Denial {
                  was not supplied."
             }
             Self::ManagementKeyRequired => {
-                "Unauthorized: this request changes the daemon or reads its logs. Send the API key \
-                 as a Bearer token, or add this address to management_networks in config.toml."
+                "Unauthorized: this request changes the daemon or reads its logs. Send the admin key \
+                 (admin_key in config.toml, or api_key when there is none) as a Bearer token, or add \
+                 this address to management_networks."
+            }
+            Self::AdminKeyRequired => {
+                "Forbidden: the API key runs models, but this request changes the daemon or reads its \
+                 logs. Send admin_key from config.toml instead."
             }
             Self::LoopbackOnly => {
                 "Forbidden: only the machine the daemon runs on may make this request."
@@ -126,7 +137,7 @@ impl Denial {
             }
             Self::HostNotAllowed => {
                 "Forbidden: the daemon does not know the host name in this request. Add it to \
-                 allowed_hosts in config.toml, use the IP address, or send the API key."
+                 allowed_hosts in config.toml, use the IP address, or send a key."
             }
         }
     }
@@ -171,10 +182,65 @@ pub struct Caller<'a> {
     pub origin: Option<&'a str>,
 }
 
+/// What a valid key lets its holder do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyRole {
+    /// Run models and read state.
+    Api,
+    /// Everything.
+    Admin,
+}
+
+/// The daemon's keys. A blank one counts as not set: it would be matched by a
+/// blank token.
+#[derive(Clone, Default)]
+pub struct Keys {
+    api: Option<String>,
+    admin: Option<String>,
+}
+
+impl Keys {
+    pub fn new(api: Option<String>, admin: Option<String>) -> Self {
+        let set = |key: Option<String>| key.filter(|key| !key.trim().is_empty());
+        Self {
+            api: set(api),
+            admin: set(admin),
+        }
+    }
+
+    pub fn has_api_key(&self) -> bool {
+        self.api.is_some()
+    }
+
+    pub fn has_admin_key(&self) -> bool {
+        self.admin.is_some()
+    }
+
+    /// Whether `admin_key` is set but, being equal to `api_key`, separates nothing.
+    pub fn are_equal(&self) -> bool {
+        self.admin.is_some() && self.admin == self.api
+    }
+
+    fn role_of(&self, authorization: Option<&str>) -> Option<KeyRole> {
+        let token = authorization?.strip_prefix("Bearer ")?;
+        let is = |key: &Option<String>| key.as_deref().is_some_and(|key| same_key(key, token));
+        if is(&self.admin) {
+            Some(KeyRole::Admin)
+        } else if is(&self.api) {
+            Some(match self.admin {
+                Some(_) => KeyRole::Api,
+                None => KeyRole::Admin,
+            })
+        } else {
+            None
+        }
+    }
+}
+
 /// Pre-parsed auth policy. Built once at startup, shared via `Arc`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AuthPolicy {
-    api_key: Option<String>,
+    keys: Keys,
     trusted_networks: Vec<IpNetwork>,
     management_networks: Vec<IpNetwork>,
     unsafe_disable_auth: bool,
@@ -182,12 +248,11 @@ pub struct AuthPolicy {
 }
 
 impl AuthPolicy {
-    /// Build the policy from the config. `api_key` is passed separately because
-    /// the environment can override the configured one.
-    pub fn from_config(api_key: Option<String>, config: &LmForgeConfig) -> Self {
+    /// Build the policy from the config. The keys are passed separately because
+    /// the environment can override the configured ones.
+    pub fn from_config(keys: Keys, config: &LmForgeConfig) -> Self {
         Self {
-            // A blank key would be matched by a blank token.
-            api_key: api_key.filter(|key| !key.trim().is_empty()),
+            keys,
             trusted_networks: parse_networks("trusted_networks", &config.trusted_networks),
             management_networks: parse_networks("management_networks", &config.management_networks),
             unsafe_disable_auth: config.unsafe_disable_auth,
@@ -212,13 +277,22 @@ impl AuthPolicy {
 
         // An IPv4 client of a dual-stack socket shows up as ::ffff:a.b.c.d.
         let ip = caller.ip.to_canonical();
-        let has_key = self.has_valid_key(caller.authorization);
         if tier == Tier::Loopback && !ip.is_loopback() {
             return Err(Denial::LoopbackOnly);
         }
-        if has_key {
-            return Ok(());
+        match self.keys.role_of(caller.authorization) {
+            Some(KeyRole::Admin) => Ok(()),
+            Some(KeyRole::Api) if tier == Tier::Inference => Ok(()),
+            // Sending the API key must not get in the way of a client that may
+            // do this without any key.
+            Some(KeyRole::Api) => self
+                .check_without_key(tier, ip, caller.host)
+                .map_err(|_| Denial::AdminKeyRequired),
+            None => self.check_without_key(tier, ip, caller.host),
         }
+    }
+
+    fn check_without_key(&self, tier: Tier, ip: IpAddr, host: Option<&str>) -> Result<(), Denial> {
         if !contains(&self.trusted_networks, ip) {
             return Err(Denial::KeyRequired);
         }
@@ -226,18 +300,10 @@ impl AuthPolicy {
             return Err(Denial::ManagementKeyRequired);
         }
         // Clients that send no Host at all are not browsers.
-        if caller.host.is_some_and(|h| !self.origins.allows_host(h)) {
+        if host.is_some_and(|h| !self.origins.allows_host(h)) {
             return Err(Denial::HostNotAllowed);
         }
         Ok(())
-    }
-
-    fn has_valid_key(&self, authorization: Option<&str>) -> bool {
-        let token = authorization.and_then(|h| h.strip_prefix("Bearer "));
-        match (self.api_key.as_deref(), token) {
-            (Some(expected), Some(token)) => same_key(expected, token),
-            _ => false,
-        }
     }
 }
 
@@ -335,7 +401,15 @@ mod tests {
     fn policy(api_key: Option<&str>, change: impl FnOnce(&mut LmForgeConfig)) -> AuthPolicy {
         let mut config = LmForgeConfig::default();
         change(&mut config);
-        AuthPolicy::from_config(api_key.map(String::from), &config)
+        AuthPolicy::from_config(Keys::new(api_key.map(String::from), None), &config)
+    }
+
+    /// The API key is `api`, the admin key `admin`.
+    fn with_admin_key(change: impl FnOnce(&mut LmForgeConfig)) -> AuthPolicy {
+        let mut config = LmForgeConfig::default();
+        change(&mut config);
+        let keys = Keys::new(Some("api".into()), Some("admin".into()));
+        AuthPolicy::from_config(keys, &config)
     }
 
     fn caller<'a>(ip: &str, authorization: Option<&'a str>) -> Caller<'a> {
@@ -384,6 +458,106 @@ mod tests {
             with_key.check(Loopback, caller(LAN, right)),
             Err(LoopbackOnly)
         );
+    }
+
+    /// The same with an admin key: what each key opens on each tier.
+    #[test]
+    fn decision_matrix_with_an_admin_key() {
+        use Denial::*;
+        use Tier::*;
+        let p = with_admin_key(|_| {});
+        let api = Some("Bearer api");
+        let admin = Some("Bearer admin");
+        for (tier, ip, without, with_api, with_admin) in [
+            (Public, OUTSIDE, Ok(()), Ok(()), Ok(())),
+            (Inference, LOOPBACK, Ok(()), Ok(()), Ok(())),
+            (Inference, LAN, Ok(()), Ok(()), Ok(())),
+            (Inference, OUTSIDE, Err(KeyRequired), Ok(()), Ok(())),
+            (Management, LOOPBACK, Ok(()), Ok(()), Ok(())),
+            (
+                Management,
+                LAN,
+                Err(ManagementKeyRequired),
+                Err(AdminKeyRequired),
+                Ok(()),
+            ),
+            (
+                Management,
+                OUTSIDE,
+                Err(KeyRequired),
+                Err(AdminKeyRequired),
+                Ok(()),
+            ),
+            (Loopback, LOOPBACK, Ok(()), Ok(()), Ok(())),
+            (
+                Loopback,
+                LAN,
+                Err(LoopbackOnly),
+                Err(LoopbackOnly),
+                Err(LoopbackOnly),
+            ),
+        ] {
+            let check = |key| p.check(tier, caller(ip, key));
+            for wrong in [None, Some("Bearer wrong"), Some("admin"), Some("Bearer ")] {
+                assert_eq!(check(wrong), without, "{tier:?} {ip} {wrong:?}");
+            }
+            assert_eq!(check(api), with_api, "{tier:?} {ip} api");
+            assert_eq!(check(admin), with_admin, "{tier:?} {ip} admin");
+        }
+    }
+
+    #[test]
+    fn a_closed_daemon_is_managed_and_stopped_with_the_admin_key_only() {
+        let p = with_admin_key(|c| c.trusted_networks.clear());
+        let check = |tier, key| p.check(tier, caller(LOOPBACK, Some(key)));
+        assert_eq!(check(Tier::Inference, "Bearer api"), Ok(()));
+        for tier in [Tier::Management, Tier::Loopback] {
+            assert_eq!(check(tier, "Bearer api"), Err(Denial::AdminKeyRequired));
+            assert_eq!(check(tier, "Bearer admin"), Ok(()));
+        }
+    }
+
+    #[test]
+    fn admin_key_works_without_an_api_key() {
+        let keys = Keys::new(None, Some("admin".into()));
+        let p = AuthPolicy::from_config(keys, &LmForgeConfig::default());
+        for tier in [Tier::Inference, Tier::Management] {
+            assert_eq!(p.check(tier, caller(OUTSIDE, Some("Bearer admin"))), Ok(()));
+            assert_eq!(
+                p.check(tier, caller(OUTSIDE, None)),
+                Err(Denial::KeyRequired)
+            );
+        }
+    }
+
+    #[test]
+    fn a_blank_admin_key_is_no_admin_key() {
+        for blank in ["", "  "] {
+            let keys = Keys::new(Some("api".into()), Some(blank.into()));
+            assert!(!keys.has_admin_key());
+            let p = AuthPolicy::from_config(keys, &LmForgeConfig::default());
+            assert_eq!(
+                p.check(Tier::Management, caller(LAN, Some("Bearer api"))),
+                Ok(())
+            );
+            let blank_token = format!("Bearer {blank}");
+            assert_eq!(
+                p.check(Tier::Management, caller(LAN, Some(&blank_token))),
+                Err(Denial::ManagementKeyRequired)
+            );
+        }
+    }
+
+    #[test]
+    fn equal_keys_behave_like_one() {
+        let keys = Keys::new(Some("same".into()), Some("same".into()));
+        assert!(keys.are_equal());
+        let p = AuthPolicy::from_config(keys, &LmForgeConfig::default());
+        assert_eq!(
+            p.check(Tier::Management, caller(LAN, Some("Bearer same"))),
+            Ok(())
+        );
+        assert!(!Keys::new(None, None).are_equal());
     }
 
     #[test]
