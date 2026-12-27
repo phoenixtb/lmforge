@@ -463,11 +463,15 @@ sequenceDiagram
 2. A request that names another address than the one in use is refused in Rust. A page that is about to be replaced
    cannot reach the new daemon.
 3. "Test connection" (`probe.rs`) asks `/health` without the key first. Something that is not LMForge never gets the key.
+   A refused certificate and a proxy without its engine are results of their own, because their fixes are elsewhere.
 4. At start the key store is read on a thread of its own, because it may wait for the user to unlock it. Until then the
    page works without a key and shows the banner; the event `lf:key` makes it load again what was refused.
 5. Starting, stopping, restarting and choosing folders is offered for `LOCAL_ENGINE` only, and `local_only` in `lib.rs`
    refuses it for any other address.
 6. The page "Engines" works without a daemon: it is where a wrong address is corrected.
+7. Each time the daemon comes online, `VersionBanner.svelte` compares its version with the app's. Major and minor count,
+   and so does `min_ui_version` from `/health`; patch releases do not. It warns and blocks nothing. In a browser there is
+   nothing to compare: the daemon serves the page.
 
 | File | Role |
 |---|---|
@@ -476,11 +480,13 @@ sequenceDiagram
 | `ui/src-tauri/src/probe.rs` | what an address and a key are good for |
 | `ui/src-tauri/src/connection_commands.rs` | the commands; none returns a key |
 | `ui/src/lib/connections.ts` | the page's half: switching, wording of test results |
+| `ui/src/lib/version.ts` | when versions differ too much, and what to say then |
 | `ui/src/routes/connections/+page.svelte`, `ui/src/lib/components/ConnectionSwitcher.svelte` | list and form; the choice in the sidebar |
 
 | When things go wrong | Cause | Fix |
 |---|---|---|
 | "Nothing answers at this address" | the daemon listens on loopback only, or a firewall is in between | `bind_address = "0.0.0.0"` in its `config.toml`, restart it; open port 11430 |
+| "does not trust its certificate" | a proxy with its own certificate authority | install its `root.crt` ([REMOTE_ACCESS.md](./REMOTE_ACCESS.md)) and restart the app |
 | "does not know this host name" | the daemon accepts only names it knows from clients without a key | its IP address, a key, or `allowed_hosts` |
 | The key is asked for after every start | no key store (Linux without a Secret Service), or the user refused it | the message after typing the key gives the reason of the store |
 | "The list of connections was damaged" on the page "Engines" | `connections.json` is damaged | it was kept as `connections.damaged-N.json`; add the engines again |
@@ -574,6 +580,8 @@ finds it there.
 | Without a key store the desktop app still works, and says how long the key lasts | `without_a_store_a_key_lasts_until_the_app_closes` (`keys.rs`), `says so when it lasts only until the app closes` (`ui/src/lib/connections.test.ts`) |
 | "Test connection" tells the reasons apart | `each_answer_of_an_engine_is_told_apart`, `an_address_where_nothing_listens_is_unreachable` (`probe.rs`) |
 | The desktop app starts and stops only the daemon on its own computer, also through a tunnel | `only_the_engine_on_this_computer_is_started_and_stopped` (`ui/src-tauri/src/lib.rs`), `can be started only if it is the one on this computer, not a tunnel` (`ui/src/lib/connections.test.ts`) |
+| The desktop app says when it and the daemon are of different versions, and what to update | `ui/src/lib/version.test.ts`, `warns, can be dismissed, and comes back when the engine changed` (`VersionBanner.test.ts`) |
+| "Test connection" names a refused certificate and a proxy that does not reach the daemon | `a_refused_certificate_is_told_apart_from_no_answer`, `an_engine_that_is_not_ready_is_no_proxy_without_an_engine` (`probe.rs`) |
 | A damaged list of engines is kept and named, not overwritten | `a_damaged_file_is_kept_aside_and_named` (`connections.rs`) |
 | The tray counts the loaded models, and a refusal is not taken for a status | `the_tooltip_counts_the_loaded_models` (`tray.rs`), `a_refusal_or_failure_is_not_taken_for_a_status` (`ui/src-tauri/src/lib.rs`) |
 | Other sites cannot put the dashboard in a frame; a missing script is a 404, not a page | `a_folder_serves_the_dashboard`, `the_binary_serves_the_dashboard` |
@@ -608,7 +616,8 @@ finds it there.
 **Open decisions**
 
 - An Apple developer signature for the desktop app; without one macOS asks for the login password after each update.
-- Built-in TLS versus a documented reverse proxy or tailnet.
+- Built-in TLS. For now a reverse proxy or a tunnel is documented ([REMOTE_ACCESS.md](./REMOTE_ACCESS.md)).
+- Whether a request with `X-Forwarded-For` should ever count as trusted; see the reverse proxy in §9.
 
 ## 9. Gotchas and runbook
 
@@ -620,9 +629,11 @@ finds it there.
 | A headless Linux host has no API after reboot | the user unit runs only while the user's service manager does, which needs a login session unless linger is on | `lmforge service status` shows `Linger`; run the printed `sudo loginctl enable-linger <user>` |
 | A container exits right after "LMForge started" | `lmforge start` detaches, and a container ends with its first process | always pass `--foreground` when overriding the image's command |
 | An old binary gives `api_key` full rights again | v0.3.0 and earlier do not know `admin_key` and ignore it | change `api_key` before a downgrade |
+| Behind a reverse proxy on the same machine everyone may manage the daemon | the proxy's requests come from loopback, which is trusted by default | `trusted_networks = []`, and check that `/lf/logs/list` without a key gives 401 ([REMOTE_ACCESS.md](./REMOTE_ACCESS.md)) |
 | `/ui` is a blank page | SvelteKit writes absolute URLs into a single-page bundle, so one built for the desktop app asks the daemon for `/_app/…` | build with `npm run build:web`; the daemon warns at startup about the wrong bundle. In UI code, wrap links in `resolve()` and static files in `asset()` from `$app/paths`, and compare `page.route.id`, not the URL |
 | `/ui` answers 404 | the daemon was built without the feature `dashboard` and finds no `ui/build-web` in its checkout, or `LMFORGE_UI_DIR` is set but empty; the startup log says so | `npm run build:web` in `ui/`, then `cargo build --features dashboard` |
 | UI code works on `localhost` and fails from another machine | a page opened as `http://<address>` is not a secure context: `crypto.randomUUID`, `navigator.clipboard` and others do not exist there | avoid them or fall back; the remote browser tests run on such a page |
+| A request to a closed port of the same machine takes two seconds on Windows | Windows tries to connect again before it reports the refusal | give connecting a limit of its own (`src/cli/daemon_client.rs`); a timeout alone does not mean that something listens |
 | `cargo test` and `cargo clippy` say nothing about the desktop app | the workspace has two members, and without `-p` cargo takes only the root one | add `-p lmforge-ui`; CI does so in the job "Desktop app" |
 | The desktop app panics with "state not managed" at start | Tauri opens the windows of `tauri.conf.json` before it calls `setup`, and the page asks for the connections at once | manage state between `build()` and `run()`, as `connect` in `ui/src-tauri/src/lib.rs` does |
 | Two quantizations of one GGUF repo answer the same | up to v0.3.0 they were pulled into one folder, and the largest file in it is loaded (§5) | `lmforge models unload`, then `lmforge models scan`; `start` and `doctor` name the folders |
@@ -638,6 +649,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-28 | PR-09b | Guide for remote access with a tunnel or a reverse proxy; the desktop app warns when it and the daemon are of different versions, and its connection test names certificate and proxy problems |
 | 2026-12-28 | PR-09a | Commands send the key to the daemon, so they work with `trusted_networks = []`; `lmforge status` no longer says "not running" when it is refused |
 | 2026-12-28 | PR-07b | The desktop app connects to daemons on other machines: a list of engines, keys in the system's key store, a connection test; starting and stopping stays with the own computer |
 | 2026-12-28 | PR-07a | Requests of the desktop app go through its Rust side; page status and tray come from one poll, the tray counts loaded models; CI lints and tests the desktop app on Linux and Windows |

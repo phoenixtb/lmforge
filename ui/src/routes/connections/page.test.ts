@@ -33,6 +33,7 @@ beforeEach(() => {
   vi.stubGlobal('location', { origin: 'tauri://localhost', assign });
   setDesktopEngine({ ...GPU, local: false });
   mockIPC((command, args) => {
+    if (command === 'plugin:app|version') return '0.3.1';
     calls.push([command, args]);
     if (failure) throw failure;
     if (command === 'test_connection') return probe;

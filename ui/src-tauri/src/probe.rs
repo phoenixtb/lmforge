@@ -20,6 +20,12 @@ pub enum Probe {
     Unreachable {
         reason: String,
     },
+    /// The certificate is not for this name, or of an authority this computer does not know.
+    CertificateRefused {
+        reason: String,
+    },
+    /// A proxy answers that it does not reach the engine.
+    EngineBehindProxyDown,
     /// Something answers, but it is no LMForge engine.
     NotLmforge,
     /// The engine does not know the host name of the address.
@@ -46,16 +52,21 @@ pub enum Probe {
 pub async fn probe(engine: &EngineClient, address: &str, key: Option<&str>) -> Probe {
     // Without the key: it should not go to something that is no engine.
     let health = engine.request_to(address, None, Method::GET, "/health", TIMEOUT);
-    let version = match health.await {
-        Err(reason) => return Probe::Unreachable { reason },
-        Ok(res) => json(res).await["version"].as_str().map(str::to_string),
+    let health = match health.await {
+        Err(reason) => return no_answer(reason),
+        Ok(res) => res,
     };
-    let Some(version) = version else {
-        return Probe::NotLmforge;
+    let status = health.status().as_u16();
+    // An engine that is not ready answers 503 as well, but with its version.
+    let Some(version) = json(health).await["version"].as_str().map(str::to_string) else {
+        return match status {
+            502..=504 => Probe::EngineBehindProxyDown,
+            _ => Probe::NotLmforge,
+        };
     };
     let read = engine.request_to(address, key, Method::GET, MANAGEMENT_READ, TIMEOUT);
     let res = match read.await {
-        Err(reason) => return Probe::Unreachable { reason },
+        Err(reason) => return no_answer(reason),
         Ok(res) => res,
     };
     let status = res.status();
@@ -74,6 +85,15 @@ pub async fn probe(engine: &EngineClient, address: &str, key: Option<&str>) -> P
         _ => Probe::Unclear {
             status: status.as_u16(),
         },
+    }
+}
+
+/// `reason` is the chain of causes. rustls words every refused certificate like this.
+fn no_answer(reason: String) -> Probe {
+    if reason.contains("invalid peer certificate") {
+        Probe::CertificateRefused { reason }
+    } else {
+        Probe::Unreachable { reason }
     }
 }
 
@@ -155,6 +175,39 @@ mod tests {
             assert_eq!(result, Probe::NotLmforge);
             assert!(!sent.contains("s3cret"));
         }
+    }
+
+    #[tokio::test]
+    async fn an_engine_that_is_not_ready_is_no_proxy_without_an_engine() {
+        for (status, body, expected) in [
+            ("502 Bad Gateway", "", Probe::EngineBehindProxyDown),
+            ("503 Service Unavailable", HEALTH, Probe::KeyNeeded),
+        ] {
+            let (listener, client) = engine().await;
+            let address = client.address();
+            let refusal = r#"{"error":{"code":"missing_or_invalid_api_key"}}"#;
+            let (result, ()) = tokio::join!(probe(&client, &address, None), async {
+                answer(&listener, &response(status, body)).await;
+                if expected == Probe::KeyNeeded {
+                    answer(&listener, &response("401 Unauthorized", refusal)).await;
+                }
+            });
+            assert_eq!(result, expected);
+        }
+    }
+
+    #[test]
+    fn a_refused_certificate_is_told_apart_from_no_answer() {
+        let refused = "client error (Connect): invalid peer certificate: UnknownIssuer";
+        let closed = "client error (Connect): tcp connect error: Connection refused";
+        assert!(matches!(
+            no_answer(refused.into()),
+            Probe::CertificateRefused { .. }
+        ));
+        assert!(matches!(
+            no_answer(closed.into()),
+            Probe::Unreachable { .. }
+        ));
     }
 
     #[tokio::test]

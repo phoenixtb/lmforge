@@ -86,6 +86,8 @@ it('describes every test result, and only working ones as good', () => {
   ];
   const bad: Probe[] = [
     { result: 'unreachable', reason: 'connection refused' },
+    { result: 'certificate_refused', reason: 'UnknownIssuer' },
+    { result: 'engine_behind_proxy_down' },
     { result: 'not_lmforge' },
     { result: 'host_not_allowed' },
     { result: 'key_needed' },
@@ -96,4 +98,11 @@ it('describes every test result, and only working ones as good', () => {
   expect(bad.some((probe) => describeProbe(probe).ok)).toBe(false);
   const texts = [...good, ...bad].map((probe) => describeProbe(probe).text);
   expect(new Set(texts).size).toBe(texts.length);
+});
+
+it('adds to a test result that the engine is of another version', () => {
+  const text = (version: string) => describeProbe({ result: 'manages', version }, '0.3.1').text;
+  expect(text('0.3.2')).not.toContain('this app');
+  expect(text('0.4.0')).toContain('newer than this app (0.3.1)');
+  expect(text('0.2.9')).toContain('older than this app (0.3.1)');
 });

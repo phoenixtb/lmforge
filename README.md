@@ -183,7 +183,8 @@ api_key = "..."              # needed to manage the engine from another machine
   the like on Linux. On Linux without one, the app asks again after each start.
 - macOS asks for your login password when an updated app reads the key for the first time. Choose **Always Allow**.
 - macOS asks once whether the app may find devices on your local network. Without that permission no other engine answers.
-- With plain `http`, others on the network path can read the key and your chats. Use it on networks you trust.
+- With plain `http`, others on the network path can read the key and your chats. Use it on networks you trust, or
+  follow [Use LMForge from other machines](docs/dev/REMOTE_ACCESS.md) for a tunnel or `https`.
 
 ### Uninstall
 
@@ -439,6 +440,9 @@ Set `admin_key` as well, and `api_key` can no longer manage the daemon:
 | An app on this machine or your private network | no key; from another machine it can run models but not manage |
 | An app elsewhere, or any app when `trusted_networks = []` | `api_key` |
 | You, managing the daemon from another machine | `admin_key` |
+
+Binding, firewall, tunnel and `https`: [Use LMForge from other machines](docs/dev/REMOTE_ACCESS.md). Behind a reverse
+proxy on the same machine, `trusted_networks = []` is required.
 
 Both take effect at the next start. v0.3.0 and earlier ignore `admin_key`, so change `api_key` before going back to one of them.
 
