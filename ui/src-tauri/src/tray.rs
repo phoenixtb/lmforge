@@ -9,6 +9,7 @@
 //!
 //! Left-clicking the tray icon toggles window visibility (show ↔ hide).
 
+use crate::Seen;
 use tauri::{
     image::Image,
     menu::{Menu, MenuEvent, MenuItem},
@@ -73,98 +74,67 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         })
         .build(app)?;
 
-    // Start independent tray status polling loop.
-    let app_poll = app.clone();
-    tauri::async_runtime::spawn(tray_poll_loop(app_poll));
-
     Ok(())
 }
 
-/// Poll /health and /lf/status every 3 s to keep the tray icon up to date.
-/// Fully independent — does not depend on the broadcast channel.
-async fn tray_poll_loop(app: AppHandle) {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(2))
-        .build()
-        .unwrap_or_default();
-
-    loop {
-        let online = client
-            .get("http://127.0.0.1:11430/health")
-            .send()
-            .await
-            .map(|r| r.status().is_success())
-            .unwrap_or(false);
-
-        if !online {
-            set_tray_offline(&app);
-            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-            continue;
-        }
-
-        let state: Option<serde_json::Value> = async {
-            let resp = client
-                .get("http://127.0.0.1:11430/lf/status")
-                .send()
-                .await
-                .ok()?;
-            resp.json::<serde_json::Value>().await.ok()
-        }
-        .await;
-
-        update_tray_from_json(&app, state.as_ref());
-        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-    }
-}
-
-fn set_tray_offline(app: &AppHandle) {
-    let Some(tray) = app.tray_by_id("lmforge-tray") else {
+/// Show what the last look at the engine found.
+pub fn show(app: &AppHandle, seen: &Seen) {
+    let (Some(tray), Some((icon, tooltip))) = (app.tray_by_id("lmforge-tray"), appearance(seen))
+    else {
         return;
     };
-    if let Ok(icon) = Image::from_bytes(ICON_OFFLINE) {
-        let _ = tray.set_icon(Some(icon));
-    }
-    let _ = tray.set_tooltip(Some("LMForge — Offline"));
-}
-
-fn update_tray_from_json(app: &AppHandle, state: Option<&serde_json::Value>) {
-    let Some(tray) = app.tray_by_id("lmforge-tray") else {
-        return;
-    };
-
-    let status = state
-        .and_then(|s| s.get("overall_status"))
-        .and_then(|s| s.as_str())
-        .unwrap_or("stopped");
-
-    let n = state
-        .and_then(|s| s.get("running_models"))
-        .and_then(|m| m.as_object())
-        .map(|m| m.len())
-        .unwrap_or(0);
-
-    let icon_bytes: &[u8] = match status {
-        "ready" => ICON_READY,
-        "degraded" => ICON_DEGRADED,
-        "error" => ICON_ERROR,
-        _ => ICON_OFFLINE,
-    };
-
-    let tooltip = match status {
-        "ready" if n == 0 => "LMForge — Ready".to_string(),
-        "ready" => format!(
-            "LMForge — {} model{} loaded",
-            n,
-            if n == 1 { "" } else { "s" }
-        ),
-        "starting" => "LMForge — Starting…".to_string(),
-        "degraded" => "LMForge — Degraded".to_string(),
-        "error" => "LMForge — Error".to_string(),
-        _ => "LMForge — Offline".to_string(),
-    };
-
-    if let Ok(icon) = Image::from_bytes(icon_bytes) {
+    if let Ok(icon) = Image::from_bytes(icon) {
         let _ = tray.set_icon(Some(icon));
     }
     let _ = tray.set_tooltip(Some(&tooltip));
+}
+
+/// Icon and tooltip; `None` keeps the ones shown.
+fn appearance(seen: &Seen) -> Option<(&'static [u8], String)> {
+    let status = match seen {
+        Seen::Status(status) => status,
+        Seen::NoStatus => return None,
+        Seen::Refused => return Some((ICON_DEGRADED, "LMForge — Access refused".into())),
+        Seen::Unreachable => return Some((ICON_OFFLINE, "LMForge — Offline".into())),
+    };
+    let loaded = status["running_models"].as_array().map_or(0, Vec::len);
+    let (icon, text) = match status["overall_status"].as_str() {
+        Some("ready") if loaded == 0 => (ICON_READY, "Ready".to_string()),
+        Some("ready") if loaded == 1 => (ICON_READY, "1 model loaded".to_string()),
+        Some("ready") => (ICON_READY, format!("{loaded} models loaded")),
+        Some("starting") => (ICON_OFFLINE, "Starting…".to_string()),
+        Some("degraded") => (ICON_DEGRADED, "Degraded".to_string()),
+        Some("error") => (ICON_ERROR, "Error".to_string()),
+        _ => (ICON_OFFLINE, "Offline".to_string()),
+    };
+    Some((icon, format!("LMForge — {text}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn tooltip(seen: Seen) -> Option<String> {
+        appearance(&seen).map(|(_, text)| text)
+    }
+
+    fn status(overall: &str, models: serde_json::Value) -> Seen {
+        Seen::Status(json!({ "overall_status": overall, "running_models": models }))
+    }
+
+    #[test]
+    fn the_tooltip_counts_the_loaded_models() {
+        let text = |models| tooltip(status("ready", models)).unwrap();
+        assert_eq!(text(json!([])), "LMForge — Ready");
+        assert_eq!(text(json!([{}])), "LMForge — 1 model loaded");
+        assert_eq!(text(json!([{}, {}])), "LMForge — 2 models loaded");
+    }
+
+    #[test]
+    fn a_refused_status_is_not_shown_as_offline() {
+        assert_eq!(tooltip(Seen::Refused).unwrap(), "LMForge — Access refused");
+        assert_eq!(tooltip(Seen::Unreachable).unwrap(), "LMForge — Offline");
+        assert_eq!(tooltip(Seen::NoStatus), None);
+    }
 }

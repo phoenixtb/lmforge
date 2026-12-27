@@ -11,8 +11,9 @@
   import { loadHardware } from '$lib/stores/hardware';
   import { startSysInfoPolling, stopSysInfoPolling } from '$lib/stores/sysinfo';
   import { followStatus, isReachable, normalizeStatus } from '$lib/api';
-  import { onKeyEntered } from '$lib/auth';
+  import { currentKey, onKeyEntered } from '$lib/auth';
   import { engineAddress, isDesktop } from '$lib/connection';
+  import { shareKey } from '$lib/desktop';
 
   let unlistenHealth: (() => void) | null = null;
   let unlistenStatus: (() => void) | null = null;
@@ -106,6 +107,7 @@
   }
 
   const stopWaitingForKey = onKeyEntered(() => {
+    if (isDesktop()) void shareKey(currentKey());
     if (!hardwareLoaded) tryLoadHardware();
   });
 

@@ -1,7 +1,8 @@
 /** Requests to the daemon: its address, the key, and what happens when it is refused. */
 
 import { askForKey, currentKey, keyNeeded, type KeyNeed } from '$lib/auth';
-import { baseUrl } from '$lib/connection';
+import { baseUrl, isDesktop } from '$lib/connection';
+import { engineFetch } from '$lib/desktop';
 
 /** A refused or failed request, with the daemon's own explanation as the message. */
 export class ApiError extends Error {
@@ -26,6 +27,7 @@ export interface RequestOptions {
 }
 
 function send(path: string, init: RequestInit, key: string | null): Promise<Response> {
+  if (isDesktop()) return engineFetch(path, init, key);
   const headers = new Headers(init.headers);
   if (key) headers.set('Authorization', `Bearer ${key}`);
   return fetch(`${baseUrl()}${path}`, { ...init, headers });

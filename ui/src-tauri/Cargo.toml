@@ -20,4 +20,5 @@ tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+# TLS trusts what the operating system trusts, so an engine behind a company's own certificate works.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json"] }
