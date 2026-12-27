@@ -307,6 +307,7 @@ pub fn remove_emptied(index: &ModelIndex, models_dir: &Path) {
         let companions = companions_in(&dir);
         let copied = folders
             .iter()
+            .filter(|other| other.starts_with(folder.as_str()) && *other != folder)
             .filter(|other| {
                 single_quantization(&file_names(&models_dir.join(other)))
                     .is_some_and(|q| quantization_folder(folder, &q) == **other)
