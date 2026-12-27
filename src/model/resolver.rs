@@ -588,6 +588,25 @@ mod tests {
     }
 
     #[test]
+    fn every_catalog_shortcut_is_found_again_or_not_guessed() {
+        let catalog = crate::model::catalog::list_for_ui("");
+        assert!(catalog.len() > 300);
+        for entry in &catalog {
+            let file = (entry.format == "gguf").then(|| {
+                let patterns = extract_quant_hint(&entry.shortcut).map(gguf_patterns_for_quant);
+                let quant = patterns.unwrap_or(DEFAULT_GGUF_PATTERNS).first();
+                format!("model-{}.gguf", quant.unwrap_or(&"unknown"))
+            });
+            let folder = folder_name(&entry.hf_repo);
+            if let Some(found) = catalog_entry_of_folder(&folder, file.as_deref(), None) {
+                assert_eq!(found.shortcut, entry.shortcut);
+            } else {
+                panic!("{} ({}) is not found", entry.shortcut, entry.format);
+            }
+        }
+    }
+
+    #[test]
     fn a_folder_that_two_shortcuts_fit_is_not_guessed() {
         let dir = tempfile::tempdir().unwrap();
         let catalog = r#"{"a:4bit": "org/M-GGUF", "b:4bit": "org/M-GGUF"}"#;
