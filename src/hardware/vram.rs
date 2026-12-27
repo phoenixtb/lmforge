@@ -220,6 +220,19 @@ pub fn cpu_residency_free(available_gb: f32, resident_sum_gb: f32, total_ram_gb:
     by_live.min(by_cap).max(0.0)
 }
 
+/// Upper limits (GB) for what all loaded models take together, from
+/// `[resources]` in the config. `None` = as much as is free.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MemoryLimits {
+    pub gpu_gb: Option<f32>,
+    pub system_gb: Option<f32>,
+}
+
+/// What `limit` leaves of `free_gb` when loaded models already take `used_gb`.
+pub fn free_within_limit(free_gb: f32, limit: Option<f32>, used_gb: f32) -> f32 {
+    limit.map_or(free_gb, |limit| free_gb.min((limit - used_gb).max(0.0)))
+}
+
 /// Live free system RAM in GB. Memory-only refresh (not `new_all`, which also
 /// enumerates every process) since this runs in the cold-load eviction loop.
 pub fn free_system_ram_gb() -> f32 {
@@ -232,7 +245,6 @@ pub fn free_system_ram_gb() -> f32 {
 /// Apple Silicon: unified memory architecture.
 /// Use 75% of total RAM as usable for GPU inference.
 fn estimate_apple_vram(profile: &HardwareProfile) -> f32 {
-    // Default fraction: 0.75 (can be overridden via config at runtime)
     const DEFAULT_GPU_FRACTION: f32 = 0.75;
     profile.total_ram_gb * DEFAULT_GPU_FRACTION
 }
@@ -490,6 +502,14 @@ mod tests {
         // live: 11 - 2.4 = 8.6 ; cap: 7.2 - 6 = 1.2 ; min = 1.2.
         // The footprint cap wins, bounding residency despite a rosy `available`.
         assert!((cpu_residency_free(11.0, 6.0, 12.0) - 1.2).abs() < 1e-2);
+    }
+
+    #[test]
+    fn a_limit_only_ever_lowers_what_is_free() {
+        assert_eq!(free_within_limit(10.0, None, 3.0), 10.0);
+        assert_eq!(free_within_limit(10.0, Some(20.0), 3.0), 10.0);
+        assert_eq!(free_within_limit(10.0, Some(8.0), 3.0), 5.0);
+        assert_eq!(free_within_limit(10.0, Some(8.0), 9.0), 0.0);
     }
 
     #[test]

@@ -1,16 +1,16 @@
 pub mod global;
-pub mod project;
 pub mod schema;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::Cli;
+use crate::hardware::vram::MemoryLimits;
 
 /// Merged LMForge configuration from all sources.
-/// Precedence: CLI flags > project yaml > global toml > built-in defaults
+/// Precedence: CLI flags > config.toml > built-in defaults
 ///
 /// Every top-level field carries `#[serde(default)]` so a partial
 /// `config.toml` with only the sections the user wants to override loads
@@ -25,10 +25,6 @@ pub struct LmForgeConfig {
     pub bind_address: String,
     #[serde(default = "default_log_level")]
     pub log_level: String,
-    #[serde(default)]
-    pub default_chat_model: String,
-    #[serde(default)]
-    pub default_embed_model: String,
     /// Key for clients outside `trusted_networks`. Also manages the daemon,
     /// unless `admin_key` is set.
     #[serde(default)]
@@ -109,16 +105,12 @@ pub struct LmForgeConfig {
 /// loads without needing to copy every default into config.toml.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResourceConfig {
-    #[serde(default = "default_max_gpu_memory_fraction")]
-    pub max_gpu_memory_fraction: f32,
+    /// Most GPU memory (GB) all loaded models may take together (ADR-015).
     #[serde(default)]
     pub max_gpu_memory_gb: Option<f32>,
+    /// The same for models, or parts of them, in system memory.
     #[serde(default)]
     pub max_system_memory_gb: Option<f32>,
-    #[serde(default = "default_min_free_disk_gb")]
-    pub min_free_disk_gb: u32,
-    #[serde(default)]
-    pub max_model_storage_gb: Option<u32>,
     #[serde(default = "default_max_concurrent_requests")]
     pub max_concurrent_requests: u32,
     #[serde(default = "default_request_queue_size")]
@@ -131,6 +123,29 @@ pub struct ResourceConfig {
     /// surface. Effective cap = `max(this, LMFORGE_MAX_BODY_MB)`.
     #[serde(default = "default_max_request_body_mb")]
     pub max_request_body_mb: usize,
+}
+
+impl ResourceConfig {
+    /// The memory limits, or which one is not a limit. A value that cannot be
+    /// kept is an error, because running without the limit is worse.
+    pub fn memory_limits(&self) -> Result<MemoryLimits> {
+        for (name, limit) in [
+            ("max_gpu_memory_gb", self.max_gpu_memory_gb),
+            ("max_system_memory_gb", self.max_system_memory_gb),
+        ] {
+            if let Some(gb) = limit
+                && !(gb.is_finite() && gb > 0.0)
+            {
+                anyhow::bail!(
+                    "resources.{name} is {gb}, but must be more than 0. Remove it for no limit."
+                );
+            }
+        }
+        Ok(MemoryLimits {
+            gpu_gb: self.max_gpu_memory_gb,
+            system_gb: self.max_system_memory_gb,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -170,12 +185,6 @@ fn default_log_level() -> String {
 }
 fn default_keep_alive() -> String {
     "5m".to_string()
-}
-fn default_max_gpu_memory_fraction() -> f32 {
-    0.75
-}
-fn default_min_free_disk_gb() -> u32 {
-    10
 }
 fn default_max_concurrent_requests() -> u32 {
     4
@@ -283,11 +292,8 @@ impl Default for OrchestratorConfig {
 impl Default for ResourceConfig {
     fn default() -> Self {
         Self {
-            max_gpu_memory_fraction: default_max_gpu_memory_fraction(),
             max_gpu_memory_gb: None,
             max_system_memory_gb: None,
-            min_free_disk_gb: default_min_free_disk_gb(),
-            max_model_storage_gb: None,
             max_concurrent_requests: default_max_concurrent_requests(),
             request_queue_size: default_request_queue_size(),
             max_request_body_mb: default_max_request_body_mb(),
@@ -302,8 +308,6 @@ impl Default for LmForgeConfig {
             port: default_port(),
             bind_address: default_bind_address(),
             log_level: default_log_level(),
-            default_chat_model: String::new(),
-            default_embed_model: String::new(),
             api_key: None,
             admin_key: None,
             catalogs_dir: None,
@@ -426,7 +430,7 @@ impl LmForgeConfig {
 }
 
 /// Load configuration with full precedence chain:
-/// CLI flags > project yaml > global toml > built-in defaults
+/// CLI flags > config.toml > built-in defaults
 pub fn load(cli: &Cli) -> Result<LmForgeConfig> {
     // Start with defaults
     let mut config = LmForgeConfig::default();
@@ -454,17 +458,7 @@ pub fn load(cli: &Cli) -> Result<LmForgeConfig> {
         config = merge_config(config, global);
     }
 
-    // Layer 2: Project config (lmforge.yaml in cwd)
-    // Skip gracefully if the working directory is unavailable (e.g. piped bash execution).
-    if let Ok(cwd) = std::env::current_dir() {
-        let project_path = cwd.join("lmforge.yaml");
-        if project_path.exists() {
-            let project = project::load(&project_path)?;
-            config = merge_config(config, project);
-        }
-    }
-
-    // Layer 3: CLI flag overrides
+    // Layer 2: CLI flag overrides
     if let Some(ref cat_dir) = cli.catalogs_dir {
         config.catalogs_dir = Some(cat_dir.clone());
     }
@@ -485,6 +479,53 @@ pub fn load(cli: &Cli) -> Result<LmForgeConfig> {
     Ok(config)
 }
 
+/// Settings that earlier versions accepted without using them, and what to do
+/// instead. Files that still have them load; the daemon says so once at start.
+const REMOVED_SETTINGS: &[(&str, &str)] = &[
+    ("default_chat_model", "name the model in each request"),
+    ("default_embed_model", "name the model in each request"),
+    (
+        "resources.max_gpu_memory_fraction",
+        "use max_gpu_memory_gb to limit GPU memory",
+    ),
+    ("resources.min_free_disk_gb", "there is no replacement"),
+    ("resources.max_model_storage_gb", "there is no replacement"),
+];
+
+/// One line for each thing the user configured that has no effect: removed
+/// settings in the config file, and a `lmforge.yaml` in `working_dir`.
+pub fn ignored_settings(config: &LmForgeConfig, working_dir: Option<&Path>) -> Vec<String> {
+    let path = config.config_path();
+    let file: Option<toml::Table> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|content| content.parse().ok());
+    let is_set = |name: &str| {
+        let file = file.as_ref()?;
+        match name.split_once('.') {
+            Some((table, key)) => file.get(table)?.get(key),
+            None => file.get(name),
+        }
+    };
+    let mut notes: Vec<String> = REMOVED_SETTINGS
+        .iter()
+        .filter(|(name, _)| is_set(name).is_some())
+        .map(|(name, instead)| {
+            let path = path.display();
+            format!("'{name}' in {path} has no effect and can be deleted; {instead}.")
+        })
+        .collect();
+    if let Some(project) = working_dir.map(|dir| dir.join("lmforge.yaml"))
+        && project.exists()
+    {
+        notes.push(format!(
+            "{} is no longer read. Put its settings in {}.",
+            project.display(),
+            path.display()
+        ));
+    }
+    notes
+}
+
 /// Merge two configs. `overlay` values override `base` for non-default fields.
 fn merge_config(base: LmForgeConfig, overlay: LmForgeConfig) -> LmForgeConfig {
     LmForgeConfig {
@@ -499,16 +540,6 @@ fn merge_config(base: LmForgeConfig, overlay: LmForgeConfig) -> LmForgeConfig {
             base.log_level
         } else {
             overlay.log_level
-        },
-        default_chat_model: if overlay.default_chat_model.is_empty() {
-            base.default_chat_model
-        } else {
-            overlay.default_chat_model
-        },
-        default_embed_model: if overlay.default_embed_model.is_empty() {
-            base.default_embed_model
-        } else {
-            overlay.default_embed_model
         },
         api_key: overlay.api_key.or(base.api_key),
         admin_key: overlay.admin_key.or(base.admin_key),
@@ -588,7 +619,6 @@ mod tests {
         assert_eq!(config.bind_address, "127.0.0.1");
         assert_eq!(config.log_level, "info");
         assert_eq!(config.schema_version, 2);
-        assert_eq!(config.resources.max_gpu_memory_fraction, 0.75);
         assert_eq!(config.resources.max_concurrent_requests, 4);
     }
 
@@ -609,13 +639,71 @@ mod tests {
     #[test]
     fn test_merge_config_base_kept_when_overlay_empty() {
         let base = LmForgeConfig {
-            default_chat_model: "qwen3-8b".to_string(),
+            admin_key: Some("k".to_string()),
             ..Default::default()
         };
 
-        let overlay = LmForgeConfig::default(); // default_chat_model is empty
+        let overlay = LmForgeConfig::default(); // admin_key is not set
         let merged = merge_config(base, overlay);
-        assert_eq!(merged.default_chat_model, "qwen3-8b");
+        assert_eq!(merged.admin_key.as_deref(), Some("k"));
+    }
+
+    #[test]
+    fn a_file_with_removed_settings_loads_and_each_one_is_named_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "port = 9000\ndefault_chat_model = \"m\"\ndefault_embed_model = \"\"\n[resources]\n\
+             max_gpu_memory_fraction = 0.75\nmin_free_disk_gb = 10\nmax_model_storage_gb = 5\n",
+        )
+        .unwrap();
+        let mut config = global::load(&path).unwrap();
+        config.config_path = Some(path);
+        assert_eq!(config.port, 9000);
+        let notes = ignored_settings(&config, None);
+        assert_eq!(notes.len(), REMOVED_SETTINGS.len(), "{notes:?}");
+        for (name, _) in REMOVED_SETTINGS {
+            let named = notes.iter().filter(|n| n.contains(&format!("'{name}'")));
+            assert_eq!(named.count(), 1, "{name}");
+        }
+
+        config.save().unwrap();
+        assert!(ignored_settings(&config, None).is_empty());
+    }
+
+    #[test]
+    fn a_project_file_is_named_but_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = LmForgeConfig {
+            config_path: Some(dir.path().join("config.toml")),
+            ..Default::default()
+        };
+        assert!(ignored_settings(&config, Some(dir.path())).is_empty());
+        std::fs::write(dir.path().join("lmforge.yaml"), "port: 1").unwrap();
+        let notes = ignored_settings(&config, Some(dir.path()));
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("lmforge.yaml is no longer read"));
+    }
+
+    #[test]
+    fn a_memory_limit_must_be_more_than_zero() {
+        let limits = |gpu, system| {
+            ResourceConfig {
+                max_gpu_memory_gb: gpu,
+                max_system_memory_gb: system,
+                ..Default::default()
+            }
+            .memory_limits()
+        };
+        assert!(limits(None, None).is_ok());
+        assert_eq!(limits(Some(0.5), None).unwrap().gpu_gb, Some(0.5));
+        for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            let error = limits(Some(bad), None).unwrap_err().to_string();
+            assert!(error.contains("max_gpu_memory_gb"), "{error}");
+            let error = limits(None, Some(bad)).unwrap_err().to_string();
+            assert!(error.contains("max_system_memory_gb"), "{error}");
+        }
     }
 
     #[test]
@@ -777,7 +865,6 @@ max_request_body_mb = 64
         assert_eq!(cfg.resources.max_request_body_mb, 64);
         assert_eq!(cfg.resources.max_concurrent_requests, 4);
         assert_eq!(cfg.resources.request_queue_size, 32);
-        assert_eq!(cfg.resources.max_gpu_memory_fraction, 0.75);
     }
 
     /// Empty `[speculative]` block must load and inherit every default.

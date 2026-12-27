@@ -1005,7 +1005,7 @@ pub async fn config_update(
     State(state): State<AppState>,
     body: axum::body::Bytes,
 ) -> impl IntoResponse {
-    let invalid = |e: serde_json::Error| {
+    let invalid = |e: &dyn std::fmt::Display| {
         Response::builder()
             .status(StatusCode::BAD_REQUEST)
             .header(header::CONTENT_TYPE, "application/json")
@@ -1018,7 +1018,7 @@ pub async fn config_update(
     // with default values, which would reset the file-only settings.
     let mut body: serde_json::Map<String, serde_json::Value> = match serde_json::from_slice(&body) {
         Ok(v) => v,
-        Err(e) => return invalid(e),
+        Err(e) => return invalid(&e),
     };
     if let Err(name) = keep_file_only_settings(&mut body, &*state.config.read().await) {
         let error = serde_json::json!({ "error": {
@@ -1035,8 +1035,13 @@ pub async fn config_update(
     }
     let req: crate::config::LmForgeConfig = match serde_json::from_value(body.into()) {
         Ok(v) => v,
-        Err(e) => return invalid(e),
+        Err(e) => return invalid(&e),
     };
+
+    // The daemon would refuse to start with it.
+    if let Err(e) = req.resources.memory_limits() {
+        return invalid(&e);
+    }
 
     let req = req.with_paths_of(&*state.config.read().await);
 

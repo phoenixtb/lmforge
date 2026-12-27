@@ -133,8 +133,8 @@ lmforge/
 
 One TOML file, found at a fixed place that does not depend on `data_dir` (`--config`, else `LMFORGE_CONFIG`, else
 `~/.lmforge/config.toml`): `data_dir` is itself a setting, so the file must be readable before it is known. A missing
-file or setting falls back to the built-in defaults. `load` merges file, then `lmforge.yaml` in the working
-directory, then CLI flags.
+file or setting falls back to the built-in defaults. `load` applies the CLI flags on top of the file. Logging starts
+after that, because the file says what to log and where.
 
 | Who writes the file | What it writes |
 |---|---|
@@ -153,8 +153,8 @@ the same path on each model load.
 | `src/cli/init.rs` | `ensure_config_file` |
 | `src/engine/adapters/llamacpp.rs` | `load_speculative_config` |
 
-`log_level`, `default_chat_model`, `default_embed_model` and the memory and disk limits in `[resources]` are parsed
-but nothing reads them; the template lists them as without effect.
+Unknown settings are ignored, so a file from another version always loads. A setting that is removed goes into
+`REMOVED_SETTINGS` (`src/config/mod.rs`) with what to do instead; `lmforge start` names each one it finds.
 
 ### Security
 
@@ -439,6 +439,7 @@ save a setting. On one machine: `npm run test:e2e` in `ui/`, which gives the dae
 | The browser dashboard talks to the daemon that served it and keeps the API key in memory only | [ADR-012](../architecture/ADR-012-ui-remote-connections.md) |
 | The dashboard is compiled into release binaries, behind a cargo feature | [ADR-013](../architecture/ADR-013-dashboard-in-the-binary.md) |
 | An optional admin key; `api_key` then only runs models | [ADR-014](../architecture/ADR-014-scoped-api-keys.md) |
+| Memory limits lower what admission sees as free, for llama.cpp only | [ADR-015](../architecture/ADR-015-memory-limits.md) |
 | Versions are pinned and recorded; upgrades are separate changes | [versions.md](../versions.md) |
 
 **Open decisions**

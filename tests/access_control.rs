@@ -519,3 +519,21 @@ async fn malformed_config_is_a_400() {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
     }
 }
+
+/// Saved, it would keep the daemon from starting again.
+#[tokio::test]
+async fn a_memory_limit_of_zero_is_a_400_and_is_not_saved() {
+    let daemon = daemon();
+    let mut config = json_body(daemon.get(LOOPBACK, "/lf/config").await).await;
+    config["resources"]["max_gpu_memory_gb"] = json!(0.0);
+    let response = daemon.post(LOOPBACK, "/lf/config", config.clone()).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let error = json_body(response).await;
+    assert!(error.to_string().contains("max_gpu_memory_gb"), "{error}");
+    assert_eq!(daemon.saved_config().resources.max_gpu_memory_gb, None);
+
+    config["resources"]["max_gpu_memory_gb"] = json!(8.0);
+    let response = daemon.post(LOOPBACK, "/lf/config", config).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(daemon.saved_config().resources.max_gpu_memory_gb, Some(8.0));
+}

@@ -7,11 +7,9 @@ use lmforge::{cli, config, logging};
 async fn main() -> Result<()> {
     let args = cli::Cli::parse();
 
-    // Initialize logging
-    logging::init(&args)?;
-
-    // Load configuration
+    // The config says what to log and where, so it comes first.
     let config = config::load(&args)?;
+    logging::init(&args, &config)?;
 
     // Dispatch to subcommand
     cli::dispatch(args, config).await

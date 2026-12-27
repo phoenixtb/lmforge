@@ -4,35 +4,31 @@ use anyhow::Result;
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
 use crate::cli::Cli;
+use crate::config::LmForgeConfig;
+
+/// What to log: the `--log-level` flag, else `RUST_LOG`, else `log_level` in the
+/// config file.
+fn filter_directives(flag: Option<&str>, env: Option<String>, configured: &str) -> String {
+    flag.map(str::to_string)
+        .or_else(|| env.filter(|value| !value.trim().is_empty()))
+        .unwrap_or_else(|| configured.to_string())
+}
 
 /// Initialize the tracing/logging system with two layers:
 /// 1. Human-readable output to stderr (for CLI)
-/// 2. JSON structured output to a log file (~/.lmforge/logs/lmforge.log)
-pub fn init(cli: &Cli) -> Result<()> {
-    let log_level = cli.log_level.as_deref().unwrap_or("info");
+/// 2. JSON structured output to `<data_dir>/logs/lmforge.log.<date>`, where
+///    `lmforge logs` and the log API read it
+pub fn init(cli: &Cli, config: &LmForgeConfig) -> Result<()> {
+    let directives = filter_directives(
+        cli.log_level.as_deref(),
+        std::env::var("RUST_LOG").ok(),
+        &config.log_level,
+    );
+    let env_filter = EnvFilter::try_new(directives).unwrap_or_else(|_| EnvFilter::new("info"));
 
-    let env_filter = EnvFilter::try_new(log_level).unwrap_or_else(|_| EnvFilter::new("info"));
-
-    // Resolve the logs dir from the same data-dir precedence the config uses
-    // (`--data-dir` flag > LMFORGE_DATA_DIR env > ~/.lmforge) so early logs land
-    // alongside the rest of the data root when it has been relocated.
-    let data_dir = cli
-        .data_dir
-        .as_deref()
-        .map(crate::config::normalize_dir)
-        .or_else(|| {
-            std::env::var("LMFORGE_DATA_DIR")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| crate::config::normalize_dir(&s))
-        })
-        .or_else(|| dirs::home_dir().map(|h| h.join(".lmforge")))
-        .map(|d| d.join("logs"));
-
-    if let Some(ref logs_dir) = data_dir
-        && (logs_dir.exists() || std::fs::create_dir_all(logs_dir).is_ok())
-    {
-        let file_appender = rotation::create_appender(logs_dir);
+    let logs_dir = config.data_dir().join("logs");
+    if std::fs::create_dir_all(&logs_dir).is_ok() {
+        let file_appender = rotation::create_appender(&logs_dir);
         let (non_blocking, _guard) = tracing_appender::non_blocking(file_appender);
 
         // Leak the guard so it lives for the process lifetime.
@@ -65,4 +61,18 @@ pub fn init(cli: &Cli) -> Result<()> {
         .init();
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_flag_wins_over_the_environment_and_that_over_the_config_file() {
+        let env = || Some("lmforge=trace".to_string());
+        assert_eq!(filter_directives(Some("warn"), env(), "debug"), "warn");
+        assert_eq!(filter_directives(None, env(), "debug"), "lmforge=trace");
+        assert_eq!(filter_directives(None, None, "debug"), "debug");
+        assert_eq!(filter_directives(None, Some(" ".into()), "debug"), "debug");
+    }
 }

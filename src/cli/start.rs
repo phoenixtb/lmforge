@@ -94,6 +94,12 @@ pub async fn run(
         return Ok(());
     }
 
+    let limits = config.resources.memory_limits()?;
+    for note in crate::config::ignored_settings(config, std::env::current_dir().ok().as_deref()) {
+        warn!("{note}");
+        println!("⚠ {note}");
+    }
+
     // 1. Ensure data directory exists
     std::fs::create_dir_all(data_dir.join("engines"))?;
     std::fs::create_dir_all(&models_dir)?;
@@ -229,6 +235,7 @@ pub async fn run(
         models_dir.clone(),
         config.orchestrator.keep_alive.clone(),
         config.orchestrator.max_loaded_models,
+        limits,
         status_tx.clone(),
     );
 

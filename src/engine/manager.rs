@@ -332,12 +332,26 @@ impl EngineManager {
         models_dir: PathBuf,
         global_keep_alive: String,
         max_loaded_models: u32,
+        limits: crate::hardware::vram::MemoryLimits,
         status_tx: tokio::sync::broadcast::Sender<EngineState>,
     ) -> Self {
         // Phase 3: SharedServerResidency is the default for oMLX.
         // Set LMFORGE_OMLX_SHARED=0 to revert to ProcessPoolResidency for debugging.
         let use_shared =
             config.id == "omlx" && std::env::var("LMFORGE_OMLX_SHARED").as_deref() != Ok("0");
+
+        // The other engines take a share of the memory themselves, whatever
+        // the model needs, so a limit here would promise what it cannot keep.
+        let limits = if config.id == "llamacpp" || limits == Default::default() {
+            limits
+        } else {
+            tracing::warn!(
+                engine = %config.id,
+                "max_gpu_memory_gb and max_system_memory_gb only work with llama.cpp and are not \
+                 applied"
+            );
+            Default::default()
+        };
 
         let residency = if use_shared {
             // Resolve the oMLX executable from the adapter (it's an OmlxAdapter).
@@ -368,6 +382,7 @@ impl EngineManager {
                 models_dir,
                 global_keep_alive,
                 max_loaded_models,
+                limits,
                 status_tx,
             ))
         };
