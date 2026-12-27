@@ -1,6 +1,7 @@
 use anyhow::Result;
 use tracing::info;
 
+use crate::cli::daemon_client::DaemonClient;
 use crate::config::LmForgeConfig;
 use crate::engine;
 
@@ -12,12 +13,8 @@ pub async fn run(config: &LmForgeConfig) -> Result<()> {
     let pid_path = engine::daemon::pid_file_path(&data_dir);
 
     // Try graceful shutdown via API first
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(3))
-        .build()?;
-
-    let url = format!("http://127.0.0.1:{}/lf/shutdown", config.port);
-    match client.post(&url).send().await {
+    let daemon = DaemonClient::new(config, Some(std::time::Duration::from_secs(3)))?;
+    match daemon.post("/lf/shutdown").send().await {
         Ok(resp) if resp.status().is_success() => {
             println!("✓ LMForge is shutting down gracefully.");
             engine::daemon::remove_pid_file(&data_dir);

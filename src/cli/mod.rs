@@ -1,5 +1,6 @@
 pub mod catalog;
 pub mod clean;
+pub mod daemon_client;
 pub mod doctor;
 pub mod engine;
 pub mod init;

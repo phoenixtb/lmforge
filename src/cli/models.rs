@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use tracing::info;
 
+use crate::cli::daemon_client::{DaemonClient, refusal};
 use crate::config::LmForgeConfig;
 use crate::model::folders;
 use crate::model::index::{
@@ -9,6 +10,9 @@ use crate::model::index::{
 use crate::model::resolver::{catalog_entry_of_folder, quantization_folder, quantization_of_file};
 
 use super::ModelsAction;
+
+/// How long the daemon may take to answer.
+const ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// `lmforge models list/remove/unload` — Manage installed models
 pub async fn run(config: &LmForgeConfig, action: ModelsAction) -> Result<()> {
@@ -117,20 +121,14 @@ pub async fn run(config: &LmForgeConfig, action: ModelsAction) -> Result<()> {
         }
 
         ModelsAction::Unload => {
-            let port = config.port;
-            let client = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(5))
-                .build()?;
-            let url = format!("http://127.0.0.1:{}/lf/model/unload", port);
-
-            match client.post(&url).send().await {
+            let daemon = DaemonClient::new(config, Some(ANSWER_TIMEOUT))?;
+            match daemon.post("/lf/model/unload").send().await {
                 Ok(resp) if resp.status().is_success() => {
                     println!("✓ Engine unloading from VRAM. Model files remain on disk.");
-                    println!("  Reload with: lmforge models switch <model-name>");
+                    println!("  The next request for a model loads it again.");
                 }
                 Ok(resp) => {
-                    let body = resp.text().await.unwrap_or_default();
-                    anyhow::bail!("Daemon returned error: {}", body);
+                    anyhow::bail!("The daemon did not unload it: {}", refusal(resp).await);
                 }
                 Err(e) => {
                     anyhow::bail!("Could not reach daemon (is it running?): {}", e);
@@ -185,15 +183,8 @@ async fn separate_quantizations(config: &LmForgeConfig) {
 
 /// Models that a daemon on this machine has loaded; none without a daemon.
 async fn loaded_models(config: &LmForgeConfig) -> Result<Vec<String>> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()?;
-    let mut request = client.get(format!("http://127.0.0.1:{}/lf/status", config.port));
-    let (api_key, admin_key) = config.keys();
-    if let Some(key) = admin_key.or(api_key) {
-        request = request.bearer_auth(key);
-    }
-    let response = match request.send().await {
+    let daemon = DaemonClient::new(config, Some(ANSWER_TIMEOUT))?;
+    let response = match daemon.get("/lf/status").send().await {
         Err(e)
             if e.is_connect() && !crate::engine::daemon::is_daemon_running(&config.data_dir()) =>
         {
