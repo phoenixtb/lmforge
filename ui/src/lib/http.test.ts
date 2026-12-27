@@ -16,11 +16,8 @@ const sent = () =>
     return `${init?.method ?? 'GET'} ${String(url)} ${authorization}`;
   });
 
-const refusal = () =>
-  Response.json(
-    { error: { message: 'Needs the API key.', type: 'unauthorized', code: 'management_key_required' } },
-    { status: 401 },
-  );
+const refusal = (code = 'management_key_required', status = 401) =>
+  Response.json({ error: { message: 'Needs the API key.', type: 'unauthorized', code } }, { status });
 
 /** A daemon that wants the key for everything. */
 function lockedDaemon() {
@@ -71,6 +68,26 @@ describe('request', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('asks again when the first key may read but not manage', async () => {
+    fetchMock.mockImplementation(async (_url, init) => {
+      const key = new Headers(init?.headers).get('Authorization');
+      if (key === 'Bearer admin') return Response.json({});
+      return key === 'Bearer api' ? refusal('admin_key_required', 403) : refusal('missing_or_invalid_api_key');
+    });
+    const ask = vi.fn(async (need: string) => (auth.setKey(need === 'use' ? 'api' : 'admin'), true));
+    auth.registerPrompt(ask);
+    expect((await http.request('/lf/config', { method: 'POST' })).ok).toBe(true);
+    expect(ask.mock.calls).toEqual([['use'], ['manage']]);
+  });
+
+  it('does not ask for a key when no key would help', async () => {
+    fetchMock.mockImplementation(async () => refusal('loopback_only', 403));
+    const ask = vi.fn(async () => true);
+    auth.registerPrompt(ask);
+    expect((await http.request('/lf/shutdown', { method: 'POST' })).status).toBe(403);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
   it('opens one dialog for changes refused at the same time', async () => {
     lockedDaemon();
     let enter = () => {};
@@ -110,9 +127,9 @@ describe('request', () => {
     auth.registerPrompt(ask);
     await http.request('/lf/sysinfo');
     expect(ask).not.toHaveBeenCalled();
-    expect(get(auth.keyNeeded)).toBe(true);
+    expect(get(auth.keyNeeded)).toBe('manage');
     auth.setKey(KEY);
-    expect(get(auth.keyNeeded)).toBe(false);
+    expect(get(auth.keyNeeded)).toBe(null);
   });
 });
 

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 export const KEY = 'e2e-key';
+export const ADMIN_KEY = 'e2e-admin-key';
 
 /**
  * A name for this machine that the browser resolves itself (see
@@ -32,6 +33,12 @@ export const DAEMONS = {
     url: `http://${REMOTE_HOST}:11560`,
     port: 11560,
     config: 'management_networks = []\n',
+  },
+  /** This one answers nobody without a key, and has one for apps and one for the administrator. */
+  scoped: {
+    url: `http://${REMOTE_HOST}:11570`,
+    port: 11570,
+    config: `api_key = "${KEY}"\nadmin_key = "${ADMIN_KEY}"\ntrusted_networks = []\n`,
   },
 } as const;
 

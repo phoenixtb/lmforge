@@ -1,25 +1,29 @@
-/** The dashboard opened from another machine: plain http, not localhost, and changes need the API key. */
+/** The dashboard opened from another machine: plain http, not localhost, and changes need a key. */
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
-import { configFile, DAEMONS, KEY } from './daemons';
+import { ADMIN_KEY, configFile, DAEMONS, KEY } from './daemons';
 import { navItem, PAGES, watch } from './support';
 
-const { remote, locked, keyless } = DAEMONS;
+const { remote, locked, keyless, scoped } = DAEMONS;
 
 const dialog = (page: Page) => page.getByRole('dialog', { name: 'API key needed' });
-const banner = (page: Page) => page.getByText('This engine needs its API key');
+const adminDialog = (page: Page) => page.getByRole('dialog', { name: 'Admin key needed' });
+const banner = (page: Page) => page.getByText('This engine needs a key');
 
-const keyField = (page: Page) => page.getByLabel('API key', { exact: true });
+const keyField = (page: Page) => page.getByLabel(/^(API|Admin) key$/);
 
 async function enterKey(page: Page, key: string) {
   await keyField(page).fill(key);
   await page.getByRole('button', { name: 'Use key' }).click();
 }
 
-async function saveCatalogDir(page: Page, dir: string) {
-  await page.goto(`${remote.url}/ui/settings`);
+async function openCatalogSettings(page: Page, url: string) {
+  await page.goto(`${url}/ui/settings`);
   await page.locator('.snav-item', { hasText: 'Catalog' }).click();
+}
+
+async function saveCatalogDir(page: Page, dir: string) {
   await page.getByLabel('Catalog directory').fill(dir);
   await page.locator('.setting-actions .btn--primary').click();
 }
@@ -42,6 +46,7 @@ test('every page works without a key, except for the logs', async ({ page }) => 
 
 test('saving a setting asks for the key, refuses a wrong one, then saves', async ({ page }) => {
   const problems = await watch(page, remote.url);
+  await openCatalogSettings(page, remote.url);
   await saveCatalogDir(page, '/tmp/e2e-remote');
   await expect(dialog(page)).toBeVisible();
   await expect(keyField(page)).toBeFocused();
@@ -57,10 +62,11 @@ test('saving a setting asks for the key, refuses a wrong one, then saves', async
 
 test('cancelling changes nothing and does not ask again by itself', async ({ page }) => {
   const before = readFileSync(configFile('remote'), 'utf8');
+  await openCatalogSettings(page, remote.url);
   await saveCatalogDir(page, '/tmp/e2e-cancelled');
   await expect(dialog(page)).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(page.getByText(/Failed to save: .*API key/)).toBeVisible();
+  await expect(page.getByText(/Failed to save: .*admin key/)).toBeVisible();
   // Longer than the slowest poll of the page (5 s): none of them may bring it back.
   await page.waitForResponse((r) => r.url().endsWith('/lf/sysinfo'));
   await page.waitForResponse((r) => r.url().endsWith('/lf/sysinfo'));
@@ -89,6 +95,29 @@ test('the key fills in what was refused, and is gone after a reload', async ({ p
 
   await page.reload();
   await expect(banner(page)).toBeVisible();
+});
+
+test('the API key opens the page, and a change then asks for the admin key', async ({ page }) => {
+  await openCatalogSettings(page, scoped.url);
+  await page.getByRole('button', { name: 'Enter key' }).click();
+  await enterKey(page, KEY);
+  await expect(dialog(page)).toBeHidden();
+  await expect(page.locator('.footer-status')).toHaveText('Ready');
+  await expect(banner(page)).toBeHidden();
+
+  await saveCatalogDir(page, '/tmp/e2e-scoped');
+  await expect(adminDialog(page)).toContainText('can run models, but not manage the engine');
+  await enterKey(page, KEY);
+  await expect(page.getByText('This is the API key')).toBeVisible();
+  expect(readFileSync(configFile('scoped'), 'utf8')).not.toContain('e2e-scoped');
+  const { violations } = await new AxeBuilder({ page }).include('.key-dialog').analyze();
+  expect(violations.filter((v) => v.impact === 'serious' || v.impact === 'critical')).toEqual([]);
+
+  await enterKey(page, ADMIN_KEY);
+  await expect(page.getByText('Catalog directory updated')).toBeVisible();
+  const saved = readFileSync(configFile('scoped'), 'utf8');
+  expect(saved).toContain('catalogs_dir = "/tmp/e2e-scoped"');
+  expect(saved).toContain(`admin_key = "${ADMIN_KEY}"`);
 });
 
 test('an engine without a key says how to set one', async ({ page }) => {

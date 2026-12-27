@@ -14,5 +14,5 @@ export default defineConfig({
       args: [`--host-resolver-rules=MAP ${REMOTE_HOST} 127.0.0.1`],
     },
   },
-  webServer: [server('local'), server('remote'), server('locked'), server('keyless')],
+  webServer: [server('local'), server('remote'), server('locked'), server('keyless'), server('scoped')],
 });
