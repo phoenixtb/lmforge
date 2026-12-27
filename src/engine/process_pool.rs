@@ -286,13 +286,20 @@ impl ProcessPoolResidency {
         Some((reserve_gb * 1024.0).max(DEFAULT_MIB).ceil() as u32)
     }
 
-    /// Make the plan of a model whose context the engine sizes fit the limits.
+    /// Make the plan of a model whose context the engine sizes fit a limit on
+    /// GPU memory.
     /// Sizes measured without a limit do not apply, and no draft model: it gets
     /// as much context as the model, on top of what `--fit-target` leaves.
     /// Returns whether the plan is such a one.
-    fn plan_within_limits(&self, plan: &mut crate::engine::adapter::LoadPlan) -> bool {
+    fn plan_within_limits(
+        &self,
+        unified_mem: bool,
+        plan: &mut crate::engine::adapter::LoadPlan,
+    ) -> bool {
         use crate::engine::speculative::{SpecMode, SpecResolved};
-        if !plan.runtime.ctx_fitted || self.limits == MemoryLimits::default() {
+        let gpu_limited =
+            self.limits.gpu_gb.is_some() || (unified_mem && self.limits.system_gb.is_some());
+        if !plan.runtime.ctx_fitted || !gpu_limited {
             return false;
         }
         if plan.spec.mode == SpecMode::DraftModel {
@@ -743,7 +750,7 @@ impl ProcessPoolResidency {
             free_before,
         );
 
-        let limited = self.plan_within_limits(&mut plan);
+        let limited = self.plan_within_limits(profile.unified_mem, &mut plan);
         let cal_ctx = plan.runtime.ctx_size;
         let cal_key =
             crate::engine::calibration::signature(model_id, cal_ctx, plan.spec.mode, role);
@@ -785,7 +792,7 @@ impl ProcessPoolResidency {
             size_bytes,
             free_now,
         );
-        self.plan_within_limits(&mut plan);
+        self.plan_within_limits(profile.unified_mem, &mut plan);
         plan.footprint.calibrated_total_gb = measured_before;
         let needed = plan.footprint.effective_total_gb();
         let base = plan.footprint.base_gb();
@@ -1401,11 +1408,21 @@ mod tests {
         let planned = |pool: &ProcessPoolResidency, mode, ctx_fitted| {
             let mut plan = chat_plan(ctx_fitted);
             plan.spec.mode = mode;
-            let limited = pool.plan_within_limits(&mut plan);
+            let limited = pool.plan_within_limits(false, &mut plan);
             (limited, plan.spec.mode, plan.footprint.spec_gb)
         };
         let draft = SpecMode::DraftModel;
         assert_eq!(planned(&pool, draft, true), (false, draft, 0.5));
+        pool.limits.system_gb = Some(6.0);
+        assert_eq!(
+            planned(&pool, draft, true),
+            (false, draft, 0.5),
+            "not the GPU"
+        );
+        assert!(
+            pool.plan_within_limits(true, &mut chat_plan(true)),
+            "one memory"
+        );
         pool.limits.gpu_gb = Some(6.0);
         assert_eq!(planned(&pool, draft, true), (true, SpecMode::Off, 0.0));
         let mtp = SpecMode::Mtp;
