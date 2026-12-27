@@ -65,16 +65,8 @@ pub async fn run(
     let api_port = port.unwrap_or(config.port);
     // Same precedence model for the keys. CLI has no flag for them
     // (security: no shell history), so this is env > config.
-    let env_or = |name: &str, configured: &Option<String>| {
-        std::env::var(name)
-            .ok()
-            .filter(|key| !key.trim().is_empty())
-            .or_else(|| configured.clone())
-    };
-    let keys = crate::server::auth::Keys::new(
-        env_or("LMFORGE_API_KEY", &config.api_key),
-        env_or("LMFORGE_ADMIN_KEY", &config.admin_key),
-    );
+    let (api_key, admin_key) = config.keys();
+    let keys = crate::server::auth::Keys::new(api_key, admin_key);
     let engine_port = resolve_engine_port(api_port)?;
     let data_dir = config.data_dir();
     let models_dir = config.models_dir();
@@ -140,6 +132,10 @@ pub async fn run(
         Ok(true) => info!("Model capability index self-healed to current detector"),
         Ok(false) => {}
         Err(e) => warn!(error = %e, "Capability self-heal skipped (continuing startup)"),
+    }
+    if let Some(notice) = crate::cli::models::mixed_folders_notice(config) {
+        warn!("{notice}");
+        println!("⚠ {notice}");
     }
 
     // 2. Proactive startup cleanup — kill any stale LMForge or engine processes

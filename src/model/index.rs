@@ -188,23 +188,23 @@ impl ModelIndex {
         }
     }
 
-    /// Get a model by ID (with fallback to hf_repo or dir boundary name)
+    /// Get a model by ID, else by its hf_repo or folder name.
     pub fn get(&self, id: &str) -> Option<&ModelEntry> {
-        self.models.iter().find(|m| {
-            if m.id == id {
-                return true;
-            }
-            if let Some(repo) = &m.hf_repo
-                && repo == id
-            {
-                return true;
-            }
-            !id.is_empty() && std::path::Path::new(&m.path).ends_with(id)
+        self.get_exact(id).or_else(|| {
+            self.models.iter().find(|m| {
+                m.hf_repo.as_deref() == Some(id)
+                    || (!id.is_empty() && std::path::Path::new(&m.path).ends_with(id))
+            })
         })
     }
 
-    /// Models whose files are in the folder of `entry`. Quantizations of one
-    /// GGUF repo share a folder, so it may only be deleted when this is empty.
+    pub fn get_exact(&self, id: &str) -> Option<&ModelEntry> {
+        self.models.iter().find(|m| m.id == id)
+    }
+
+    /// Models whose files are in the folder of `entry`: two names for the same
+    /// file, or quantizations pulled before each had its own folder. The folder
+    /// may only be deleted when this is empty.
     pub fn others_in_folder(&self, entry: &ModelEntry) -> Vec<&str> {
         let folder = std::path::Path::new(&entry.path);
         self.models
@@ -1254,6 +1254,18 @@ mod tests {
         assert_eq!(index.list().len(), 1);
         assert!(index.get("test").is_some());
         assert!(index.get("nonexistent").is_none());
+
+        // The repo's own name wins over another quantization of the repo.
+        let of = |id: &str| ModelEntry {
+            id: id.to_string(),
+            hf_repo: Some("org/M-GGUF".to_string()),
+            ..index.models[0].clone()
+        };
+        let two = ModelIndex {
+            models: vec![of("m:8bit"), of("org/M-GGUF")],
+            ..Default::default()
+        };
+        assert_eq!(two.get("org/M-GGUF").unwrap().id, "org/M-GGUF");
 
         let removed = index.remove("test");
         assert!(removed.is_some());

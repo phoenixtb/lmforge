@@ -1,11 +1,12 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use tracing::info;
 
 use crate::config::LmForgeConfig;
+use crate::model::folders;
 use crate::model::index::{
     CAPS_DETECTOR_VERSION, ModelEntry, ModelIndex, detect_capabilities, dir_size,
 };
-use crate::model::resolver::catalog_entry_of_folder;
+use crate::model::resolver::{catalog_entry_of_folder, quantization_folder, quantization_of_file};
 
 use super::ModelsAction;
 
@@ -111,6 +112,7 @@ pub async fn run(config: &LmForgeConfig, action: ModelsAction) -> Result<()> {
         }
 
         ModelsAction::Scan { prune } => {
+            separate_quantizations(config).await;
             scan(&data_dir, &models_dir, Some(&config.catalogs_dir()), prune)?;
         }
 
@@ -140,13 +142,99 @@ pub async fn run(config: &LmForgeConfig, action: ModelsAction) -> Result<()> {
     Ok(())
 }
 
+/// Give each quantization in a mixed folder its own; see [`folders::mixed`].
+/// A folder with a loaded model is left alone, and so is one that cannot be
+/// handled: the scan that follows must run in any case.
+async fn separate_quantizations(config: &LmForgeConfig) {
+    let (data_dir, models_dir) = (config.data_dir(), config.models_dir());
+    let mut idx = ModelIndex::load(&data_dir, &models_dir).unwrap_or_default();
+    let separations = folders::mixed(&idx, &models_dir, Some(&config.catalogs_dir()));
+    if !separations.is_empty() {
+        let loaded = match loaded_models(config).await {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                println!("⚠ Quantizations that share a folder were not separated: {e:#}.");
+                return;
+            }
+        };
+        let in_use: std::collections::HashMap<String, String> = loaded
+            .into_iter()
+            .filter_map(|id| Some((idx.get(&id)?.path.clone(), id)))
+            .collect();
+        for separation in &separations {
+            let folder = &separation.folder;
+            let path = models_dir.join(folder).to_string_lossy().into_owned();
+            if let Some(id) = in_use.get(&path) {
+                println!(
+                    "⚠ {folder} holds several quantizations, but {id} is loaded. Run \
+                     `lmforge models unload`, then scan again."
+                );
+                continue;
+            }
+            match folders::separate(separation, &mut idx, &data_dir, &models_dir) {
+                Ok(()) => println!("  {separation}"),
+                Err(e) => println!("⚠ {folder} was not separated: {e:#}"),
+            }
+        }
+    }
+    folders::remove_emptied(&idx, &models_dir);
+}
+
+/// Models that a daemon on this machine has loaded; none without a daemon.
+async fn loaded_models(config: &LmForgeConfig) -> Result<Vec<String>> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()?;
+    let mut request = client.get(format!("http://127.0.0.1:{}/lf/status", config.port));
+    let (api_key, admin_key) = config.keys();
+    if let Some(key) = admin_key.or(api_key) {
+        request = request.bearer_auth(key);
+    }
+    let response = match request.send().await {
+        Err(e)
+            if e.is_connect() && !crate::engine::daemon::is_daemon_running(&config.data_dir()) =>
+        {
+            return Ok(Vec::new());
+        }
+        response => response
+            .and_then(|r| r.error_for_status())
+            .context("the daemon does not say which models it has loaded")?,
+    };
+    let status: serde_json::Value = response.json().await?;
+    let models = status["running_models"]
+        .as_array()
+        .context("the daemon's status has no list of loaded models")?;
+    let ids = models.iter().filter_map(|m| m["model_id"].as_str());
+    Ok(ids.map(str::to_string).collect())
+}
+
+/// What to tell the user about folders that [`separate_quantizations`] would
+/// change. `None` when there are none.
+pub(crate) fn mixed_folders_notice(config: &LmForgeConfig) -> Option<String> {
+    let models_dir = config.models_dir();
+    let idx = ModelIndex::load(&config.data_dir(), &models_dir).ok()?;
+    let mut mixed: Vec<String> = folders::mixed(&idx, &models_dir, Some(&config.catalogs_dir()))
+        .into_iter()
+        .map(|separation| separation.folder)
+        .collect();
+    mixed.dedup();
+    (!mixed.is_empty()).then(|| {
+        format!(
+            "Several quantizations share a folder, and only the largest of them runs: {}. \
+             Run `lmforge models scan` to give each its own.",
+            mixed.join(", ")
+        )
+    })
+}
+
 /// Rebuild the model index from the model directories on disk.
 ///
 /// For each subdirectory under `models_dir` we (re-)detect capabilities and
 /// recompute size. Existing entries keep their `hf_repo`, `format`/`engine`,
 /// and `added_at`; brand-new directories get a best-effort format inferred from
 /// their files, and the name of the catalog shortcut they were pulled with when
-/// it can be told; otherwise they are named after the folder. With `prune`, index entries whose directory is gone are dropped.
+/// it can be told; otherwise they are named after the folder. With `prune`,
+/// index entries whose directory is gone are dropped.
 pub(crate) fn scan(
     data_dir: &std::path::Path,
     models_dir: &std::path::Path,
@@ -188,18 +276,25 @@ pub(crate) fn scan(
         found_dirs.insert(dir_name.clone());
 
         let mut prior = existing.get(&dir_name);
-        // New, or named after its folder by an earlier scan.
-        let unnamed = prior.is_none_or(|e| e.id == dir_name && e.hf_repo.is_none());
+        let weights = crate::engine::adapters::llamacpp::find_gguf_file(&path);
+        let file = weights.as_ref().and_then(|p| p.file_name()?.to_str());
+        // New, or named by an earlier scan after its folder, or after the one
+        // that it was separated from.
+        let unnamed = prior.is_none_or(|e| {
+            let separated_from = |folder: &str| {
+                file.and_then(quantization_of_file)
+                    .is_some_and(|q| quantization_folder(folder, &q) == dir_name)
+            };
+            e.hf_repo.is_none() && (e.id == dir_name || separated_from(&e.id))
+        });
         let shortcut = unnamed
-            .then(|| {
-                let weights = crate::engine::adapters::llamacpp::find_gguf_file(&path);
-                let file = weights.as_ref().and_then(|p| p.file_name()?.to_str());
-                catalog_entry_of_folder(&dir_name, file, catalogs_dir)
-            })
+            .then(|| catalog_entry_of_folder(&dir_name, file, catalogs_dir))
             .flatten()
             .filter(|entry| idx.list().iter().all(|m| m.id != entry.shortcut));
-        if shortcut.is_some() && prior.take().is_some() {
-            idx.remove(&dir_name);
+        if shortcut.is_some()
+            && let Some(prior) = prior.take()
+        {
+            idx.remove(&prior.id);
         }
         let hf_repo = match &shortcut {
             Some(entry) => Some(entry.hf_repo.clone()),
@@ -485,6 +580,112 @@ mod tests {
         idx.save(dir.path(), &models_dir).unwrap();
         scan(dir.path(), &models_dir, None, false).unwrap();
         assert_eq!(ids().0, ["my-own-model", pulled]);
+    }
+
+    /// Two quantizations as v0.3.0 pulled them, and a port that no daemon uses.
+    async fn mixed_folder(dir: &std::path::Path) -> (LmForgeConfig, tokio::net::TcpListener) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = LmForgeConfig::default();
+        config.port = listener.local_addr().unwrap().port();
+        config.data_dir = Some(dir.to_string_lossy().into_owned());
+        config.models_dir = Some(dir.join("models").to_string_lossy().into_owned());
+        let folder = config.models_dir().join("qwen3-0.6b-gguf");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut idx = ModelIndex::default();
+        for (id, quantization) in [("4bit", "UD-Q4_K_XL"), ("8bit", "UD-Q8_K_XL")] {
+            std::fs::write(folder.join(format!("Qwen3-0.6B-{quantization}.gguf")), id).unwrap();
+            let mut entry = stale_phi_entry(&folder);
+            entry.id = format!("qwen3:0.6b:{id}");
+            entry.hf_repo = Some("unsloth/Qwen3-0.6B-GGUF".to_string());
+            idx.add(entry);
+        }
+        idx.save(dir, &config.models_dir()).unwrap();
+        (config, listener)
+    }
+
+    fn folders_of_models(config: &LmForgeConfig) -> Vec<(String, String)> {
+        let idx = ModelIndex::load(&config.data_dir(), &config.models_dir()).unwrap();
+        let folder = |m: &ModelEntry| {
+            let path = std::path::Path::new(&m.path);
+            path.file_name().unwrap().to_string_lossy().into_owned()
+        };
+        let models = idx.list().iter();
+        let mut all: Vec<_> = models.map(|m| (m.id.clone(), folder(m))).collect();
+        all.sort();
+        all
+    }
+
+    #[tokio::test]
+    async fn scan_separates_quantizations_that_share_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, listener) = mixed_folder(dir.path()).await;
+        drop(listener); // no daemon
+        let notice = mixed_folders_notice(&config).unwrap();
+        assert!(notice.contains("qwen3-0.6b-gguf"), "{notice}");
+        let apart = [
+            ("qwen3:0.6b:4bit", "qwen3-0.6b-gguf-ud-q4_k_xl"),
+            ("qwen3:0.6b:8bit", "qwen3-0.6b-gguf-ud-q8_k_xl"),
+        ]
+        .map(|(id, folder)| (id.to_string(), folder.to_string()));
+        for _ in 0..2 {
+            let scan = ModelsAction::Scan { prune: false };
+            run(&config, scan).await.unwrap();
+            assert_eq!(folders_of_models(&config), apart);
+            assert!(mixed_folders_notice(&config).is_none());
+        }
+
+        // The names come back from the new folders too.
+        std::fs::remove_file(dir.path().join("models.json")).unwrap();
+        let scan = ModelsAction::Scan { prune: false };
+        run(&config, scan).await.unwrap();
+        assert_eq!(folders_of_models(&config), apart);
+    }
+
+    #[tokio::test]
+    async fn scan_gives_separated_models_without_a_name_their_shortcuts() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, listener) = mixed_folder(dir.path()).await;
+        drop(listener);
+        let mut idx = ModelIndex::load(dir.path(), &config.models_dir()).unwrap();
+        idx.models.truncate(1);
+        idx.models[0].id = "qwen3-0.6b-gguf".to_string();
+        idx.models[0].hf_repo = None;
+        idx.save(dir.path(), &config.models_dir()).unwrap();
+
+        let scan = ModelsAction::Scan { prune: false };
+        run(&config, scan).await.unwrap();
+        let names: Vec<String> = folders_of_models(&config)
+            .into_iter()
+            .map(|m| m.0)
+            .collect();
+        assert_eq!(names, ["qwen3:0.6b:4bit", "qwen3:0.6b:8bit"]);
+    }
+
+    #[tokio::test]
+    async fn scan_does_not_separate_what_the_daemon_has_loaded_or_may_have() {
+        use axum::{Json, http::StatusCode, routing::get};
+        let loaded = |id: &str| {
+            let body = serde_json::json!({ "running_models": [{ "model_id": id }] });
+            axum::Router::new().route("/lf/status", get(move || async { Json(body) }))
+        };
+        let no_answer =
+            axum::Router::new().route("/lf/status", get(|| async { StatusCode::UNAUTHORIZED }));
+        for (daemon, separated) in [
+            (loaded("qwen3:0.6b:8bit"), false),
+            (loaded("qwen3-0.6b-gguf"), false),
+            (no_answer, false),
+            (loaded("another"), true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (config, listener) = mixed_folder(dir.path()).await;
+            let server = tokio::spawn(async { axum::serve(listener, daemon).await });
+            let scan = ModelsAction::Scan { prune: false };
+            run(&config, scan).await.unwrap();
+            server.abort();
+            let still_mixed = config.models_dir().join("qwen3-0.6b-gguf").exists();
+            assert_eq!(still_mixed, !separated);
+            assert_eq!(folders_of_models(&config).len(), 2);
+        }
     }
 
     #[tokio::test]
