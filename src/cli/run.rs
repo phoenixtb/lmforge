@@ -4,6 +4,7 @@ use rustyline::error::ReadlineError;
 use serde_json::json;
 use std::io::Write;
 
+use crate::cli::daemon_client::{DaemonClient, refusal};
 use crate::config::LmForgeConfig;
 use crate::engine::daemon;
 
@@ -55,8 +56,7 @@ pub async fn run(config: &LmForgeConfig, model_input: &str) -> Result<()> {
     let mut rl = DefaultEditor::new()?;
     let mut messages = vec![];
     let mut think_mode = false; // Off by default; enable with /think on
-    let api_url = format!("http://127.0.0.1:{}/v1/chat/completions", config.port);
-    let client = reqwest::Client::new();
+    let daemon_client = DaemonClient::new(config, None)?;
 
     loop {
         let readline = rl.readline(">>> ");
@@ -100,7 +100,12 @@ pub async fn run(config: &LmForgeConfig, model_input: &str) -> Result<()> {
                 });
 
                 // Send request
-                let mut resp = match client.post(&api_url).json(&req_body).send().await {
+                let mut resp = match daemon_client
+                    .post("/v1/chat/completions")
+                    .json(&req_body)
+                    .send()
+                    .await
+                {
                     Ok(r) => r,
                     Err(e) => {
                         println!("\n  [Connection error: {}]", e);
@@ -110,11 +115,7 @@ pub async fn run(config: &LmForgeConfig, model_input: &str) -> Result<()> {
 
                 if !resp.status().is_success() {
                     let status = resp.status();
-                    let err_text = resp
-                        .text()
-                        .await
-                        .unwrap_or_else(|_| "Unknown error".to_string());
-                    println!("\n  [API Error: {} - {}]\n", status, err_text);
+                    println!("\n  [API Error: {} - {}]\n", status, refusal(resp).await);
                     continue;
                 }
 

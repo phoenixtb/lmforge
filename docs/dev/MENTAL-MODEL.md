@@ -194,6 +194,10 @@ When the request carried the API key, the last two refusals become 403 `admin_ke
 
 The middleware is added with `Router::layer`, which runs it after routing; that is how it knows the matched route.
 
+Commands that ask the daemon (`status`, `stop`, `run`, `models unload`, `models scan`) go through
+`src/cli/daemon_client.rs`, which adds the key from the config file or the environment. They must not rely on loopback
+being trusted: behind a reverse proxy on the same machine it cannot be.
+
 The dashboard's own protection has two halves ([ADR-012](../architecture/ADR-012-ui-remote-connections.md)). What the
 page may load and run is a policy inside `index.html`, written by the build (`ui/svelte.config.js`) because it contains
 the hash of the page's inline script. What a page cannot say about itself, such as "do not put me in a frame", is a
@@ -547,6 +551,7 @@ finds it there.
 | Every llama.cpp wording for an over-long input becomes 400 `input_too_long` | `an_embedding_over_the_context_is_reported_as_input_too_long`, `a_pair_over_the_context_is_reported_as_input_too_long`, `llama_server_oversize_errors_are_recognised` |
 | A LAN client can run models but not manage or stop the daemon without the key | `lan_client_may_run_models_and_read_state_without_key`, `lan_client_needs_key_for_management`, `shutdown_is_refused_to_other_machines_even_with_the_key` |
 | With an admin key set, the API key runs models but does not manage or stop the daemon | `decision_matrix_with_an_admin_key`, `api_key_cannot_manage_when_an_admin_key_is_set`, `shutdown_needs_the_admin_key_on_a_closed_daemon` |
+| The command line works with a daemon that trusts no network, and says so when it is refused | `commands_work_with_a_daemon_that_wants_the_key`, `a_refused_command_says_why_and_not_that_nothing_runs` (`tests/cli_daemon_client.rs`) |
 | Without an admin key, the API key still does everything | `decision_matrix`, `a_blank_admin_key_is_no_admin_key` |
 | Other users of the machine cannot read the keys in `config.toml` (Linux, macOS) | `config_file_is_readable_by_its_owner_only` |
 | A web page of another origin can neither read from the daemon nor change it | `only_known_pages_may_read_responses`, `text_plain_post_from_a_foreign_page_is_refused_and_changes_nothing` |
@@ -633,6 +638,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-28 | PR-09a | Commands send the key to the daemon, so they work with `trusted_networks = []`; `lmforge status` no longer says "not running" when it is refused |
 | 2026-12-28 | PR-07b | The desktop app connects to daemons on other machines: a list of engines, keys in the system's key store, a connection test; starting and stopping stays with the own computer |
 | 2026-12-28 | PR-07a | Requests of the desktop app go through its Rust side; page status and tray come from one poll, the tray counts loaded models; CI lints and tests the desktop app on Linux and Windows |
 | 2026-12-27 | PR-08b | Each GGUF quantization is pulled into its own folder; `models scan` separates the ones that share a folder, `start` and `doctor` name them; measured GPU memory is kept per weights file |
