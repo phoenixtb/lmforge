@@ -23,7 +23,7 @@
   async function show() {
     const box = trigger.getBoundingClientRect();
     const above = box.top > window.innerHeight / 2;
-    const left = Math.max(box.left + Math.min(0, (box.width - MENU_WIDTH) / 2), 10);
+    const left = Math.max(box.left + Math.min(0, (box.width - MENU_WIDTH) / 2), 8);
     place = `width: ${MENU_WIDTH}px; left: ${left}px; ${above ? `bottom: ${window.innerHeight - box.top + 6}px` : `top: ${box.bottom + 6}px`}`;
     open = true;
     await tick();
@@ -127,8 +127,8 @@
 
   /* The brand colour, stronger towards the icon. */
   .trigger {
-    display: flex; align-items: center; gap: 8px;
-    width: 100%; max-width: 240px; padding: 6px 7px 6px 6px;
+    display: flex; align-items: center; gap: 7px;
+    width: 100%; max-width: 240px; padding: 6px 4px 6px 5px; /* "This computer" just fits the sidebar */
     background: linear-gradient(100deg, hsla(252, 87%, 67%, 0.30), hsla(252, 87%, 67%, 0.10));
     border: 1px solid hsla(252, 87%, 67%, 0.38); border-radius: var(--radius-lg);
     transition: border-color 120ms ease, box-shadow 120ms ease;
@@ -137,11 +137,11 @@
     border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim);
   }
   .trigger:disabled { opacity: 0.5; cursor: default; }
-  .chevrons { width: 12px; height: 12px; color: var(--accent-2); }
+  .chevrons { width: 11px; height: 11px; margin-left: -4px; color: var(--accent-2); }
 
   .tile {
     display: flex; align-items: center; justify-content: center; flex-shrink: 0;
-    width: 26px; height: 26px; border-radius: 7px;
+    width: 25px; height: 25px; border-radius: 7px;
     background: var(--accent-dim); color: var(--accent-2);
   }
   .tile svg { width: 15px; height: 15px; stroke-width: 1.75; }
