@@ -185,6 +185,9 @@ flowchart LR
 
 When the request carried the API key, the last two refusals become 403 `admin_key_required`.
 
+The address is that of the connection, unless a header shows that a proxy passed the request on (`came_through_a_proxy`).
+Then it is unknown: not loopback, and in no network but `0.0.0.0/0`. Not every proxy adds such a header; see §9.
+
 | File | Role |
 |---|---|
 | `src/server/mod.rs` | `api_routes`: every route with its tier; `cors_layer` |
@@ -196,7 +199,7 @@ The middleware is added with `Router::layer`, which runs it after routing; that 
 
 Commands that ask the daemon (`status`, `stop`, `run`, `models unload`, `models scan`) go through
 `src/cli/daemon_client.rs`, which adds the key from the config file or the environment. They must not rely on loopback
-being trusted: behind a reverse proxy on the same machine it cannot be.
+being trusted: with `trusted_networks = []`, the rule behind a reverse proxy, it is not.
 
 The dashboard's own protection has two halves ([ADR-012](../architecture/ADR-012-ui-remote-connections.md)). What the
 page may load and run is a policy inside `index.html`, written by the build (`ui/svelte.config.js`) because it contains
@@ -377,7 +380,7 @@ sequenceDiagram
 |---|---|---|
 | "has no API key" in the dialog | the daemon has no key at all, so nobody can manage it from elsewhere | set `api_key` in its `config.toml`, restart it |
 | "This is the API key" in the dialog | the daemon has an admin key, and this needs it | enter `admin_key` |
-| Banner on every page | the browser's address is outside `trusted_networks` | enter the key, or add the network |
+| Banner on every page | the browser's address is outside `trusted_networks`, or a proxy is in between | enter the key; without a proxy, adding the network works too |
 | "Forbidden" for everything without a key | the daemon does not know the host name in the address bar | use its IP address, or add the name to `allowed_hosts` |
 | Something works on `localhost` only | the code uses an API that browsers keep for secure pages | see §9 |
 
@@ -558,6 +561,7 @@ finds it there.
 | A LAN client can run models but not manage or stop the daemon without the key | `lan_client_may_run_models_and_read_state_without_key`, `lan_client_needs_key_for_management`, `shutdown_is_refused_to_other_machines_even_with_the_key` |
 | With an admin key set, the API key runs models but does not manage or stop the daemon | `decision_matrix_with_an_admin_key`, `api_key_cannot_manage_when_an_admin_key_is_set`, `shutdown_needs_the_admin_key_on_a_closed_daemon` |
 | The command line works with a daemon that trusts no network, and says so when it is refused | `commands_work_with_a_daemon_that_wants_the_key`, `a_refused_command_says_why_and_not_that_nothing_runs` (`tests/cli_daemon_client.rs`) |
+| A proxy on the daemon's machine opens nothing without a key, if it adds a proxy header | `a_request_through_a_proxy_is_not_trusted_by_its_address`, `a_proxy_on_the_same_machine_opens_nothing_without_a_key`, `proxy_headers_count_whatever_they_contain` |
 | Without an admin key, the API key still does everything | `decision_matrix`, `a_blank_admin_key_is_no_admin_key` |
 | Other users of the machine cannot read the keys in `config.toml` (Linux, macOS) | `config_file_is_readable_by_its_owner_only` |
 | A web page of another origin can neither read from the daemon nor change it | `only_known_pages_may_read_responses`, `text_plain_post_from_a_foreign_page_is_refused_and_changes_nothing` |
@@ -609,6 +613,7 @@ finds it there.
 | Requests of the desktop app go through its Rust side | [ADR-012, amendment](../architecture/ADR-012-ui-remote-connections.md#amendment-the-desktop-app-2026-12-28) |
 | The desktop app uses one daemon at a time and keeps keys in the key store of the operating system | [ADR-012, amendment](../architecture/ADR-012-ui-remote-connections.md#amendment-the-desktop-app-2026-12-28) |
 | The dashboard is compiled into release binaries, behind a cargo feature | [ADR-013](../architecture/ADR-013-dashboard-in-the-binary.md) |
+| A request through a proxy has an unknown address and is not trusted by it | [ADR-011, amendment](../architecture/ADR-011-api-authorization-tiers.md#amendment-requests-through-a-proxy-2026-12-28) |
 | An optional admin key; `api_key` then only runs models | [ADR-014](../architecture/ADR-014-scoped-api-keys.md) |
 | Memory limits lower what admission sees as free, for llama.cpp only | [ADR-015](../architecture/ADR-015-memory-limits.md) |
 | Versions are pinned and recorded; upgrades are separate changes | [versions.md](../versions.md) |
@@ -617,7 +622,6 @@ finds it there.
 
 - An Apple developer signature for the desktop app; without one macOS asks for the login password after each update.
 - Built-in TLS. For now a reverse proxy or a tunnel is documented ([REMOTE_ACCESS.md](./REMOTE_ACCESS.md)).
-- Whether a request with `X-Forwarded-For` should ever count as trusted; see the reverse proxy in §9.
 
 ## 9. Gotchas and runbook
 
@@ -629,7 +633,7 @@ finds it there.
 | A headless Linux host has no API after reboot | the user unit runs only while the user's service manager does, which needs a login session unless linger is on | `lmforge service status` shows `Linger`; run the printed `sudo loginctl enable-linger <user>` |
 | A container exits right after "LMForge started" | `lmforge start` detaches, and a container ends with its first process | always pass `--foreground` when overriding the image's command |
 | An old binary gives `api_key` full rights again | v0.3.0 and earlier do not know `admin_key` and ignore it | change `api_key` before a downgrade |
-| Behind a reverse proxy on the same machine everyone may manage the daemon | the proxy's requests come from loopback, which is trusted by default | `trusted_networks = []`, and check that `/lf/logs/list` without a key gives 401 ([REMOTE_ACCESS.md](./REMOTE_ACCESS.md)) |
+| Behind nginx on the same machine everyone may manage the daemon | its requests come from loopback, and unlike most proxies nginx adds no header that gives it away unless configured to | `trusted_networks = []`, and check that `/lf/logs/list` without a key gives 401 ([REMOTE_ACCESS.md](./REMOTE_ACCESS.md)) |
 | `/ui` is a blank page | SvelteKit writes absolute URLs into a single-page bundle, so one built for the desktop app asks the daemon for `/_app/…` | build with `npm run build:web`; the daemon warns at startup about the wrong bundle. In UI code, wrap links in `resolve()` and static files in `asset()` from `$app/paths`, and compare `page.route.id`, not the URL |
 | `/ui` answers 404 | the daemon was built without the feature `dashboard` and finds no `ui/build-web` in its checkout, or `LMFORGE_UI_DIR` is set but empty; the startup log says so | `npm run build:web` in `ui/`, then `cargo build --features dashboard` |
 | UI code works on `localhost` and fails from another machine | a page opened as `http://<address>` is not a secure context: `crypto.randomUUID`, `navigator.clipboard` and others do not exist there | avoid them or fall back; the remote browser tests run on such a page |
@@ -649,6 +653,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-28 | PR-10 | Requests that show they came through a proxy are no longer trusted by their address: they need a key, and cannot stop the daemon |
 | 2026-12-28 | PR-09b | Guide for remote access with a tunnel or a reverse proxy; the desktop app warns when it and the daemon are of different versions, and its connection test names certificate and proxy problems |
 | 2026-12-28 | PR-09a | Commands send the key to the daemon, so they work with `trusted_networks = []`; `lmforge status` no longer says "not running" when it is refused |
 | 2026-12-28 | PR-07b | The desktop app connects to daemons on other machines: a list of engines, keys in the system's key store, a connection test; starting and stopping stays with the own computer |

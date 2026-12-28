@@ -441,8 +441,8 @@ Set `admin_key` as well, and `api_key` can no longer manage the daemon:
 | An app elsewhere, or any app when `trusted_networks = []` | `api_key` |
 | You, managing the daemon from another machine | `admin_key` |
 
-Binding, firewall, tunnel and `https`: [Use LMForge from other machines](docs/dev/REMOTE_ACCESS.md). Behind a reverse
-proxy on the same machine, `trusted_networks = []` is required.
+Binding, firewall, tunnel and `https`: [Use LMForge from other machines](docs/dev/REMOTE_ACCESS.md). Requests
+through a reverse proxy need a key too; set `trusted_networks = []` there, because not every proxy can be recognised.
 
 Both take effect at the next start. v0.3.0 and earlier ignore `admin_key`, so change `api_key` before going back to one of them.
 
@@ -610,7 +610,7 @@ deployment.
 |---|---|---|
 | 400 | `vision_not_supported` | Image sent to a non-vision model. Pick a `vision:true` model. |
 | 400 | `image_fetch_failed` | Remote image URL returned non-2xx or DNS/timeout. Use a direct asset URL or inline as `data:`. |
-| 401 | `missing_or_invalid_api_key` | Outside `trusted_networks` and no/wrong `Authorization: Bearer`. |
+| 401 | `missing_or_invalid_api_key` | Outside `trusted_networks`, or through a proxy, and no/wrong `Authorization: Bearer`. |
 | 401 | `management_key_required` | Managing the daemon from another machine or a container without the key. |
 | 403 | `admin_key_required` | The API key was sent, but managing the daemon needs the admin key. |
 | 403 | `host_not_allowed` | Called by a DNS name the daemon does not know. Use the IP address, send the key, or add the name to `allowed_hosts`. |
