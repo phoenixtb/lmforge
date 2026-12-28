@@ -52,7 +52,8 @@ pub struct LmForgeConfig {
     /// Defaults cover loopback + RFC1918 private LAN + IPv6 ULA, so a fresh
     /// install binding `0.0.0.0` works on any home/office network without a
     /// token while still rejecting requests from the public internet.
-    /// Set to `[]` to require a token from every source.
+    /// Set to `[]` to require a token from every source. Requests that show
+    /// they came through a proxy are in none of the ranges but `0.0.0.0/0`.
     #[serde(default = "default_trusted_networks")]
     pub trusted_networks: Vec<String>,
 

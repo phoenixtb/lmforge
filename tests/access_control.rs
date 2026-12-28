@@ -259,6 +259,78 @@ async fn api_key_cannot_manage_when_an_admin_key_is_set() {
     }
 }
 
+// ── Through a proxy ──────────────────────────────────────────────────────────
+
+/// What Caddy sends, with the client's address made up to look local.
+const PROXIED: (header::HeaderName, &str) = (
+    header::HeaderName::from_static("x-forwarded-for"),
+    "127.0.0.1",
+);
+
+#[tokio::test]
+async fn a_proxy_on_the_same_machine_opens_nothing_without_a_key() {
+    let daemon = daemon();
+    let reading = ["/v1/models", "/lf/status", "/lf/config", "/api/tags"];
+    let requests = reading
+        .iter()
+        .map(|path| (Method::GET, *path))
+        .chain(MANAGEMENT.iter().cloned());
+    for (method, path) in requests {
+        for ip in [LOOPBACK, LAN] {
+            let response = daemon
+                .send(ip, method.clone(), path, &[PROXIED], "{}")
+                .await;
+            assert_eq!(response.headers()[header::WWW_AUTHENTICATE], "Bearer");
+            assert_refused(
+                response,
+                StatusCode::UNAUTHORIZED,
+                "missing_or_invalid_api_key",
+            )
+            .await;
+        }
+    }
+    for path in ["/health", "/metrics"] {
+        let response = daemon
+            .send(LOOPBACK, Method::GET, path, &[PROXIED], "")
+            .await;
+        assert!(!is_refusal(response.status()), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn the_key_works_through_a_proxy() {
+    let daemon = daemon();
+    let bearer = format!("Bearer {KEY}");
+    let headers = [
+        PROXIED,
+        (header::AUTHORIZATION, bearer.as_str()),
+        (header::HOST, "engine.example.com"),
+    ];
+    for (method, path) in [
+        (Method::GET, "/v1/models"),
+        (Method::GET, "/lf/status"),
+        (Method::GET, "/lf/logs/list"),
+    ] {
+        let response = daemon.send(LOOPBACK, method, path, &headers, "").await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+    }
+}
+
+/// Only refusals are sent, see below.
+#[tokio::test]
+async fn shutdown_is_refused_through_a_proxy_even_with_the_key() {
+    let bearer = format!("Bearer {KEY}");
+    let with_key = [PROXIED, (header::AUTHORIZATION, bearer.as_str())];
+    for headers in [&[PROXIED][..], &with_key[..]] {
+        let response = daemon()
+            .send(LOOPBACK, Method::POST, "/lf/shutdown", headers, "")
+            .await;
+        assert_refused(response, StatusCode::FORBIDDEN, "loopback_only").await;
+    }
+}
+
+// ── Stopping the daemon ──────────────────────────────────────────────────────
+
 /// Only the refusal is sent, see below.
 #[tokio::test]
 async fn shutdown_needs_the_admin_key_on_a_closed_daemon() {

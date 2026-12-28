@@ -1,6 +1,6 @@
 # ADR-011: Authorization tiers, and which web pages may call the API
 
-- **Status:** Accepted (2026-12-25)
+- **Status:** Accepted (2026-12-25), amended 2026-12-28 ([requests through a proxy](#amendment-requests-through-a-proxy-2026-12-28))
 - **Contract:** [http-auth.md](../contracts/http-auth.md)
 
 ## Context
@@ -49,8 +49,35 @@ Alternatives considered:
 - A daemon in Docker sees requests from its host as coming from the bridge network, so the host needs the key or a
   `management_networks` entry for management.
 - A daemon behind a reverse proxy or reached by a public DNS name needs that name in `allowed_hosts`, or the key.
-- A reverse proxy on the same machine makes all its clients look like loopback. It has to authenticate them itself.
+- A reverse proxy on the same machine makes all its clients look like loopback; see the amendment.
 - An API key does not protect against other users or programs on the same machine; loopback stays trusted by default.
 
 Code: `src/server/auth.rs` (tiers, decision, refusals), `src/server/origin.rs` (`Origin` and `Host`),
 `src/server/mod.rs` (`api_routes`, `cors_layer`), `src/server/native.rs` (`config_get`, `keep_file_only_settings`).
+
+## Amendment: requests through a proxy (2026-12-28)
+
+**Context.** The networks are compared with the address of the TCP connection. Behind a reverse proxy on the daemon's
+machine that is loopback, which may do everything without a key. A proxy set up to add `https` therefore opened the
+management routes to everyone who reached it. Only the guide warned of it.
+
+**Decision.** A request with a header that proxies add (`Forwarded`, `Via`, `X-Real-IP`, `X-Forwarded-*`) has an unknown
+address: not loopback, and in no network except `0.0.0.0/0`. The header's content is never used. A client can add such a
+header itself, but only to lose trust.
+
+**Alternatives considered**
+
+- **Take the client's address from the header.** Correct only with a list of proxies to believe; without one, clients
+  write their own address. A second setting to get wrong, for a case that a key solves. Rejected.
+- **A setting that turns the rule off.** `0.0.0.0/0` in the two network settings does that already. Rejected.
+- **A code of its own for the refusal.** Clients already ask for a key on `missing_or_invalid_api_key`; only the message
+  differs. Rejected.
+
+**Consequences**
+
+- Clients without a key that come through such a proxy now get 401.
+- `/lf/shutdown` cannot be reached through such a proxy, also with the key.
+- **A proxy that adds none of these headers is not recognised.** nginx and HAProxy are among them unless configured
+  otherwise, and so is every forwarder that works below HTTP. `trusted_networks = []` remains the rule behind a proxy.
+
+Code: `came_through_a_proxy` and `contains` in `src/server/auth.rs`.

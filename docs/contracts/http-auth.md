@@ -3,7 +3,8 @@
 Who may call which route of the daemon, and how refusals look. Reasons:
 [ADR-011](../architecture/ADR-011-api-authorization-tiers.md) and
 [ADR-014](../architecture/ADR-014-scoped-api-keys.md). Conformance tests: `tests/access_control.rs`,
-`every_registered_route_has_the_documented_tier`, `decision_matrix`, `decision_matrix_with_an_admin_key`.
+`every_registered_route_has_the_documented_tier`, `decision_matrix`, `decision_matrix_with_an_admin_key`,
+`a_request_through_a_proxy_is_not_trusted_by_its_address`.
 
 `api_key` or `admin_key` is sent as `Authorization: Bearer <key>`. Without an `admin_key`, `api_key` is also the admin
 key.
@@ -18,6 +19,11 @@ key.
 | Loopback | `POST /lf/shutdown` | loopback clients in `trusted_networks` | as without a key | loopback clients |
 
 Defaults: `trusted_networks` is loopback plus the private ranges; `management_networks` is loopback.
+
+**Requests through a proxy.** The client's address is unknown when a request has a header `Forwarded`, `Via`, `X-Real-IP`
+or one that starts with `X-Forwarded-`, whatever it contains. An unknown address is not loopback and in no network, except
+`0.0.0.0/0`. A proxy that adds none of these headers is not recognised; its own address counts.
+
 `unsafe_disable_auth = true` turns off every check in this document.
 
 ## Web pages and host names
@@ -37,10 +43,10 @@ Not applied to the public tier.
 
 | Status | `code` | Meaning |
 |---|---|---|
-| 401 | `missing_or_invalid_api_key` | client outside `trusted_networks`, no valid key |
+| 401 | `missing_or_invalid_api_key` | client outside `trusted_networks`, or behind a proxy; no valid key |
 | 401 | `management_key_required` | client may run models but not manage the daemon without the key |
 | 403 | `admin_key_required` | the API key was sent, and this needs the admin key |
-| 403 | `loopback_only` | only the daemon's own machine may do this |
+| 403 | `loopback_only` | only the daemon's own machine may do this, and not through a proxy |
 | 403 | `origin_not_allowed` | web page of an unknown origin |
 | 403 | `host_not_allowed` | unknown host name and no valid key |
 | 403 | `auth_settings_read_only` | `POST /lf/config` would change a file-only setting, named in `param` |

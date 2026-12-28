@@ -69,8 +69,9 @@ The address for clients is `http://10.8.0.1:11430`.
 The proxy runs on the daemon's machine, takes the `https` requests, and passes them on over loopback. The daemon stays
 invisible to the network.
 
-> **`trusted_networks = []` is required here.** To the daemon, every request that comes through the proxy comes from its
-> own machine. With the default setting, whoever reaches the proxy could change the daemon without a key.
+> **Set `trusted_networks = []` here.** To the daemon, every request from the proxy comes from its own machine. It asks for
+> a key anyway when a header shows that a proxy is in between, as Caddy, Traefik and Apache do. nginx and HAProxy add none
+> unless told to, and then whoever reaches the proxy could change the daemon without a key.
 
 `config.toml`:
 
@@ -92,6 +93,28 @@ engine.home.arpa {
 
 Streaming works without further settings. `allowed_hosts` and `cors_allowed_origins` can stay empty: every request has a
 key, and the dashboard comes from the same address.
+
+**nginx** needs more than `proxy_pass`:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name engine.home.arpa;
+    ssl_certificate     /etc/nginx/engine.crt;
+    ssl_certificate_key /etc/nginx/engine.key;
+    client_max_body_size 32m;                       # images; the default is 1 MB
+
+    location / {
+        proxy_pass http://127.0.0.1:11430;
+        proxy_set_header Host $http_host;           # else changes made in the dashboard are refused
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_buffering off;                        # answers appear as they are written
+        proxy_read_timeout 600s;                    # the first request waits until the model is loaded
+    }
+}
+```
+
+Apache replaces the host name too; `ProxyPreserveHost On` keeps it.
 
 **Certificate.** With `tls internal` Caddy is its own certificate authority, and each client has to trust it. For a
 public domain that points to the machine, leave the line out; Caddy then gets a certificate that every client knows.
@@ -119,7 +142,8 @@ curl https://engine.home.arpa/lf/logs/list                  # must be refused: 4
 curl -H "Authorization: Bearer $ADMIN_KEY" https://engine.home.arpa/lf/logs/list
 ```
 
-The second line matters most. If it shows a list of logs, the daemon trusts the proxy: see the box in section 3.
+The second line matters most. If it shows a list of logs, the daemon takes the proxy for a local program: see the box in
+section 3.
 
 Then connect a client:
 
@@ -134,7 +158,9 @@ Then connect a client:
 | Nothing answers | the daemon listens on loopback only, or the firewall blocks the port | `bind_address`, firewall; on macOS, allow the app to find devices on the local network |
 | The certificate is not trusted | the client does not know Caddy's authority, or the address has another name than the Caddyfile | install `root.crt`; use the name from the Caddyfile |
 | HTTP 502, "does not reach the engine" | the proxy runs, the daemon does not | `lmforge status` on its machine |
-| 401 `missing_or_invalid_api_key` | no key, or a wrong one, from an address that is not trusted | send `api_key` or `admin_key` |
+| 401 `missing_or_invalid_api_key` | no key, or a wrong one, from an address that is not trusted or through a proxy | send `api_key` or `admin_key` |
 | 401 `management_key_required`, 403 `admin_key_required` | the request changes the daemon or reads its logs | send `admin_key`; without one, `api_key` |
 | 403 `host_not_allowed` | a DNS name the daemon does not know, from a client without a key | send a key, or add the name to `allowed_hosts` |
 | 403 `origin_not_allowed` | a web app on another address calls the daemon | add its origin to `cors_allowed_origins` |
+| 403 `origin_not_allowed` from the daemon's own dashboard | the proxy replaces the host name | nginx: `proxy_set_header Host $http_host`; Apache: `ProxyPreserveHost On` |
+| 403 `loopback_only` | the daemon can be stopped only from its own machine, and not through a proxy | `lmforge stop` there |
