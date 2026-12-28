@@ -301,7 +301,9 @@ e2e_install_ui() {
 }
 
 # Build the UI from current source and install it (local pre-release path).
+# LMFORGE_UI_LOCAL=<package> installs that file instead of building one.
 e2e_install_ui_local() {
+    [[ -z "${LMFORGE_UI_LOCAL:-}" ]] || { e2e_install_ui; return; }
     [[ -n "$E2E_UI_ASSET" ]] || { echo "no UI build target for $E2E_OS/$E2E_ARCH — skipped"; return 0; }
     bash "$E2E_REPO_ROOT/scripts/util/build-ui-local.sh"
 }

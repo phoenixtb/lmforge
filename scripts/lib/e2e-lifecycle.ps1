@@ -227,7 +227,9 @@ function E2eAutostartRegistered {
 function E2eInstallUi { Invoke-LmforgeScript "install-ui.ps1" }
 
 # Build the UI from current source and install it (local pre-release path).
+# LMFORGE_UI_LOCAL=<installer> installs that file instead of building one.
 function E2eInstallUiLocal {
+    if ($env:LMFORGE_UI_LOCAL) { E2eInstallUi; return }
     & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $E2E_RepoRoot "scripts\util\build-ui-local.ps1")
     if ($LASTEXITCODE -ne 0) { throw "build-ui-local.ps1 exited $LASTEXITCODE" }
 }

@@ -158,12 +158,29 @@ On the draft release page, check:
     `uninstall-core.{sh,ps1}`, `uninstall-ui.{sh,ps1}`.
 - [ ] Asset scripts match the tagged commit (they are taken from the tag's
   checkout — a mismatch means the tag was moved; abort).
-- [ ] Auto-generated release notes look sane; trim noise.
+- [ ] The text is `docs/releases/vX.Y.Z.md`. The workflow fills in generic text, so replace it, with relative links turned
+  into links to the tag: `gh release edit vX.Y.Z --notes-file <file>`.
+
+**Run the platform matrix on the draft's files.** A published tag is never used again, so a bug found after publishing
+costs a version; a draft and its tag can still be deleted. Download the files with `gh release download vX.Y.Z` (drafts
+need a login), check the tag out on the test machine, and run the suite against them instead of a build:
+
+```bash
+chmod +x <dir>/lmforge-*
+LMFORGE_LOCAL_BIN=<dir>/lmforge-linux-x86_64 LMFORGE_UI_LOCAL=<dir>/LMForge-UI-linux-x86_64.deb \
+  ./scripts/lmforge.sh e2e --source local --no-build
+```
+
+```powershell
+$env:LMFORGE_LOCAL_BIN = "<dir>\lmforge-windows-x86_64.exe"; $env:LMFORGE_UI_LOCAL = "<dir>\LMForge-UI-windows-x86_64.exe"
+powershell -File scripts\lmforge.ps1 e2e -Source local -NoBuild
+```
 
 ## 4. Publish — staged
 
-Draft assets are not publicly downloadable, so the public-URL smoke test
-happens via a pre-release first:
+Draft assets are not publicly downloadable, so the public addresses are tested
+with a pre-release first. The files are the ones §3 tested; if the matrix ran
+there in full, one install per operating system is enough here:
 
 1. **Publish as pre-release.** `latest/download/...` install URLs still point
    at the previous stable, so users are unaffected.
