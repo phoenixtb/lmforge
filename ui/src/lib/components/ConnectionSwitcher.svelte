@@ -11,6 +11,7 @@
 
   let { connections }: { connections: Overview } = $props();
   const MENU_WIDTH = 240;
+  const isLocal = $derived(connections.active.address === connections.local);
   let switching = $state(false);
   let open = $state(false);
   /** Fixed, because the sidebar cuts off what is wider than itself. */
@@ -81,14 +82,16 @@
 {/snippet}
 
 <div class="switcher">
-  <span class="label">{connections.active.address === connections.local ? 'Local engine' : 'Remote engine'}</span>
+  <div class="labels">
+    <span class="label">Select engine</span>
+    <span class="kind mono" class:local={isLocal}><span class="dot"></span>{isLocal ? 'local' : 'remote'}</span>
+  </div>
   <button
     type="button"
     class="trigger"
     bind:this={trigger}
     aria-haspopup="menu"
     aria-expanded={open}
-    title="Change engine"
     disabled={switching}
     onclick={() => (open ? close() : show())}
   >
@@ -125,12 +128,12 @@
   svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
 
   .switcher { display: flex; flex-direction: column; gap: 4px; width: 100%; max-width: 240px; }
-  /* Like the section labels of the sidebar. */
-  .label {
-    padding-left: 8px; text-align: left;
-    font-size: 10px; font-weight: 600; line-height: 14px; color: var(--text-2);
-    text-transform: uppercase; letter-spacing: 0.75px;
-  }
+  .labels { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 0 8px; white-space: nowrap; }
+  .label { font-size: 11px; line-height: 14px; color: var(--text-2); }
+  .kind { display: flex; align-items: center; gap: 5px; font-size: 10px; line-height: 14px; color: var(--text-2); }
+  /* Not green, amber or red: those tell the state of the engine, in the row below. */
+  .kind .dot { width: 6px; height: 6px; background: hsl(322, 78%, 68%); }
+  .kind.local .dot { background: hsl(200, 85%, 60%); }
   /* The colours of the selected entry in the navigation. */
   .trigger {
     display: flex; align-items: center; gap: 7px;

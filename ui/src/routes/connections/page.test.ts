@@ -161,3 +161,11 @@ it('opens the engine menu on the one in use and works without a mouse', async ()
   await user.click(document.body);
   expect(screen.queryByRole('menu')).not.toBeInTheDocument();
 });
+
+it('tells an engine on this computer from one on another machine', () => {
+  const { unmount } = render(ConnectionSwitcher, { connections: overview() });
+  expect(screen.getByText('remote')).toBeInTheDocument();
+  unmount();
+  render(ConnectionSwitcher, { connections: overview(LOCAL) });
+  expect(screen.getByText('local')).toBeInTheDocument();
+});
