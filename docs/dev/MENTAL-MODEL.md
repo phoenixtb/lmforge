@@ -484,7 +484,7 @@ sequenceDiagram
 | `ui/src-tauri/src/connection_commands.rs` | the commands; none returns a key |
 | `ui/src/lib/connections.ts` | the page's half: switching, wording of test results |
 | `ui/src/lib/version.ts` | when versions differ too much, and what to say then |
-| `ui/src/routes/connections/+page.svelte`, `ui/src/lib/components/ConnectionSwitcher.svelte` | list and form; the choice in the sidebar |
+| `ui/src/routes/connections/+page.svelte`, `ui/src/lib/components/ConnectionSwitcher.svelte` | list and form; the engine's name with its menu, in the status block of the sidebar and on the start screens |
 
 | When things go wrong | Cause | Fix |
 |---|---|---|
@@ -655,6 +655,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-29 | PR-11b | The desktop app names the engine in use in the status block of the sidebar; a menu there switches and manages engines |
 | 2026-12-29 | PR-11a | The desktop app starts and restarts the engine when it was opened from the Dock, Finder or a desktop menu |
 | 2026-12-28 | PR-11 | v0.3.1 release notes; the platform matrix runs on the draft's files before anything is published, so the test scripts can install a ready desktop package (`LMFORGE_UI_LOCAL`) |
 | 2026-12-28 | PR-10 | Requests that show they came through a proxy are no longer trusted by their address: they need a key, and cannot stop the daemon |

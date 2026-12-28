@@ -85,10 +85,6 @@
   <!-- Traffic-light zone: macOS Overlay mode paints 🔴🟡🟢 here -->
   <div class="tl-zone" data-tauri-drag-region onpointerdown={dragAlways} aria-hidden="true"></div>
 
-  {#if connections}
-    <div class="engine-choice"><ConnectionSwitcher {connections} /></div>
-  {/if}
-
   <!-- Navigation -->
   <div class="nav-body">
     {#each NAV as group}
@@ -115,12 +111,20 @@
     {/each}
   </div>
 
-  <!-- Footer -->
-  <div class="sidebar-footer">
+  {#snippet engineStatus()}
     <span class={dotClass}></span>
     <span class="footer-status">{statusLabel}</span>
     {#if $isOnline}
       <span class="footer-engine mono">{engine}</span>
+    {/if}
+  {/snippet}
+
+  <!-- Footer -->
+  <div class="sidebar-footer" class:with-switcher={connections}>
+    {#if connections}
+      <ConnectionSwitcher {connections} status={engineStatus} />
+    {:else}
+      {@render engineStatus()}
     {/if}
     <button
       class="settings-btn"
@@ -154,8 +158,6 @@
     flex-shrink: 0;
     cursor: default;
   }
-
-  .engine-choice { padding: 0 10px 14px; flex-shrink: 0; }
 
   .nav-body {
     flex: 1; overflow-y: auto;
@@ -200,6 +202,10 @@
     display: flex; align-items: center; gap: 6px;
     padding: 10px 14px; border-top: 1px solid var(--divider); flex-shrink: 0;
   }
+  /* The switcher has its own padding, for its hover background. */
+  .sidebar-footer.with-switcher { gap: 2px; padding: 6px 8px 6px 6px; }
+  .with-switcher .footer-status { font-size: 11px; font-weight: 400; }
+  .with-switcher .footer-engine { font-family: inherit; color: var(--text-2); }
   .footer-status { font-size: 12px; color: var(--text-2); font-weight: 500; }
   .footer-engine {
     font-size: 10px; color: var(--text-3);
