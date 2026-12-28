@@ -194,7 +194,7 @@
   .nav-icon { width: 13px; height: 13px; }
   .nav-label { flex: 1; }
 
-  .engine-choice { padding: 8px; border-top: 1px solid var(--divider); flex-shrink: 0; }
+  .engine-choice { padding: 8px 6px; border-top: 1px solid var(--divider); flex-shrink: 0; }
 
   .sidebar-footer {
     display: flex; align-items: center; gap: 6px;

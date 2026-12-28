@@ -23,7 +23,7 @@
   async function show() {
     const box = trigger.getBoundingClientRect();
     const above = box.top > window.innerHeight / 2;
-    const left = Math.max(box.left + Math.min(0, (box.width - MENU_WIDTH) / 2), 8);
+    const left = Math.max(box.left + Math.min(0, (box.width - MENU_WIDTH) / 2), 6);
     place = `width: ${MENU_WIDTH}px; left: ${left}px; ${above ? `bottom: ${window.innerHeight - box.top + 6}px` : `top: ${box.bottom + 6}px`}`;
     open = true;
     await tick();
@@ -71,34 +71,32 @@
 <svelte:window onpointerdown={pressedOutside} onresize={() => (open = false)} />
 
 {#snippet icon(address: string)}
-  <span class="tile">
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      {#if address === connections.local}
-        <path d="M4 5h16v11H4zM12 16v4M8.5 20h7" />
-      {:else}
-        <path d="M4 4.5h16v6H4zM4 13.5h16v6H4zM7.5 7.5h.01M7.5 16.5h.01M12 7.5h4.5M12 16.5h4.5" />
-      {/if}
-    </svg>
-  </span>
+  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+    {#if address === connections.local}
+      <path d="M4 5h16v11H4zM12 16v4M8.5 20h7" />
+    {:else}
+      <path d="M4 4.5h16v6H4zM4 13.5h16v6H4zM7.5 7.5h.01M7.5 16.5h.01M12 7.5h4.5M12 16.5h4.5" />
+    {/if}
+  </svg>
 {/snippet}
 
-<button
-  type="button"
-  class="trigger"
-  bind:this={trigger}
-  aria-haspopup="menu"
-  aria-expanded={open}
-  title="Change engine"
-  disabled={switching}
-  onclick={() => (open ? close() : show())}
->
-  {@render icon(connections.active.address)}
-  <span class="text">
+<div class="switcher">
+  <span class="label">{connections.active.address === connections.local ? 'Local engine' : 'Remote engine'}</span>
+  <button
+    type="button"
+    class="trigger"
+    bind:this={trigger}
+    aria-haspopup="menu"
+    aria-expanded={open}
+    title="Change engine"
+    disabled={switching}
+    onclick={() => (open ? close() : show())}
+  >
+    {@render icon(connections.active.address)}
     <span class="name"><span class="spoken">Engine: </span>{connections.active.name}</span>
-    <span class="detail">{connections.active.address === connections.local ? 'Local engine' : 'Remote engine'}</span>
-  </span>
-  <svg class="chevrons" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 9.5l4-4 4 4M8 14.5l4 4 4-4" /></svg>
-</button>
+    <svg class="chevrons" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 9.5l4-4 4 4M8 14.5l4 4 4-4" /></svg>
+  </button>
+</div>
 
 {#if open}
   <div class="menu" role="menu" tabindex="-1" aria-label="Engine" style={place} bind:this={menu} onkeydown={move}>
@@ -108,74 +106,66 @@
         {@render icon(address)}
         <span class="text">
           <span class="name">{name}</span>
-          <span class="detail address">{address.replace('http://', '')}</span>
+          <span class="address">{address.replace('http://', '')}</span>
         </span>
         {#if active}<svg class="check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>{/if}
       </button>
     {/each}
-    <button type="button" class="item manage" role="menuitem" tabindex="-1" onclick={manage}>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h9M19 8h1M4 16h1M11 16h9" /><circle cx="16" cy="8" r="2.5" /><circle cx="8" cy="16" r="2.5" /></svg>
-      Manage engines…
+    <div class="line" role="separator"></div>
+    <button type="button" class="item" role="menuitem" tabindex="-1" onclick={manage}>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h9M19 8h1M4 16h1M11 16h9" /><circle cx="16" cy="8" r="2.5" /><circle cx="8" cy="16" r="2.5" /></svg>
+      <span class="name">Manage engines…</span>
     </button>
   </div>
 {/if}
 
 <style>
-  button { font-family: inherit; text-align: left; color: var(--text); cursor: pointer; }
-  button:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 1px; }
+  button { font-family: inherit; text-align: left; color: var(--text); background: none; border: none; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
   svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
 
-  /* The brand colour, stronger towards the icon. */
+  .switcher { display: flex; flex-direction: column; gap: 4px; width: 100%; max-width: 240px; }
+  /* Like the section labels of the sidebar. */
+  .label {
+    padding-left: 8px; text-align: left;
+    font-size: 10px; font-weight: 600; line-height: 14px; color: var(--text-2);
+    text-transform: uppercase; letter-spacing: 0.75px;
+  }
+  /* The colours of the selected entry in the navigation. */
   .trigger {
     display: flex; align-items: center; gap: 7px;
-    width: 100%; max-width: 240px; padding: 6px 4px 6px 5px; /* "This computer" just fits the sidebar */
-    background: linear-gradient(100deg, hsla(252, 87%, 67%, 0.30), hsla(252, 87%, 67%, 0.10));
-    border: 1px solid hsla(252, 87%, 67%, 0.38); border-radius: var(--radius-lg);
-    transition: border-color 120ms ease, box-shadow 120ms ease;
+    height: 28px; padding: 0 6px 0 8px;
+    background: var(--accent-dim); border-radius: var(--radius-sm);
+    transition: background 100ms ease;
   }
-  .trigger:hover:not(:disabled), .trigger[aria-expanded='true'] {
-    border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim);
-  }
+  .trigger:hover:not(:disabled), .trigger[aria-expanded='true'] { background: hsla(252, 87%, 67%, 0.24); }
   .trigger:disabled { opacity: 0.5; cursor: default; }
-  .chevrons { width: 11px; height: 11px; margin-left: -4px; color: var(--accent-2); }
-
-  .tile {
-    display: flex; align-items: center; justify-content: center; flex-shrink: 0;
-    width: 25px; height: 25px; border-radius: 7px;
-    background: var(--accent-dim); color: var(--accent-2);
-  }
-  .tile svg { width: 15px; height: 15px; stroke-width: 1.75; }
-  .trigger .tile, .item[aria-checked='true'] .tile {
-    background: linear-gradient(150deg, hsl(252, 90%, 70%), hsl(252, 70%, 54%)); color: #fff;
-  }
+  .trigger .name { flex: 1; }
+  .icon { width: 14px; height: 14px; color: var(--accent-2); }
+  .chevrons { width: 12px; height: 12px; color: var(--text-2); }
 
   .spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  .name, .detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .name { font-size: 12px; font-weight: 600; line-height: 15px; }
-  .detail { font-size: 10px; line-height: 13px; color: rgba(255, 255, 255, 0.62); }
+  .name, .address { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .name { font-size: 12px; font-weight: 500; line-height: 16px; }
+  .address { font-size: 10.5px; line-height: 14px; color: var(--text-2); }
 
   .menu {
     position: fixed; z-index: 100;
-    max-height: 60vh; overflow-y: auto; padding: 5px;
-    display: flex; flex-direction: column; gap: 2px;
-    /* The tint lies on a solid colour, so that nothing shines through. */
-    background: linear-gradient(170deg, hsla(252, 87%, 67%, 0.13), hsla(252, 87%, 67%, 0.04)), var(--surface-2);
-    border: 1px solid hsla(252, 87%, 67%, 0.38);
-    border-radius: 12px; box-shadow: var(--shadow-lg);
+    max-height: 60vh; overflow-y: auto; padding: 4px;
+    display: flex; flex-direction: column; gap: 1px;
+    background: var(--surface-2); border: 1px solid var(--border-2);
+    border-radius: var(--radius); box-shadow: var(--shadow);
   }
   .item {
     display: flex; align-items: center; gap: 9px; flex-shrink: 0;
-    padding: 6px 8px 6px 6px; background: none; border: none; border-radius: var(--radius);
-    font-size: 12px;
+    padding: 5px 8px; border-radius: var(--radius-sm);
   }
-  .item:hover, .item:focus-visible { background: rgba(255, 255, 255, 0.07); }
+  .item:hover, .item:focus-visible { background: rgba(255, 255, 255, 0.06); }
+  .item .icon { color: var(--text-2); }
   .item[aria-checked='true'] { background: var(--accent-dim); }
-  .check { width: 14px; height: 14px; color: var(--accent-2); }
-  .manage {
-    justify-content: center; gap: 7px; margin-top: 3px; padding: 7px 8px;
-    color: var(--accent-2); font-weight: 500;
-    border-top: 1px solid var(--border-2); border-radius: 0 0 var(--radius) var(--radius);
-  }
-  .manage svg { width: 14px; height: 14px; }
+  .item[aria-checked='true'] .icon { color: var(--accent-2); }
+  .item[aria-checked='true'] .address { color: rgba(255, 255, 255, 0.64); }
+  .check { width: 13px; height: 13px; color: var(--accent-2); }
+  .line { height: 1px; margin: 3px 4px; background: var(--border-2); flex-shrink: 0; }
 </style>
