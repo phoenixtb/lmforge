@@ -125,14 +125,47 @@ it('shows a damaged list, and explains itself in a browser', () => {
 
 it('switches in the sidebar, and stays when that fails', async () => {
   render(ConnectionSwitcher, { connections: overview() });
-  const select = screen.getByRole('combobox', { name: 'Engine' });
-  expect(select).toHaveValue(GPU.address);
+  const pick = async (name: RegExp) => {
+    await user.click(screen.getByRole('button', { name: /^Engine: ?gpu box/ }));
+    await user.click(screen.getByRole('menuitemradio', { name }));
+  };
+  await pick(/gpu box/);
+  expect(calls).toEqual([]);
   failure = 'cannot save';
-  await user.selectOptions(select, 'nas');
-  expect(select).toHaveValue(GPU.address);
+  await pick(/nas/);
+  expect(screen.getByRole('button', { name: /^Engine: ?gpu box/ })).toBeEnabled();
   expect(assign).not.toHaveBeenCalled();
   failure = null;
-  await user.selectOptions(select, 'nas');
+  await pick(/nas/);
   expect(calls.at(-1)).toEqual(['use_connection', { address: NAS.address }]);
   expect(assign).toHaveBeenCalledWith('/');
+});
+
+it('opens the engine menu on the one in use and works without a mouse', async () => {
+  render(ConnectionSwitcher, { connections: overview() });
+  const button = screen.getByRole('button', { name: /^Engine: ?gpu box/ });
+  await user.click(screen.getByRole('button', { name: /^Engine: ?gpu box/ }));
+  expect(button).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.getByRole('menuitemradio', { checked: true })).toHaveTextContent('gpu box');
+  expect(screen.getByRole('menuitemradio', { checked: true })).toHaveFocus();
+  await user.keyboard('{ArrowDown}');
+  expect(screen.getByRole('menuitemradio', { name: /nas/ })).toHaveFocus();
+  await user.keyboard('{ArrowDown}');
+  expect(screen.getByRole('menuitem', { name: 'Manage engines…' })).toHaveFocus();
+  await user.keyboard('{ArrowDown}');
+  expect(screen.getByRole('menuitemradio', { name: /This computer/ })).toHaveFocus();
+  await user.keyboard('{Escape}');
+  expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  expect(button).toHaveFocus();
+  await user.click(screen.getByRole('button', { name: /^Engine: ?gpu box/ }));
+  await user.click(document.body);
+  expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+});
+
+it('tells an engine on this computer from one on another machine', () => {
+  const { unmount } = render(ConnectionSwitcher, { connections: overview() });
+  expect(screen.getByText('remote')).toBeInTheDocument();
+  unmount();
+  render(ConnectionSwitcher, { connections: overview(LOCAL) });
+  expect(screen.getByText('local')).toBeInTheDocument();
 });

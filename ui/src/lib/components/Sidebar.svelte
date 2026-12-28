@@ -85,10 +85,6 @@
   <!-- Traffic-light zone: macOS Overlay mode paints 🔴🟡🟢 here -->
   <div class="tl-zone" data-tauri-drag-region onpointerdown={dragAlways} aria-hidden="true"></div>
 
-  {#if connections}
-    <div class="engine-choice"><ConnectionSwitcher {connections} /></div>
-  {/if}
-
   <!-- Navigation -->
   <div class="nav-body">
     {#each NAV as group}
@@ -114,6 +110,10 @@
       </div>
     {/each}
   </div>
+
+  {#if connections}
+    <div class="engine-choice"><ConnectionSwitcher {connections} /></div>
+  {/if}
 
   <!-- Footer -->
   <div class="sidebar-footer">
@@ -155,8 +155,6 @@
     cursor: default;
   }
 
-  .engine-choice { padding: 0 10px 14px; flex-shrink: 0; }
-
   .nav-body {
     flex: 1; overflow-y: auto;
     padding: 0 6px;
@@ -195,6 +193,8 @@
 
   .nav-icon { width: 13px; height: 13px; }
   .nav-label { flex: 1; }
+
+  .engine-choice { padding: 8px 6px; border-top: 1px solid var(--divider); flex-shrink: 0; }
 
   .sidebar-footer {
     display: flex; align-items: center; gap: 6px;

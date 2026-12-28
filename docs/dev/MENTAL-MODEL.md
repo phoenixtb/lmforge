@@ -484,7 +484,7 @@ sequenceDiagram
 | `ui/src-tauri/src/connection_commands.rs` | the commands; none returns a key |
 | `ui/src/lib/connections.ts` | the page's half: switching, wording of test results |
 | `ui/src/lib/version.ts` | when versions differ too much, and what to say then |
-| `ui/src/routes/connections/+page.svelte`, `ui/src/lib/components/ConnectionSwitcher.svelte` | list and form; the choice in the sidebar |
+| `ui/src/routes/connections/+page.svelte`, `ui/src/lib/components/ConnectionSwitcher.svelte` | list and form; the engine button with its menu, above the status row of the sidebar and on the start screens |
 
 | When things go wrong | Cause | Fix |
 |---|---|---|
@@ -587,6 +587,7 @@ finds it there.
 | The desktop app says when it and the daemon are of different versions, and what to update | `ui/src/lib/version.test.ts`, `warns, can be dismissed, and comes back when the engine changed` (`VersionBanner.test.ts`) |
 | "Test connection" names a refused certificate and a proxy that does not reach the daemon | `a_refused_certificate_is_told_apart_from_no_answer`, `an_engine_that_is_not_ready_is_no_proxy_without_an_engine` (`probe.rs`) |
 | A damaged list of engines is kept and named, not overwritten | `a_damaged_file_is_kept_aside_and_named` (`connections.rs`) |
+| The desktop app finds `lmforge` when it was not opened from a shell | `the_install_folders_follow_the_path_of_the_user` (`ui/src-tauri/src/lib.rs`) |
 | The tray counts the loaded models, and a refusal is not taken for a status | `the_tooltip_counts_the_loaded_models` (`tray.rs`), `a_refusal_or_failure_is_not_taken_for_a_status` (`ui/src-tauri/src/lib.rs`) |
 | Other sites cannot put the dashboard in a frame; a missing script is a 404, not a page | `a_folder_serves_the_dashboard`, `the_binary_serves_the_dashboard` |
 | Every install has the dashboard, from the binary alone | step "dashboard" in `scripts/util/e2e-core.{sh,ps1}`; the E2E workflow deletes the bundle folder first |
@@ -640,6 +641,7 @@ finds it there.
 | A request to a closed port of the same machine takes two seconds on Windows | Windows tries to connect again before it reports the refusal | give connecting a limit of its own (`src/cli/daemon_client.rs`); a timeout alone does not mean that something listens |
 | `cargo test` and `cargo clippy` say nothing about the desktop app | the workspace has two members, and without `-p` cargo takes only the root one | add `-p lmforge-ui`; CI does so in the job "Desktop app" |
 | The desktop app panics with "state not managed" at start | Tauri opens the windows of `tauri.conf.json` before it calls `setup`, and the page asks for the connections at once | manage state between `build()` and `run()`, as `connect` in `ui/src-tauri/src/lib.rs` does |
+| An action of the desktop app works after installing it and fails later | the installer opens the app from a shell with a full `PATH`; the Dock, Finder and desktop menus do not (macOS gives `/usr/bin:/bin:/usr/sbin:/sbin`), so `lmforge` and Homebrew's oMLX are not found | start programs through `lmforge_command` (`ui/src-tauri/src/lib.rs`), which adds the install folders; test by opening the app from Finder or a menu |
 | Two quantizations of one GGUF repo answer the same | up to v0.3.0 they were pulled into one folder, and the largest file in it is loaded (§5) | `lmforge models unload`, then `lmforge models scan`; `start` and `doctor` name the folders |
 | A name that stood for a shared folder (`qwen3-0.6b-gguf`) is unknown after a scan | the folder is gone; each quantization has its own | use the shortcut or the name of the new folder |
 | A test writes to the developer's real `~/.lmforge` | code that builds an `LmForgeConfig` without `config_path` falls back to the default file, so `save()` lands there | point `LMFORGE_CONFIG` and `LMFORGE_DATA_DIR` at a temp dir in every test binary that can reach `save()`, as `tests/access_control.rs` and `tests/storage_apply.rs` do |
@@ -653,6 +655,8 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-29 | PR-11b | The desktop app names the engine in use on a button above the status row of the sidebar; its menu switches and manages engines |
+| 2026-12-29 | PR-11a | The desktop app starts and restarts the engine when it was opened from the Dock, Finder or a desktop menu |
 | 2026-12-28 | PR-11 | v0.3.1 release notes; the platform matrix runs on the draft's files before anything is published, so the test scripts can install a ready desktop package (`LMFORGE_UI_LOCAL`) |
 | 2026-12-28 | PR-10 | Requests that show they came through a proxy are no longer trusted by their address: they need a key, and cannot stop the daemon |
 | 2026-12-28 | PR-09b | Guide for remote access with a tunnel or a reverse proxy; the desktop app warns when it and the daemon are of different versions, and its connection test names certificate and proxy problems |

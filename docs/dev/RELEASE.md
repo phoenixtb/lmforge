@@ -113,6 +113,8 @@ Notes / overrides:
   needs libfuse2 at runtime — absent that (e.g. Fedora ships only fuse3) it
   launches in `APPIMAGE_EXTRACT_AND_RUN` mode. The build itself never needs host
   FUSE (`APPIMAGE_EXTRACT_AND_RUN=1` is set for the bundle step).
+- **Start and restart from the app** are not part of the suite: open the app from Finder, the Start menu or the desktop
+  menu, not from a terminal, and use both. An app opened from a terminal has a longer `PATH` and hides missing programs.
 - **Headless Linux** (no `DISPLAY`/`WAYLAND_DISPLAY`): the UI-launch check
   auto-skips; add `--no-ui` to skip building the UI entirely.
 - A failed local `cargo`/UI build now **aborts** the run — it will no longer

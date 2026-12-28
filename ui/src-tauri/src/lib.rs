@@ -233,7 +233,37 @@ fn lmforge_command(bin: &str) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(bin);
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    #[cfg(not(windows))]
+    cmd.env("PATH", search_path()); // `lmforge start` finds oMLX there
     cmd
+}
+
+/// `PATH` plus the folders of install-core.sh and Homebrew.
+/// An app opened from the Dock or a desktop menu does not get the `PATH` of the user's shell.
+#[cfg(not(windows))]
+fn search_path() -> std::ffi::OsString {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    with_install_folders(&path, home.as_deref())
+}
+
+/// The user's own entries stay first, so a `lmforge` they put in `PATH` wins.
+#[cfg(not(windows))]
+fn with_install_folders(
+    path: &std::ffi::OsStr,
+    home: Option<&std::path::Path>,
+) -> std::ffi::OsString {
+    let mut folders: Vec<_> = std::env::split_paths(path)
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .collect();
+    let installed = home.map(|home| home.join(".local/bin"));
+    let shared = ["/opt/homebrew/bin", "/usr/local/bin"].map(std::path::PathBuf::from);
+    for folder in installed.into_iter().chain(shared) {
+        if !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
+    std::env::join_paths(folders).unwrap_or_else(|_| path.to_owned())
 }
 
 /// Poll the daemon `/health` endpoint until reachability equals `want_up`.
@@ -496,7 +526,7 @@ async fn stop_engine(engine: Engine<'_>) -> Result<(), String> {
 /// 1. Next to the current executable (production install)
 /// 2. Bundled `bin/` sibling (NSIS UI installer layout)
 /// 3. `%LOCALAPPDATA%\lmforge\bin` (install-core.ps1 default)
-/// 4. PATH (developer install via `cargo install`)
+/// 4. PATH, and on macOS and Linux the folders in `search_path`
 fn find_lmforge_binary() -> String {
     use std::path::PathBuf;
 
@@ -525,8 +555,11 @@ fn find_lmforge_binary() -> String {
         );
     }
 
+    #[cfg(not(windows))]
+    candidates.extend(std::env::split_paths(&search_path()).map(|folder| folder.join(bin_name)));
+
     for path in candidates {
-        if path.exists() {
+        if path.is_file() {
             return path.to_string_lossy().to_string();
         }
     }
@@ -538,6 +571,23 @@ fn find_lmforge_binary() -> String {
 mod tests {
     use super::*;
     use engine_client::tests::{answer, engine, response};
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_install_folders_follow_the_path_of_the_user() {
+        let home = std::path::Path::new("/home/u");
+        let path = |path: &str, home| with_install_folders(path.as_ref(), home);
+        assert_eq!(
+            path("/usr/bin:/bin", Some(home)),
+            "/usr/bin:/bin:/home/u/.local/bin:/opt/homebrew/bin:/usr/local/bin"
+        );
+        assert_eq!(
+            path("/usr/local/bin:/home/u/.local/bin:/mine", Some(home)),
+            "/usr/local/bin:/home/u/.local/bin:/mine:/opt/homebrew/bin"
+        );
+        // An empty entry would mean the current folder.
+        assert_eq!(path("", None), "/opt/homebrew/bin:/usr/local/bin");
+    }
 
     /// What the app sees of an engine that is healthy and answers `/lf/status` like this.
     async fn seen_with(status: &str, body: &str) -> Seen {
