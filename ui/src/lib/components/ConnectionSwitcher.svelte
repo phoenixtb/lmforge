@@ -133,7 +133,7 @@
   .kind { display: flex; align-items: center; gap: 5px; font-size: 10px; line-height: 14px; color: var(--text-2); }
   /* Not green, amber or red: those tell the state of the engine, in the row below. */
   .kind .dot { width: 6px; height: 6px; background: hsl(322, 78%, 68%); }
-  .kind.local .dot { background: hsl(200, 85%, 60%); }
+  .kind.local .dot { background: var(--accent-2); }
   /* The colours of the selected entry in the navigation. */
   .trigger {
     display: flex; align-items: center; gap: 7px;
