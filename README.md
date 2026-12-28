@@ -145,7 +145,7 @@ variant is installed. Run `lmforge doctor` to see installed variants and which i
 
 To pin a specific version:
 ```bash
-LMFORGE_VERSION=v0.1.2 curl -fsSL https://github.com/phoenixtb/lmforge/releases/latest/download/install-core.sh | bash
+curl -fsSL https://github.com/phoenixtb/lmforge/releases/latest/download/install-core.sh | LMFORGE_VERSION=v0.3.1 bash
 ```
 
 ### Desktop UI (optional)
@@ -945,7 +945,7 @@ them. To limit GPU memory, use `max_gpu_memory_gb`.
 - `GET /lf/logs/list` — discover available log streams (daemon + per-model engines).
 - `GET /lf/logs/tail?component=<id>&stream=stdout|stderr|main&lines=200` — last N lines as plain text. Bounded at 5000 lines / 2 MB.
 - `GET /lf/logs/stream?component=<id>&stream=…` — SSE follow that emits each new appended line. Detects rotation and resumes from the new file.
-- `GET /ui/` — the dashboard: overview, models, playground, logs and settings in a browser, also from another machine. Every install includes it from the release after v0.3.0 on; v0.3.0 itself has it in the container image only. The files are public; what the page does goes through the same rules as any other client, so managing the daemon from another machine asks for the API key. The page keeps the key in memory until it is reloaded. Over plain `http` the key crosses the network unencrypted.
+- `GET /ui/` — the dashboard: overview, models, playground, logs and settings in a browser, also from another machine. Every install includes it since v0.3.1. The files are public; what the page does goes through the same rules as any other client, so managing the daemon from another machine asks for the API key. The page keeps the key in memory until it is reloaded. Over plain `http` the key crosses the network unencrypted.
 - `~/.lmforge/logs/engine-<model>.{stdout,stderr}.log` — one file per model id (sanitized: `:` and `/` → `_`); rotated when files exceed `LMFORGE_ENGINE_LOG_MAX_MB`. Older copies are `.1`, `.2`, … and pruned beyond `LMFORGE_ENGINE_LOG_KEEP`.
 - `lmforge clean --logs --max-mb 100` — deletes oldest log files until total size ≤ 100 MB. Without `--max-mb` the legacy behaviour (truncate-all) still applies.
 

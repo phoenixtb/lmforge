@@ -653,6 +653,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-28 | PR-11 | v0.3.1 release notes; the platform matrix runs on the draft's files before anything is published, so the test scripts can install a ready desktop package (`LMFORGE_UI_LOCAL`) |
 | 2026-12-28 | PR-10 | Requests that show they came through a proxy are no longer trusted by their address: they need a key, and cannot stop the daemon |
 | 2026-12-28 | PR-09b | Guide for remote access with a tunnel or a reverse proxy; the desktop app warns when it and the daemon are of different versions, and its connection test names certificate and proxy problems |
 | 2026-12-28 | PR-09a | Commands send the key to the daemon, so they work with `trusted_networks = []`; `lmforge status` no longer says "not running" when it is refused |
