@@ -13,6 +13,10 @@
 //! `api_key` is the admin key unless `admin_key` is set. Then it opens the
 //! `Inference` tier only, and counts as no key on the tiers below it.
 //!
+//! The address of a request that came through a proxy is unknown: the
+//! connection is the proxy's, often on this machine. It is in no network, and
+//! not loopback, see [`came_through_a_proxy`].
+//!
 //! On top of that, web pages of unknown origins are refused, and so are
 //! keyless requests for a host name the daemon does not go by; see
 //! [`super::origin`]. `unsafe_disable_auth` turns all of it off.
@@ -25,7 +29,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, MatchedPath, State};
-use axum::http::{Method, Request, Response, StatusCode, header};
+use axum::http::{HeaderMap, Method, Request, Response, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::IntoResponse;
 use ipnetwork::IpNetwork;
@@ -84,6 +88,8 @@ impl RouteTiers {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Denial {
     KeyRequired,
+    /// The same, for a client whose address is unknown.
+    KeyRequiredThroughProxy,
     ManagementKeyRequired,
     AdminKeyRequired,
     LoopbackOnly,
@@ -94,7 +100,9 @@ pub enum Denial {
 impl Denial {
     fn status(self) -> StatusCode {
         match self {
-            Self::KeyRequired | Self::ManagementKeyRequired => StatusCode::UNAUTHORIZED,
+            Self::KeyRequired | Self::KeyRequiredThroughProxy | Self::ManagementKeyRequired => {
+                StatusCode::UNAUTHORIZED
+            }
             Self::AdminKeyRequired
             | Self::LoopbackOnly
             | Self::OriginNotAllowed
@@ -104,7 +112,7 @@ impl Denial {
 
     fn code(self) -> &'static str {
         match self {
-            Self::KeyRequired => "missing_or_invalid_api_key",
+            Self::KeyRequired | Self::KeyRequiredThroughProxy => "missing_or_invalid_api_key",
             Self::ManagementKeyRequired => "management_key_required",
             Self::AdminKeyRequired => "admin_key_required",
             Self::LoopbackOnly => "loopback_only",
@@ -119,6 +127,10 @@ impl Denial {
                 "Unauthorized: this address is not in trusted_networks and a valid Bearer token \
                  was not supplied."
             }
+            Self::KeyRequiredThroughProxy => {
+                "Unauthorized: this request came through a proxy, so trusted_networks does not apply \
+                 to it, and a valid Bearer token was not supplied."
+            }
             Self::ManagementKeyRequired => {
                 "Unauthorized: this request changes the daemon or reads its logs. Send the admin key \
                  (admin_key in config.toml, or api_key when there is none) as a Bearer token, or add \
@@ -129,7 +141,8 @@ impl Denial {
                  logs. Send admin_key from config.toml instead."
             }
             Self::LoopbackOnly => {
-                "Forbidden: only the machine the daemon runs on may make this request."
+                "Forbidden: only the machine the daemon runs on may make this request, and not \
+                 through a proxy."
             }
             Self::OriginNotAllowed => {
                 "Forbidden: web pages of this origin may not call the daemon. Add the origin to \
@@ -173,7 +186,8 @@ impl IntoResponse for Denial {
 /// The parts of a request the policy looks at.
 #[derive(Debug, Clone, Copy)]
 pub struct Caller<'a> {
-    pub ip: IpAddr,
+    /// `None` when it is unknown.
+    pub ip: Option<IpAddr>,
     /// Raw `Authorization` header.
     pub authorization: Option<&'a str>,
     /// `name[:port]` the request was sent to.
@@ -276,8 +290,8 @@ impl AuthPolicy {
         }
 
         // An IPv4 client of a dual-stack socket shows up as ::ffff:a.b.c.d.
-        let ip = caller.ip.to_canonical();
-        if tier == Tier::Loopback && !ip.is_loopback() {
+        let ip = caller.ip.map(|ip| ip.to_canonical());
+        if tier == Tier::Loopback && !ip.is_some_and(|ip| ip.is_loopback()) {
             return Err(Denial::LoopbackOnly);
         }
         match self.keys.role_of(caller.authorization) {
@@ -292,9 +306,17 @@ impl AuthPolicy {
         }
     }
 
-    fn check_without_key(&self, tier: Tier, ip: IpAddr, host: Option<&str>) -> Result<(), Denial> {
+    fn check_without_key(
+        &self,
+        tier: Tier,
+        ip: Option<IpAddr>,
+        host: Option<&str>,
+    ) -> Result<(), Denial> {
         if !contains(&self.trusted_networks, ip) {
-            return Err(Denial::KeyRequired);
+            return Err(match ip {
+                Some(_) => Denial::KeyRequired,
+                None => Denial::KeyRequiredThroughProxy,
+            });
         }
         if tier == Tier::Management && !contains(&self.management_networks, ip) {
             return Err(Denial::ManagementKeyRequired);
@@ -322,8 +344,24 @@ fn parse_networks(setting: &str, networks: &[String]) -> Vec<IpNetwork> {
         .collect()
 }
 
-fn contains(networks: &[IpNetwork], ip: IpAddr) -> bool {
-    networks.iter().any(|network| network.contains(ip))
+/// An unknown address is only in `0.0.0.0/0`, which stands for everyone.
+fn contains(networks: &[IpNetwork], ip: Option<IpAddr>) -> bool {
+    networks.iter().any(|network| match ip {
+        Some(ip) => network.contains(ip),
+        None => network.is_ipv4() && network.prefix() == 0,
+    })
+}
+
+/// Whether a proxy passed the request on. Only the presence of a header counts:
+/// a client can write anything into it, but all it can do is lose trust.
+///
+/// Some proxies add none of these, nginx among them unless told to. Their
+/// requests look like those of a local program.
+fn came_through_a_proxy(headers: &HeaderMap) -> bool {
+    headers.keys().any(|name| {
+        let name = name.as_str(); // always lower case
+        matches!(name, "forwarded" | "via" | "x-real-ip") || name.starts_with("x-forwarded-")
+    })
 }
 
 /// Compare without stopping at the first difference, so response times do not
@@ -348,7 +386,7 @@ pub struct AuthState {
 /// Must be added with `Router::layer`, which runs it after routing, so the
 /// matched route is known. Requires the server to be started with
 /// `into_make_service_with_connect_info::<SocketAddr>()` so the client address
-/// is available; without it the request counts as coming from outside.
+/// is available; without it the address counts as unknown.
 pub async fn auth_layer(
     State(auth): State<AuthState>,
     req: Request<Body>,
@@ -365,14 +403,11 @@ pub async fn auth_layer(
 
 fn authorize(auth: &AuthState, req: &Request<Body>) -> Result<(), Denial> {
     let tier = auth.tiers.of(req);
-    let ip = req
+    let peer = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map(|ci| ci.0.ip())
-        .unwrap_or_else(|| {
-            debug!("no ConnectInfo on request — treating it as external");
-            IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)
-        });
+        .map(|ci| ci.0.ip());
+    let proxied = came_through_a_proxy(req.headers());
     // An unreadable header must count as present, not as absent.
     let text = |name| {
         req.headers()
@@ -380,13 +415,19 @@ fn authorize(auth: &AuthState, req: &Request<Body>) -> Result<(), Denial> {
             .map(|v: &header::HeaderValue| v.to_str().unwrap_or("invalid"))
     };
     let caller = Caller {
-        ip,
+        ip: peer.filter(|_| !proxied),
         authorization: text(header::AUTHORIZATION),
         host: request_host(req.headers(), req.uri()),
         origin: text(header::ORIGIN),
     };
     auth.policy.check(tier, caller).inspect_err(|denial| {
-        debug!(client_ip = %ip, ?tier, code = denial.code(), "Request refused");
+        debug!(
+            ?peer,
+            proxied,
+            ?tier,
+            code = denial.code(),
+            "Request refused"
+        );
     })
 }
 
@@ -414,10 +455,17 @@ mod tests {
 
     fn caller<'a>(ip: &str, authorization: Option<&'a str>) -> Caller<'a> {
         Caller {
-            ip: ip.parse().unwrap(),
+            ip: Some(ip.parse().unwrap()),
             authorization,
             host: Some("localhost:11430"),
             origin: None,
+        }
+    }
+
+    fn through_a_proxy(authorization: Option<&str>) -> Caller<'_> {
+        Caller {
+            ip: None,
+            ..caller(LOOPBACK, authorization)
         }
     }
 
@@ -504,6 +552,102 @@ mod tests {
             assert_eq!(check(api), with_api, "{tier:?} {ip} api");
             assert_eq!(check(admin), with_admin, "{tier:?} {ip} admin");
         }
+    }
+
+    /// What each key opens on each tier, with the default networks.
+    #[test]
+    fn a_request_through_a_proxy_is_not_trusted_by_its_address() {
+        use Denial::*;
+        use Tier::*;
+        let one_key = policy(Some("s3cret"), |_| {});
+        let two_keys = with_admin_key(|_| {});
+        let key = KeyRequiredThroughProxy;
+        for (tier, without, with_api, with_admin) in [
+            (Public, Ok(()), Ok(()), Ok(())),
+            (Inference, Err(key), Ok(()), Ok(())),
+            (Management, Err(key), Err(AdminKeyRequired), Ok(())),
+            (
+                Loopback,
+                Err(LoopbackOnly),
+                Err(LoopbackOnly),
+                Err(LoopbackOnly),
+            ),
+        ] {
+            for wrong in [None, Some("Bearer wrong"), Some("Bearer ")] {
+                for p in [&one_key, &two_keys] {
+                    assert_eq!(p.check(tier, through_a_proxy(wrong)), without, "{tier:?}");
+                }
+            }
+            let check = |p: &AuthPolicy, token| p.check(tier, through_a_proxy(Some(token)));
+            assert_eq!(check(&two_keys, "Bearer api"), with_api, "{tier:?}");
+            assert_eq!(check(&two_keys, "Bearer admin"), with_admin, "{tier:?}");
+            assert_eq!(check(&one_key, "Bearer s3cret"), with_admin, "{tier:?}");
+        }
+    }
+
+    #[test]
+    fn trusting_every_address_includes_requests_through_a_proxy() {
+        let everyone = || vec!["0.0.0.0/0".to_string()];
+        let p = policy(None, |c| c.trusted_networks = everyone());
+        assert_eq!(p.check(Tier::Inference, through_a_proxy(None)), Ok(()));
+        assert_eq!(
+            p.check(Tier::Management, through_a_proxy(None)),
+            Err(Denial::ManagementKeyRequired)
+        );
+        let p = policy(None, |c| {
+            c.trusted_networks = everyone();
+            c.management_networks = everyone();
+        });
+        assert_eq!(p.check(Tier::Management, through_a_proxy(None)), Ok(()));
+        assert_eq!(
+            p.check(Tier::Loopback, through_a_proxy(None)),
+            Err(Denial::LoopbackOnly)
+        );
+    }
+
+    /// `0.0.0.0` alone is one address that no client has.
+    #[test]
+    fn no_smaller_network_includes_an_unknown_address() {
+        for network in ["0.0.0.0", "0.0.0.0/8", "127.0.0.0/8", "::/0", "::1/128"] {
+            let p = policy(None, |c| c.trusted_networks = vec![network.into()]);
+            assert_eq!(p.trusted_networks.len(), 1, "{network}");
+            assert_eq!(
+                p.check(Tier::Inference, through_a_proxy(None)),
+                Err(Denial::KeyRequiredThroughProxy),
+                "{network}"
+            );
+        }
+    }
+
+    #[test]
+    fn proxy_headers_count_whatever_they_contain() {
+        use header::{HeaderName, HeaderValue};
+        for name in [
+            "Forwarded",
+            "Via",
+            "X-Real-IP",
+            "X-Forwarded-For",
+            "X-Forwarded-Host",
+            "X-Forwarded-Proto",
+            "x-forwarded-server",
+        ] {
+            for value in [&b""[..], b"127.0.0.1", b"unknown", b"\xff"] {
+                let name = HeaderName::from_bytes(name.as_bytes()).unwrap();
+                let value = HeaderValue::from_bytes(value).unwrap();
+                let headers = HeaderMap::from_iter([(name.clone(), value)]);
+                assert!(came_through_a_proxy(&headers), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn other_headers_are_no_sign_of_a_proxy() {
+        let names = ["host", "origin", "x-request-id", "x-forwarded", "x-via"];
+        let headers = HeaderMap::from_iter(names.map(|name| {
+            let name = header::HeaderName::from_static(name);
+            (name, header::HeaderValue::from_static("127.0.0.1"))
+        }));
+        assert!(!came_through_a_proxy(&headers));
     }
 
     #[test]

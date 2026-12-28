@@ -20,7 +20,8 @@ schema_version = 2
 #bind_address = "127.0.0.1"
 
 # Clients in these ranges need no API key. The default covers this machine and private networks (home, office).
-# Set to [] to require the key from every client, this machine included.
+# Set to [] to require the key from every client, this machine included. Do that behind a reverse proxy: requests of
+# most proxies need the key anyway, but those of nginx, unless told otherwise, look like requests of this machine.
 #trusted_networks = ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10"]
 
 # Key for all other clients, sent as `Authorization: Bearer <key>`. Unset: they are rejected.
