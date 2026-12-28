@@ -168,7 +168,7 @@ The UI is a pure client — closing it never affects the daemon or running model
 
 #### Use an engine on another machine
 
-The app starts with the engine on its own computer. To use another one, click the engine's name at the bottom of the
+The app starts with the engine on its own computer. To use another one, click the engine button at the bottom of the
 sidebar, choose **Manage engines…** and **Add an engine…**, and enter its address, such as `192.168.1.20`. **Test connection** says whether the address works
 and what the key allows. The other machine needs this in its `config.toml`, and a restart:
 

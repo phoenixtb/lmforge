@@ -126,14 +126,14 @@ it('shows a damaged list, and explains itself in a browser', () => {
 it('switches in the sidebar, and stays when that fails', async () => {
   render(ConnectionSwitcher, { connections: overview() });
   const pick = async (name: RegExp) => {
-    await user.click(screen.getByRole('button', { name: /^Engine: ?gpu box$/ }));
+    await user.click(screen.getByRole('button', { name: /^Engine: ?gpu box/ }));
     await user.click(screen.getByRole('menuitemradio', { name }));
   };
   await pick(/gpu box/);
   expect(calls).toEqual([]);
   failure = 'cannot save';
   await pick(/nas/);
-  expect(screen.getByRole('button', { name: /^Engine: ?gpu box$/ })).toBeEnabled();
+  expect(screen.getByRole('button', { name: /^Engine: ?gpu box/ })).toBeEnabled();
   expect(assign).not.toHaveBeenCalled();
   failure = null;
   await pick(/nas/);
@@ -143,8 +143,8 @@ it('switches in the sidebar, and stays when that fails', async () => {
 
 it('opens the engine menu on the one in use and works without a mouse', async () => {
   render(ConnectionSwitcher, { connections: overview() });
-  const button = screen.getByRole('button', { name: /^Engine: ?gpu box$/ });
-  await user.click(screen.getByRole('button', { name: /^Engine: ?gpu box$/ }));
+  const button = screen.getByRole('button', { name: /^Engine: ?gpu box/ });
+  await user.click(screen.getByRole('button', { name: /^Engine: ?gpu box/ }));
   expect(button).toHaveAttribute('aria-expanded', 'true');
   expect(screen.getByRole('menuitemradio', { checked: true })).toHaveTextContent('gpu box');
   expect(screen.getByRole('menuitemradio', { checked: true })).toHaveFocus();
@@ -157,7 +157,7 @@ it('opens the engine menu on the one in use and works without a mouse', async ()
   await user.keyboard('{Escape}');
   expect(screen.queryByRole('menu')).not.toBeInTheDocument();
   expect(button).toHaveFocus();
-  await user.click(screen.getByRole('button', { name: /^Engine: ?gpu box$/ }));
+  await user.click(screen.getByRole('button', { name: /^Engine: ?gpu box/ }));
   await user.click(document.body);
   expect(screen.queryByRole('menu')).not.toBeInTheDocument();
 });

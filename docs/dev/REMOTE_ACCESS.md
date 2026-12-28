@@ -147,7 +147,7 @@ section 3.
 
 Then connect a client:
 
-- **Desktop app:** the engine's name at the bottom of the sidebar, **Manage engines…**, **Add an engine…**, **Test connection**.
+- **Desktop app:** the engine button at the bottom of the sidebar, **Manage engines…**, **Add an engine…**, **Test connection**.
 - **Browser:** `https://engine.home.arpa/ui/`. It asks for the key and forgets it after a reload.
 - **OpenAI clients:** base URL `https://engine.home.arpa/v1`, with `api_key` as the API key.
 
