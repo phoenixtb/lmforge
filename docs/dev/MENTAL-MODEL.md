@@ -553,6 +553,7 @@ finds it there.
 | `models scan` gives a pulled model its shortcut back and does not guess | `scan_gives_a_pulled_model_its_shortcut_back`, `a_folder_that_two_shortcuts_fit_is_not_guessed` |
 | `init` never changes an existing config unless `--data-dir` names another directory | `init_leaves_an_existing_config_byte_for_byte`, `leaves_an_existing_config_byte_for_byte`, `a_data_dir_is_stored_in_an_existing_config_without_losing_its_settings` |
 | The config template lists every setting with its real default | `default_config_template_documents_every_setting_with_its_default`, `default_config_template_parses_to_the_built_in_defaults` |
+| A draft model is never paired with a vision model or with itself | `a_vision_model_never_gets_a_draft_model` (`speculative.rs`), `a_model_is_never_its_own_draft` (`draft_pairs.rs`) |
 | `[speculative]` is honoured when the config file is outside the data dir | `speculative_settings_come_from_the_loaded_config_not_the_data_dir` |
 | Startup, engine spawn and `lmforge stop` never kill a process a stale PID file names by accident | `startup_leaves_a_foreign_process_named_by_a_stale_pid_file_running`, `a_process_started_after_the_file_was_written_is_not_owned`, `the_calling_process_is_never_returned` |
 | Leftover engines of this instance are still cleaned up | `startup_kills_its_own_leftover_engine`, `a_recorded_process_using_the_data_dir_is_owned` |
@@ -643,6 +644,7 @@ finds it there.
 | The desktop app panics with "state not managed" at start | Tauri opens the windows of `tauri.conf.json` before it calls `setup`, and the page asks for the connections at once | manage state between `build()` and `run()`, as `connect` in `ui/src-tauri/src/lib.rs` does |
 | An action of the desktop app works after installing it and fails later | the installer opens the app from a shell with a full `PATH`; the Dock, Finder and desktop menus do not (macOS gives `/usr/bin:/bin:/usr/sbin:/sbin`), so `lmforge` and Homebrew's oMLX are not found | start programs through `lmforge_command` (`ui/src-tauri/src/lib.rs`), which adds the install folders; test by opening the app from Finder or a menu |
 | Two quantizations of one GGUF repo answer the same | up to v0.3.0 they were pulled into one folder, and the largest file in it is loaded (§5) | `lmforge models unload`, then `lmforge models scan`; `start` and `doctor` name the folders |
+| A vision model answers text, but every image request is a 500 "failed to process speculative batch" | up to v0.3.0 it got a draft model when `qwen3:0.6b:4bit` was installed; a draft model has no vision projector and cannot decode the image | upgrade; on v0.3.0 set `mode = "off"` under `[speculative]` or remove the small model |
 | A name that stood for a shared folder (`qwen3-0.6b-gguf`) is unknown after a scan | the folder is gone; each quantization has its own | use the shortcut or the name of the new folder |
 | A test writes to the developer's real `~/.lmforge` | code that builds an `LmForgeConfig` without `config_path` falls back to the default file, so `save()` lands there | point `LMFORGE_CONFIG` and `LMFORGE_DATA_DIR` at a temp dir in every test binary that can reach `save()`, as `tests/access_control.rs` and `tests/storage_apply.rs` do |
 | A PID file names a process that is not LMForge's | PID files survive a crash or power cut and PIDs are reused; services started at boot get nearly the same PIDs every time, so the file can even name the new daemon itself | never kill on a PID file alone: `util::pid_file::owned_process` also requires that it is another process, older than the file, with a command line of this instance |
@@ -655,6 +657,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-29 | PR-11c | Vision models never get a draft model, so image requests work next to `qwen3:0.6b:4bit`; a model is no longer its own draft |
 | 2026-12-29 | PR-11b | The desktop app names the engine in use on a button above the status row of the sidebar; its menu switches and manages engines |
 | 2026-12-29 | PR-11a | The desktop app starts and restarts the engine when it was opened from the Dock, Finder or a desktop menu |
 | 2026-12-28 | PR-11 | v0.3.1 release notes; the platform matrix runs on the draft's files before anything is published, so the test scripts can install a ready desktop package (`LMFORGE_UI_LOCAL`) |

@@ -100,13 +100,15 @@ pub fn matches_target_family(family: &str, model_id: &str, hf_repo: Option<&str>
     }
 }
 
-/// Look up the draft catalog id for the first matching pair.
+/// Look up the draft catalog id for the first matching pair. A model is never
+/// its own draft: that loads it twice and predicts nothing faster.
 pub fn lookup_draft_pair(model_id: &str, hf_repo: Option<&str>) -> Option<String> {
     let file = embedded_pairs().ok()?;
     file.pair
         .into_iter()
         .find(|p| matches_target_family(&p.target_family, model_id, hf_repo))
         .map(|p| p.draft_id)
+        .filter(|draft_id| !draft_id.eq_ignore_ascii_case(model_id))
 }
 
 pub fn is_pair_broken(data_dir: &Path, target_id: &str, draft_id: &str) -> bool {
@@ -194,6 +196,15 @@ mod tests {
     fn embedded_pairs_parse() {
         let f = embedded_pairs().unwrap();
         assert!(!f.pair.is_empty());
+    }
+
+    #[test]
+    fn a_model_is_never_its_own_draft() {
+        assert_eq!(lookup_draft_pair("qwen3:0.6b:4bit", None), None);
+        assert_eq!(
+            lookup_draft_pair("qwen3:4b:4bit", None).as_deref(),
+            Some("qwen3:0.6b:4bit")
+        );
     }
 
     #[test]
