@@ -99,6 +99,7 @@ impl EngineAdapter for LlamacppAdapter {
             let spec_inputs = ModelSpecInputs {
                 mtp: load_model_mtp(data_dir, models_dir, model_id),
                 is_moe: detect_moe_by_name(model_id),
+                has_vision: is_vlm,
             };
             let budget = VramBudget {
                 gpu_vendor: profile.gpu_vendor,

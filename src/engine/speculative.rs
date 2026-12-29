@@ -157,6 +157,9 @@ pub struct ModelSpecInputs {
     /// per token, so we cap `draft_max` aggressively to keep wasted
     /// compute low.
     pub is_moe: bool,
+    /// True when the model is served with a vision projector. A draft model
+    /// has none, so it cannot decode the image part of a request.
+    pub has_vision: bool,
 }
 
 /// Live runtime inputs the resolver consults to decide if spec-dec fits
@@ -168,6 +171,8 @@ pub struct VramBudget {
     pub model_size_gb: f32,
     pub mmproj_size_gb: f32,
 }
+
+const NO_DRAFT_FOR_VISION: &str = "vision model: a draft model cannot decode images → spec-dec off";
 
 // ── The resolver ─────────────────────────────────────────────────────────────
 
@@ -183,6 +188,8 @@ pub struct VramBudget {
 ///   * `Mtp` but `caps.mtp != Some(true)` → fall through to `Off` with
 ///     a `reason` explaining the mismatch. Adapter logs a one-line warn.
 ///   * `DraftModel` but no draft path → fall through to `Off` with a reason.
+///   * A vision model never gets a draft model: llama-server answers text but
+///     fails every image request, because the draft cannot decode the image.
 ///   * Any path that would OOM → fall through to `Off`.
 ///   * `Auto` with `caps.mtp == Some(true)` → `Mtp`.
 ///   * `Auto` with eligible draft pair (S-3) → `DraftModel`.
@@ -241,6 +248,9 @@ pub fn resolve(
             }
         }
         SpecMode::DraftModel => {
+            if inputs.has_vision {
+                return SpecResolved::off(NO_DRAFT_FOR_VISION);
+            }
             let draft_path = cfg
                 .draft_model
                 .clone()
@@ -291,6 +301,9 @@ pub fn resolve(
             }
 
             if let Some(ctx) = draft {
+                if inputs.has_vision {
+                    return SpecResolved::off(NO_DRAFT_FOR_VISION);
+                }
                 if vram_fits_draft(&budget, ctx.draft_size_gb, cfg.vram_safety_mib) {
                     return SpecResolved {
                         mode: SpecMode::DraftModel,
@@ -431,6 +444,7 @@ mod tests {
         let inputs = ModelSpecInputs {
             mtp: Some(true),
             is_moe: false,
+            ..Default::default()
         };
         let r = resolve(inputs, &cfg, gpu_budget(16.0, 4.0), None);
         assert_eq!(r.mode, SpecMode::Mtp);
@@ -469,6 +483,7 @@ mod tests {
         let inputs = ModelSpecInputs {
             mtp: Some(true),
             is_moe: true,
+            ..Default::default()
         };
         let r = resolve(inputs, &cfg, gpu_budget(16.0, 4.0), None);
         assert_eq!(r.mode, SpecMode::Mtp);
@@ -485,6 +500,7 @@ mod tests {
         let inputs = ModelSpecInputs {
             mtp: Some(true),
             is_moe: true,
+            ..Default::default()
         };
         let r = resolve(inputs, &cfg, gpu_budget(16.0, 4.0), None);
         assert_eq!(r.draft_max, 2, "MoE clamp must use min(), not overwrite");
@@ -595,6 +611,37 @@ mod tests {
             r.draft_model_path.as_deref(),
             Some("/models/qwen3-1.5b.gguf")
         );
+    }
+
+    #[test]
+    fn a_vision_model_never_gets_a_draft_model() {
+        let draft = crate::engine::draft_pairs::DraftResolveContext {
+            draft_id: "qwen3:0.6b:4bit".to_string(),
+            gguf_path: "/models/qwen3-0.6b.gguf".into(),
+            draft_size_gb: 0.4,
+            note: String::new(),
+        };
+        for mode in [SpecMode::Auto, SpecMode::DraftModel] {
+            let cfg = SpeculativeConfig {
+                mode,
+                draft_model: matches!(mode, SpecMode::DraftModel)
+                    .then(|| "/models/configured.gguf".to_string()),
+                ..Default::default()
+            };
+            let resolve_with = |has_vision| {
+                let inputs = ModelSpecInputs {
+                    has_vision,
+                    ..Default::default()
+                };
+                resolve(inputs, &cfg, gpu_budget(16.0, 2.0), Some(&draft))
+            };
+
+            assert_eq!(resolve_with(false).mode, SpecMode::DraftModel);
+            let vision = resolve_with(true);
+            assert_eq!(vision.mode, SpecMode::Off);
+            assert!(vision.draft_model_path.is_none());
+            assert!(vision.reason.contains("vision"));
+        }
     }
 
     // ── VRAM gating now lives in the engine manager, not the resolver ────────
