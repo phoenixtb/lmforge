@@ -102,13 +102,6 @@ pub async fn download_model(
             std::fs::create_dir_all(parent)?;
         }
 
-        // Check if file already exists with correct size
-        // (Full logic for size checking removed for brevity, assuming exists means done for chunks)
-        if dest.exists() && std::fs::metadata(&dest)?.len() > 0 {
-            // Very naive check, assumes existing files are complete
-            // In a real system, we'd check sha256 or sizes from HF
-        }
-
         match download_file(
             &client,
             &url,
@@ -156,6 +149,39 @@ pub async fn download_model(
     }
 
     Ok(total_bytes)
+}
+
+/// The sha256 that Hugging Face publishes for the file at `url`, if it has one.
+///
+/// It comes with the redirect to the CDN, not with the file, so a client that
+/// follows redirects never sees it. A redirect on the same host (a renamed
+/// repo) comes first; further ones are not followed, the token is not theirs.
+async fn published_sha256(url: &str, hf_token: Option<&str>) -> Result<Option<String>> {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(30))
+        .build()?;
+    let mut url = reqwest::Url::parse(url)?;
+    for _ in 0..5 {
+        let mut request = client.head(url.clone());
+        if let Some(token) = hf_token {
+            request = request.bearer_auth(token);
+        }
+        let resp = request.send().await?;
+        if let Some(sha256) = parse_hf_lfs_sha256(resp.headers()) {
+            return Ok(Some(sha256));
+        }
+        let location = resp.headers().get(reqwest::header::LOCATION);
+        let Some(next) = location
+            .filter(|_| resp.status().is_redirection())
+            .and_then(|location| url.join(location.to_str().ok()?).ok())
+            .filter(|next| next.origin() == url.origin())
+        else {
+            break;
+        };
+        url = next;
+    }
+    Ok(None)
 }
 
 /// Extract the LFS sha256 hex digest that HuggingFace exposes via the
@@ -228,6 +254,11 @@ async fn download_file(
 ) -> Result<u64> {
     use futures::StreamExt;
 
+    let expected_sha256 = published_sha256(url, hf_token).await.unwrap_or_else(|e| {
+        warn!(file = file_name, error = %e, "No checksum from the server; only the size will be checked");
+        None
+    });
+
     let mut downloaded: u64 = 0;
     let mut request = client.get(url);
 
@@ -297,9 +328,6 @@ async fn download_file(
         resp.content_length().unwrap_or(0)
     };
 
-    // Capture LFS sha256 (if HuggingFace exposed one) BEFORE we consume the
-    // response stream — once we move into bytes_stream() the headers are gone.
-    let expected_sha256 = parse_hf_lfs_sha256(resp.headers());
     let is_partial = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
 
     let mut file = std::fs::OpenOptions::new()
@@ -345,12 +373,10 @@ async fn download_file(
         return Err(e);
     }
 
-    // Verify sha256 when HF advertised one and the response was a complete
-    // (non-resumed) download. For resumed downloads we'd need to re-hash from
-    // the start, which we still do — see below — but we skip silently if the
-    // resumed bytes were obtained from a different mirror with stale metadata.
+    // The whole file is read again, so that a resumed download is covered too.
     if let Some(expected) = expected_sha256 {
-        match sha256_file(dest) {
+        let path = dest.to_path_buf();
+        match tokio::task::spawn_blocking(move || sha256_file(&path)).await? {
             Ok(actual) if actual == expected => {
                 debug!(
                     file = file_name,
@@ -384,6 +410,8 @@ async fn download_file(
 mod tests {
     use super::*;
     use reqwest::header::{HeaderMap, HeaderValue};
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[test]
     fn parse_hf_lfs_sha256_extracts_64_char_hex() {
@@ -425,6 +453,103 @@ mod tests {
         assert_eq!(sha256_file(&p).unwrap(), expected);
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Hugging Face and its CDN: the checksum comes with the redirect only.
+    struct Hub {
+        hub: MockServer,
+        cdn: MockServer,
+        dir: tempfile::TempDir,
+    }
+
+    const FILE: &str = "/org/repo/resolve/main/m.gguf";
+    const WEIGHTS: &[u8] = b"good weights";
+
+    impl Hub {
+        async fn start(checksum_of: Option<&[u8]>, served: &[u8]) -> Self {
+            let (hub, cdn) = (MockServer::start().await, MockServer::start().await);
+            let mut redirect =
+                ResponseTemplate::new(302).insert_header("Location", format!("{}/blob", cdn.uri()));
+            if let Some(bytes) = checksum_of {
+                let sha256 = hex_lower(&Sha256::digest(bytes));
+                redirect = redirect.insert_header("X-Linked-Etag", format!("\"{sha256}\""));
+            }
+            let on_hub = Mock::given(path(FILE)).respond_with(redirect);
+            on_hub.mount(&hub).await;
+            let whole = ResponseTemplate::new(200).set_body_bytes(served);
+            let rest = ResponseTemplate::new(206).set_body_bytes(&served[4..]);
+            let resumed = Mock::given(method("GET")).and(header("Range", "bytes=4-"));
+            resumed.respond_with(rest).mount(&cdn).await;
+            let get = Mock::given(method("GET")).respond_with(whole);
+            get.with_priority(9).mount(&cdn).await;
+            let dir = tempfile::tempdir().unwrap();
+            Self { hub, cdn, dir }
+        }
+
+        fn dest(&self) -> std::path::PathBuf {
+            self.dir.path().join("m.gguf")
+        }
+
+        async fn pull(&self, path: &str) -> Result<u64> {
+            let (client, url) = (reqwest::Client::new(), self.hub.uri() + path);
+            download_file(&client, &url, "m.gguf", &self.dest(), None, Some("token")).await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_damaged_download_of_the_right_size_is_refused_and_removed() {
+        let hub = Hub::start(Some(WEIGHTS), b"bad! weights").await;
+        let err = hub.pull(FILE).await.unwrap_err().to_string();
+        assert!(err.contains("sha256 mismatch"), "got: {err}");
+        assert!(!hub.dest().exists());
+    }
+
+    #[tokio::test]
+    async fn an_intact_download_is_kept() {
+        let hub = Hub::start(Some(WEIGHTS), WEIGHTS).await;
+        hub.pull(FILE).await.unwrap();
+        assert_eq!(std::fs::read(hub.dest()).unwrap(), WEIGHTS);
+    }
+
+    #[tokio::test]
+    async fn a_resumed_download_is_checked_from_its_first_byte() {
+        let hub = Hub::start(Some(WEIGHTS), WEIGHTS).await;
+        std::fs::write(hub.dest(), &WEIGHTS[..4]).unwrap();
+        hub.pull(FILE).await.unwrap();
+        assert_eq!(std::fs::read(hub.dest()).unwrap(), WEIGHTS);
+
+        std::fs::write(hub.dest(), b"bad!").unwrap();
+        assert!(hub.pull(FILE).await.is_err());
+        assert!(!hub.dest().exists());
+    }
+
+    #[tokio::test]
+    async fn a_renamed_repo_still_has_a_checksum() {
+        let hub = Hub::start(Some(WEIGHTS), b"bad! weights").await;
+        let old = "/org/old-name/resolve/main/m.gguf";
+        let moved = ResponseTemplate::new(307).insert_header("Location", FILE);
+        let on_hub = Mock::given(path(old)).respond_with(moved);
+        on_hub.mount(&hub.hub).await;
+        assert!(hub.pull(old).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_file_without_a_published_checksum_is_accepted() {
+        let hub = Hub::start(None, WEIGHTS).await;
+        hub.pull(FILE).await.unwrap();
+        assert!(hub.dest().exists());
+    }
+
+    #[tokio::test]
+    async fn the_token_is_not_sent_to_the_cdn() {
+        let hub = Hub::start(Some(WEIGHTS), WEIGHTS).await;
+        hub.pull(FILE).await.unwrap();
+        let sent = hub.cdn.received_requests().await.unwrap();
+        assert!(!sent.is_empty());
+        assert!(
+            sent.iter()
+                .all(|r| !r.headers.contains_key("authorization"))
+        );
     }
 
     #[test]
