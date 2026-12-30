@@ -918,7 +918,8 @@ embed_batch_size  = 32            # max inputs per engine call for /v1/embedding
 ```
 
 Set the limits here or in the UI under **Settings → Memory**, also for an engine on another machine. They start to work
-after a restart.
+after a restart. To keep GPU memory for other programs, such as containers, set the limit to the card's memory less what
+they need: 12 on a card of 16 GB leaves them 4. If they use more, LMForge gets less.
 
 A limit works like having less memory: chat models get a shorter context and no draft model, idle models are unloaded to
 make room, and a model that still does not fit is refused. On Apple Silicon, both limits count the same memory. Sizes

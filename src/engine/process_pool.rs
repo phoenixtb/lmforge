@@ -1040,6 +1040,13 @@ impl ProcessPoolResidency {
             let mut state = self.state.write().await;
             if let Some(slot) = state.running_models.get_mut(model_id) {
                 slot.status = EngineStatus::Ready;
+                if let Some(gb) = crate::hardware::vram::plausible_gpu_gb(
+                    measured_gb,
+                    plan.footprint.weights_gb,
+                    ngl,
+                ) {
+                    slot.vram_est_gb = gb;
+                }
             }
             state.clear_error(model_id);
         }

@@ -152,7 +152,7 @@ the saved ones. A new setting that the UI offers and that is read at the start o
 | `src/config/default_config.toml` | the template; `#key = value` is a setting, `# text` is prose |
 | `src/config/global.rs` | `load`, `save` (full rewrite, atomic), `write_default_if_absent` (never overwrites); both write the file readable by its owner only |
 | `src/server/native.rs` | `config_get`, `config_update`, `restart_required` |
-| `ui/src/lib/memory.ts`, `ui/src/lib/components/MemoryLimits.svelte` | Settings → Memory: the limits, when they cannot work (engine other than llama.cpp, or older than v0.3.1), and the restart |
+| `ui/src/lib/memory.ts`, `ui/src/lib/components/MemoryLimits.svelte` | Settings → Memory: the limits, what they leave for other programs, when they cannot work (engine other than llama.cpp, or older than v0.3.1), and the restart. `gpuUse` splits the GPU memory on the Overview into models, other programs and free |
 | `src/config/mod.rs` | `LmForgeConfig`, defaults, `bootstrap_config_path`, `load` precedence |
 | `src/cli/init.rs` | `ensure_config_file` |
 | `src/engine/adapters/llamacpp.rs` | `load_speculative_config` |
@@ -545,6 +545,7 @@ finds it there.
 | `service install` says "starts at boot" only when linger is actually on, and otherwise prints the exact command | `install_message_says_boot_only_when_linger_is_on`, `refused_message_gives_the_exact_command` |
 | Linger is enabled only when known to be off, and unknown is never reported as off | `linger_outcome_does_not_try_to_enable_when_already_on_or_unknown`, `linger_outcome_reports_whether_enabling_worked`, `parses_linger_value_output` |
 | A memory limit counts loaded models by the memory they are in, evicts idle ones, and never adds memory | `loaded_models_count_against_the_limit_of_the_memory_they_are_in`, `an_idle_model_is_unloaded_to_stay_below_the_limit`, `a_limit_only_ever_lowers_what_is_free` |
+| The size shown for a loaded model is what the load took from the GPU, unless that cannot be right | `a_measured_size_below_the_weights_on_the_gpu_is_not_believed`; `ui/e2e/dashboard.spec.ts`, "the overview tells what models and other programs take of the GPU memory" |
 | A memory limit changed in the UI is reported as waiting for a restart until it is as before | `a_changed_memory_limit_waits_for_a_restart`; `ui/e2e/dashboard.spec.ts`, "a memory limit is saved, waits for a restart, and can be removed" |
 | The engine keeps the GPU limit as well, whatever context the model was trained with | `a_limit_tells_the_engine_how_much_to_leave_free`, `a_draft_model_is_not_used_when_it_would_break_the_limit` |
 | A limit that cannot be kept is refused, not ignored | `a_memory_limit_must_be_more_than_zero`, `a_memory_limit_of_zero_is_a_400_and_is_not_saved` |
@@ -664,6 +665,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-30 | PR-14 | `/lf/status` and the Overview show the measured GPU memory of a loaded model, not the plan; the Overview counts other programs; Settings → Memory says what a limit leaves for them |
 | 2026-12-30 | PR-13 | Memory limits can be set under Settings → Memory, in the app and at `/ui`; `/lf/config` reports that a changed limit waits for a restart |
 | 2026-12-30 | PR-12 | The remote access guide shows how to add an engine in the desktop app; release texts carry the install, upgrade and uninstall commands |
 | 2026-12-29 | PR-11d | Model downloads are compared with the checksum Hugging Face publishes; the check existed but never saw one |

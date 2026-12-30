@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { HardwareProfile, SysStats } from '$lib/api';
-import { limitsOf, memoryOf, parseLimit, whyNoLimits, withLimits } from './memory';
+import type { HardwareProfile, ModelSlot, SysStats } from '$lib/api';
+import { gpuUse, limitsOf, memoryOf, parseLimit, whyNoLimits, withLimits } from './memory';
 
 describe('parseLimit', () => {
   it.each([['', null], ['  ', null], ['8', 8], [' 11.5 ', 11.5], ['11,5', 11.5]])('takes %j as %j', (text, gb) => {
@@ -47,5 +47,25 @@ describe('memoryOf', () => {
   });
   it('has no GPU memory without a GPU', () => {
     expect(memoryOf({ ...machine, gpu_vendor: 'none' }, now).gpu).toBeNull();
+  });
+});
+
+describe('gpuUse', () => {
+  const machine = { gpu_vendor: 'nvidia', vram_gb: 15.5, unified_mem: false } as HardwareProfile;
+  const using = (mb: number) => ({ gpu: { mem_total_mb: 16384, mem_used_mb: mb } }) as SysStats;
+  const slots = [{ vram_est_gb: 5 }, { vram_est_gb: 1 }] as ModelSlot[];
+
+  it('counts what other programs use', () => {
+    expect(gpuUse(slots, machine, using(10240))).toEqual({ total: 16, models: 6, others: 4, free: 6 });
+  });
+  it('does not go below zero while a model loads', () => {
+    expect(gpuUse(slots, machine, using(4096))).toEqual({ total: 16, models: 6, others: 0, free: 12 });
+  });
+  it('says nothing about other programs without live numbers', () => {
+    expect(gpuUse(slots, machine, null)).toEqual({ total: 15.5, models: 6, others: null, free: 9.5 });
+  });
+  it('is nothing without a GPU', () => {
+    expect(gpuUse(slots, { ...machine, gpu_vendor: 'none' }, null)).toBeNull();
+    expect(gpuUse(slots, null, null)).toBeNull();
   });
 });

@@ -85,6 +85,26 @@ test('a memory limit is saved, waits for a restart, and can be removed', async (
   expect(problems).toEqual([]);
 });
 
+test('the overview tells what models and other programs take of the GPU memory', async ({ page }) => {
+  const problems = await watch(page, DAEMONS.local.url);
+  const answer = async (path: string) => (await page.request.get(`${DAEMONS.local.url}${path}`)).json();
+  const [status, hardware, now] = await Promise.all(['/lf/status', '/lf/hardware', '/lf/sysinfo'].map(answer));
+  status.running_models = [
+    { model_id: 'qwen3:4b:4bit', port: 11431, status: 'ready', idle_secs: 0, vram_est_gb: 8.4, ngl: 99 },
+  ];
+  Object.assign(hardware, { gpu_vendor: 'nvidia', vram_gb: 15.5, unified_mem: false });
+  Object.assign(now.gpu, { mem_total_mb: 16384, mem_used_mb: 10752 });
+  await page.route('**/lf/status/stream', (route) =>
+    route.fulfill({ contentType: 'text/event-stream', body: `data: ${JSON.stringify(status)}\n\n` }),
+  );
+  await page.route('**/lf/hardware', (route) => route.fulfill({ json: hardware }));
+  await page.route('**/lf/sysinfo', (route) => route.fulfill({ json: now }));
+
+  await page.goto('/ui/');
+  await expect(page.locator('.cap-nums')).toHaveText('models 8.4 · other programs 2.1 · 5.5 of 16.0 GB free');
+  expect(problems).toEqual([]);
+});
+
 test('no page adds a serious accessibility violation', async ({ page }) => {
   await watch(page, DAEMONS.local.url);
   const found = new Set<string>();

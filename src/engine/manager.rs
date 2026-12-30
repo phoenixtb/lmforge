@@ -50,6 +50,8 @@ pub struct ModelSlot {
     pub port: u16,
     pub status: EngineStatus,
     pub idle_secs: u64,
+    /// Memory (GB) the model takes: measured once it is loaded, the plan before
+    /// that and where nothing can be measured (no GPU, AMD on Windows).
     pub vram_est_gb: f32,
     /// Planned GPU offload (`-ngl` for llama.cpp): `99` means "fully
     /// offloaded", `0` means the whole model runs on/from host RAM, and
