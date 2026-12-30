@@ -917,6 +917,9 @@ embed_batch_size  = 32            # max inputs per engine call for /v1/embedding
 # auto_load = []
 ```
 
+Set the limits here or in the UI under **Settings → Memory**, also for an engine on another machine. They start to work
+after a restart.
+
 A limit works like having less memory: chat models get a shorter context and no draft model, idle models are unloaded to
 make room, and a model that still does not fit is refused. On Apple Silicon, both limits count the same memory. Sizes
 are partly estimates, so leave a few hundred MB of room.

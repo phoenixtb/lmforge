@@ -121,6 +121,21 @@ test('the API key opens the page, and a change then asks for the admin key', asy
   expect(saved).toContain(`admin_key = "${ADMIN_KEY}"`);
 });
 
+test('a memory limit can be set from another machine with the admin key', async ({ page }) => {
+  test.skip(process.platform === 'darwin', 'oMLX manages its memory itself');
+  await openCatalogSettings(page, scoped.url);
+  await page.getByRole('button', { name: 'Enter key' }).click();
+  await enterKey(page, KEY);
+  await page.locator('.snav-item', { hasText: 'Memory' }).click();
+  await page.getByLabel('System memory limit').fill('6.5');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(adminDialog(page)).toBeVisible();
+  await enterKey(page, ADMIN_KEY);
+  await expect(page.getByText('Memory limits saved')).toBeVisible();
+  await expect(page.getByText('lmforge service restart')).toBeVisible();
+  expect(readFileSync(configFile('scoped'), 'utf8')).toContain('max_system_memory_gb = 6.5');
+});
+
 test('an engine without a key says how to set one', async ({ page }) => {
   await page.goto(`${keyless.url}/ui/observability`);
   await page.getByRole('button', { name: 'Enter key' }).click();

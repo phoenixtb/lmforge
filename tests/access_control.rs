@@ -101,6 +101,7 @@ fn app_state(data_dir: &Path, config: LmForgeConfig) -> AppState {
         adapter: Arc::new(EngineAdapterInstance::Llamacpp(LlamacppAdapter::default())),
         data_dir: data_dir.to_path_buf(),
         models_dir: data_dir.join("models"),
+        memory_limits: config.resources.memory_limits().unwrap(),
         api_key_set: config.api_key.is_some(),
         admin_key_set: config.admin_key.is_some(),
         bind_address: "127.0.0.1".to_string(),
@@ -608,6 +609,28 @@ async fn a_memory_limit_of_zero_is_a_400_and_is_not_saved() {
     let response = daemon.post(LOOPBACK, "/lf/config", config).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(daemon.saved_config().resources.max_gpu_memory_gb, Some(8.0));
+}
+
+/// The engine gets the limits at its start.
+#[tokio::test]
+async fn a_changed_memory_limit_waits_for_a_restart() {
+    let daemon = daemon();
+    let save = async |name: &str, limit: Value| {
+        let mut config = json_body(daemon.get(LOOPBACK, "/lf/config").await).await;
+        config["resources"][name] = limit;
+        let response = daemon.post(LOOPBACK, "/lf/config", config).await;
+        let answer = json_body(response).await["restart_required"].clone();
+        let later = json_body(daemon.get(LOOPBACK, "/lf/config").await).await;
+        assert_eq!(later["restart_required"], answer, "{name}");
+        answer
+    };
+    for name in ["max_gpu_memory_gb", "max_system_memory_gb"] {
+        assert_eq!(save(name, json!(11.1)).await, true, "{name} set");
+        assert_eq!(save(name, Value::Null).await, false, "{name} as before");
+    }
+    save("max_gpu_memory_gb", json!(11.1)).await;
+    let file = std::fs::read_to_string(daemon.dir.path().join("config.toml")).unwrap();
+    assert!(file.contains("max_gpu_memory_gb = 11.1\n"), "{file}");
 }
 
 // ── /lf/model/delete ─────────────────────────────────────────────────────────

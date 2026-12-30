@@ -174,6 +174,7 @@ fn build_router(data_dir: PathBuf, engine_id: &str, engine_port: u16) -> axum::R
         )),
         models_dir: data_dir.join("models"),
         data_dir,
+        memory_limits: Default::default(),
         api_key_set: false,
         admin_key_set: false,
         bind_address: "127.0.0.1:11430".to_string(),
