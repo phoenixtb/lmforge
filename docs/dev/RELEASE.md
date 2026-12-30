@@ -162,6 +162,8 @@ On the draft release page, check:
   checkout — a mismatch means the tag was moved; abort).
 - [ ] The text is `docs/releases/vX.Y.Z.md`. The workflow fills in generic text, so replace it, with relative links turned
   into links to the tag: `gh release edit vX.Y.Z --notes-file <file>`.
+- [ ] The text has the commands to install, upgrade and uninstall, for the core and the UI, on macOS/Linux and Windows.
+  They are in the workflow's text, so replacing it loses them; `docs/releases/v0.3.1.md` has the set to copy.
 
 **Run the platform matrix on the draft's files.** A published tag is never used again, so a bug found after publishing
 costs a version; a draft and its tag can still be deleted. Download the files with `gh release download vX.Y.Z` (drafts

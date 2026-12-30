@@ -659,6 +659,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-30 | PR-12 | The remote access guide shows how to add an engine in the desktop app; release texts carry the install, upgrade and uninstall commands |
 | 2026-12-29 | PR-11d | Model downloads are compared with the checksum Hugging Face publishes; the check existed but never saw one |
 | 2026-12-29 | PR-11c | Vision models never get a draft model, so image requests work next to `qwen3:0.6b:4bit`; a model is no longer its own draft |
 | 2026-12-29 | PR-11b | The desktop app names the engine in use on a button above the status row of the sidebar; its menu switches and manages engines |
