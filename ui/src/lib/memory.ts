@@ -48,11 +48,15 @@ export function memoryOf(
   now: SysStats | null,
 ): { gpu: Memory | null; system: Memory } {
   const { mem_total_mb: total, mem_used_mb: used } = now?.gpu ?? {};
-  const free = total != null && used != null ? Math.max(total - used, 0) / 1024 : null;
+  // `vram_gb` leaves out what is kept back for the driver, so it can be less than what is free.
+  const measured =
+    !hardware.unified_mem && total != null && used != null
+      ? { total: total / 1024, free: Math.max(total - used, 0) / 1024 }
+      : null;
   return {
     gpu:
       hardware.gpu_vendor && hardware.gpu_vendor !== 'none'
-        ? { total: hardware.vram_gb, free: hardware.unified_mem ? null : free }
+        ? (measured ?? { total: hardware.vram_gb, free: null })
         : null,
     system: { total: now?.mem_total_gb ?? hardware.total_ram_gb, free: now?.mem_avail_gb ?? null },
   };

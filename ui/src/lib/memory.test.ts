@@ -33,14 +33,17 @@ it('says why limits have no effect', () => {
 });
 
 describe('memoryOf', () => {
-  const machine = { gpu_vendor: 'nvidia', vram_gb: 16, total_ram_gb: 24, unified_mem: false } as HardwareProfile;
+  const machine = { gpu_vendor: 'nvidia', vram_gb: 15.5, total_ram_gb: 24, unified_mem: false } as HardwareProfile;
   const now = { mem_total_gb: 24, mem_avail_gb: 20, gpu: { mem_total_mb: 16384, mem_used_mb: 4096 } } as SysStats;
 
   it('tells what is there and what is free', () => {
     expect(memoryOf(machine, now)).toEqual({ gpu: { total: 16, free: 12 }, system: { total: 24, free: 20 } });
   });
   it('knows the size without live numbers', () => {
-    expect(memoryOf(machine, null)).toEqual({ gpu: { total: 16, free: null }, system: { total: 24, free: null } });
+    expect(memoryOf(machine, null)).toEqual({ gpu: { total: 15.5, free: null }, system: { total: 24, free: null } });
+  });
+  it('gives the shared memory of a Mac no free GPU part', () => {
+    expect(memoryOf({ ...machine, unified_mem: true }, now).gpu).toEqual({ total: 15.5, free: null });
   });
   it('has no GPU memory without a GPU', () => {
     expect(memoryOf({ ...machine, gpu_vendor: 'none' }, now).gpu).toBeNull();
