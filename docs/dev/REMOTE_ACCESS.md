@@ -12,6 +12,8 @@ yours alone, encrypts the way there. The rules behind it are in the [HTTP contra
 Without encryption, everyone on the network path can read the key and the chats. Do not forward port 11430 from the
 internet.
 
+Once the engine can be reached, [add it in the desktop app](#add-the-engine-in-the-desktop-app).
+
 All settings below go into `config.toml` (`~/.lmforge/config.toml`) on the daemon's machine and take effect after a
 restart. Create keys with `openssl rand -hex 32`.
 
@@ -132,6 +134,54 @@ public domain that points to the machine, leave the line out; Caddy then gets a 
 **What changes on the daemon's machine.** Programs there need a key now, as everyone else does. `lmforge` commands take
 it from `config.toml`; the desktop app asks for it once.
 
+## Add the engine in the desktop app
+
+First set up the engine's machine as in section 1, 2 or 3. For a network at home: `bind_address`, a key, a restart, and
+the open port. `lmforge status` there shows that it runs again:
+
+```bash
+lmforge service restart                    # or: lmforge stop && lmforge start
+```
+
+Then, in the desktop app on your own computer:
+
+<img src="../assets/remote-engine-menu.png" width="258" alt="The menu above the button under Select engine: This computer, gpu-box, and Manage engines…" />
+
+1. At the bottom of the sidebar, click the button under **Select engine**, then **Manage engines…**.
+2. Click **Add an engine…** and fill in the form:
+
+   | Field | Enter |
+   |---|---|
+   | Address | the IP address, such as `192.168.1.20`; the port is 11430 unless you add another. For a proxy, the whole address: `https://engine.home.arpa` |
+   | Name | what the app shows. Optional |
+   | Key | `admin_key` to manage the engine, `api_key` to run models only. If the engine has no `admin_key`, `api_key` does both. Empty if you only run models on a network the engine trusts |
+
+3. Click **Test connection**. It says whether the address works and what the key allows.
+4. Click **Save**, then **Use** beside the new engine. The app loads again and shows that engine's models, chats, logs and
+   settings. The label beside **Select engine** changes from *local* to *remote*.
+
+<img src="../assets/remote-engine-form.png" width="620" alt="The form Add an engine with address, name and key, and the result of a connection test" />
+
+What **Test connection** can say:
+
+| Answer | What to do |
+|---|---|
+| Works. … you can run models and manage the engine | nothing |
+| Works. … managing the engine takes its admin key | enter `admin_key` if you want to change settings or pull models from here |
+| Works. … you can run models without a key, but managing the engine takes one | the same, with `admin_key`, or `api_key` if there is no admin key |
+| It needs a key | enter `api_key` or `admin_key` from the `config.toml` on its machine |
+| It did not accept the key | compare the key with `config.toml`; after a change there, restart the engine |
+| Nothing answers at this address | see [When it does not work](#when-it-does-not-work) |
+| It does not know this host name | use the IP address, enter a key, or add the name to `allowed_hosts` |
+
+Good to know:
+
+- To go back, choose **This computer** in the same menu. The choice is kept when the app closes.
+- Starting, stopping and restarting work only for the engine on your own computer.
+- **Edit** changes the address, the name or the key; an empty key field keeps the saved key. **Remove** also deletes the
+  key from the key store.
+- Each computer has its own list. Browsers do not need it: open `http://192.168.1.20:11430/ui/`.
+
 ## Check it
 
 From another machine:
@@ -147,7 +197,7 @@ section 3.
 
 Then connect a client:
 
-- **Desktop app:** the engine button at the bottom of the sidebar, **Manage engines…**, **Add an engine…**, **Test connection**.
+- **Desktop app:** [add the engine](#add-the-engine-in-the-desktop-app).
 - **Browser:** `https://engine.home.arpa/ui/`. It asks for the key and forgets it after a reload.
 - **OpenAI clients:** base URL `https://engine.home.arpa/v1`, with `api_key` as the API key.
 
