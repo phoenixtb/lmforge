@@ -266,15 +266,16 @@ fn with_install_folders(
     std::env::join_paths(folders).unwrap_or_else(|_| path.to_owned())
 }
 
-/// Poll the daemon `/health` endpoint until reachability equals `want_up`.
+/// Poll the daemon `/health` endpoint until reachability equals `want_up`. Any
+/// answer counts: a daemon whose engine still starts, or failed, says 503.
 ///
 /// Lets callers wait for the daemon to come UP after a start, or go DOWN after a
 /// stop. Returns `true` once the desired state is observed, `false` on timeout.
-#[cfg(windows)]
-async fn wait_for_health(engine: &EngineClient, want_up: bool, timeout: Duration) -> bool {
+async fn wait_for_daemon(engine: &EngineClient, want_up: bool, timeout: Duration) -> bool {
     let deadline = std::time::Instant::now() + timeout;
     loop {
-        if engine.is_healthy(Duration::from_secs(2)).await == want_up {
+        let answer = engine.own_request(reqwest::Method::GET, "/health", Duration::from_secs(2));
+        if answer.await.is_ok() == want_up {
             return true;
         }
         if std::time::Instant::now() >= deadline {
@@ -293,7 +294,7 @@ async fn wait_for_health(engine: &EngineClient, want_up: bool, timeout: Duration
 /// `.output().await` blocks forever (the command logic already finished, but the
 /// handle is still held by the daemon that outlives it). Spawning with null
 /// stdio creates no pipe to leak; callers detect success by polling `/health`
-/// (see `wait_for_health`) rather than reading stdout.
+/// (see `wait_for_daemon`) rather than reading stdout.
 #[cfg(windows)]
 fn spawn_lmforge_detached(bin: &str, args: &[&str]) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
@@ -322,7 +323,7 @@ async fn start_engine(engine: Engine<'_>) -> Result<String, String> {
     #[cfg(windows)]
     {
         spawn_lmforge_detached(&lmforge_bin, &["start"])?;
-        return if wait_for_health(&engine, true, Duration::from_secs(60)).await {
+        return if wait_for_daemon(&engine, true, Duration::from_secs(60)).await {
             Ok("LMForge daemon started.".to_string())
         } else {
             Err(
@@ -370,9 +371,9 @@ async fn restart_engine(engine: Engine<'_>) -> Result<String, String> {
     {
         spawn_lmforge_detached(&lmforge_bin, &["stop"])?;
         // Confirm the old daemon released the port before starting a new one.
-        wait_for_health(&engine, false, Duration::from_secs(15)).await;
+        wait_for_daemon(&engine, false, Duration::from_secs(15)).await;
         spawn_lmforge_detached(&lmforge_bin, &["start"])?;
-        return if wait_for_health(&engine, true, Duration::from_secs(60)).await {
+        return if wait_for_daemon(&engine, true, Duration::from_secs(60)).await {
             Ok("LMForge daemon restarted.".to_string())
         } else {
             Err("Daemon did not become reachable within 60s after restart. Check %USERPROFILE%\\.lmforge\\logs.".to_string())
@@ -381,38 +382,33 @@ async fn restart_engine(engine: Engine<'_>) -> Result<String, String> {
 
     #[cfg(not(windows))]
     {
-        if is_service_installed(&lmforge_bin).await {
-            let output = lmforge_command(&lmforge_bin)
-                .args(["service", "restart"])
-                .output()
-                .await
-                .map_err(|e| format!("Failed to spawn lmforge: {e}"))?;
-            let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-            let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-            return if output.status.success() {
-                Ok(stdout)
-            } else {
-                Err(format!("{stdout}{stderr}"))
-            };
-        }
-
-        // Foreground mode: graceful stop + start.
-        let _ = lmforge_command(&lmforge_bin).arg("stop").output().await;
-        tokio::time::sleep(Duration::from_millis(1200)).await;
-
+        let args: &[&str] = if is_service_installed(&lmforge_bin).await {
+            &["service", "restart"]
+        } else {
+            // Foreground mode: graceful stop + start.
+            let _ = lmforge_command(&lmforge_bin).arg("stop").output().await;
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            &["start"]
+        };
         let output = lmforge_command(&lmforge_bin)
-            .arg("start")
+            .args(args)
             .output()
             .await
             .map_err(|e| format!("Failed to spawn lmforge: {e}"))?;
-
         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
         let stderr = String::from_utf8_lossy(&output.stderr).to_string();
 
-        if output.status.success() || stdout.contains("already running") {
+        if !output.status.success() && !stdout.contains("already running") {
+            return Err(format!("{stdout}{stderr}"));
+        }
+        // The command returns before the new daemon listens.
+        if wait_for_daemon(&engine, true, Duration::from_secs(60)).await {
             Ok(stdout)
         } else {
-            Err(format!("{stdout}{stderr}"))
+            Err(
+                "Daemon did not become reachable within 60s after restart. Check ~/.lmforge/logs."
+                    .to_string(),
+            )
         }
     }
 }
@@ -430,9 +426,9 @@ async fn restart_service(engine: Engine<'_>) -> Result<String, String> {
     #[cfg(windows)]
     {
         spawn_lmforge_detached(&lmforge_bin, &["service", "stop"])?;
-        wait_for_health(&engine, false, Duration::from_secs(15)).await;
+        wait_for_daemon(&engine, false, Duration::from_secs(15)).await;
         spawn_lmforge_detached(&lmforge_bin, &["service", "start"])?;
-        return if wait_for_health(&engine, true, Duration::from_secs(60)).await {
+        return if wait_for_daemon(&engine, true, Duration::from_secs(60)).await {
             Ok("LMForge service restarted.".to_string())
         } else {
             Err("Daemon did not become reachable within 60s after restart. Check %USERPROFILE%\\.lmforge\\logs.".to_string())
@@ -618,6 +614,21 @@ mod tests {
         let loading = response("503 Service Unavailable", "{}");
         let (seen, _) = tokio::join!(look(&client), answer(&listener, &loading));
         assert_eq!(seen, Seen::Unreachable);
+    }
+
+    #[tokio::test]
+    async fn waits_until_a_restarted_daemon_answers() {
+        let (listener, client) = engine().await;
+        let address = listener.local_addr().unwrap();
+        drop(listener); // the restart command is back, the daemon does not listen yet
+        let up = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+            answer(&listener, &response("503 Service Unavailable", "{}")).await;
+        };
+        let wait = wait_for_daemon(&client, true, Duration::from_secs(30));
+        assert!(tokio::join!(wait, up).0);
+        assert!(!wait_for_daemon(&client, true, Duration::ZERO).await);
     }
 
     #[tokio::test]
