@@ -89,6 +89,8 @@ pub struct AppState {
     /// relocated (config/env/CLI) — e.g. a shared virtio-fs volume. Captured at
     /// daemon start; changing it via the config API requires a restart.
     pub models_dir: std::path::PathBuf,
+    /// Memory limits the engine works with. Captured at daemon start too.
+    pub memory_limits: crate::hardware::vram::MemoryLimits,
     /// Whether the daemon has these keys; `auth` holds the keys themselves.
     pub api_key_set: bool,
     pub admin_key_set: bool,

@@ -12,6 +12,7 @@
   import { dragOnEmpty } from '$lib/drag';
   import { toast } from '$lib/stores/toasts';
   import { statusStore } from '$lib/stores/status';
+  import MemoryLimits from '$lib/components/MemoryLimits.svelte';
   import {
     getEngines, getConfig, postConfig, applyStorage,
     getHealth, getHardware,
@@ -30,7 +31,7 @@
 
   /** Folder picker, service status and restart work for the engine on this computer, in the desktop app. */
   const thisComputer = managesThisComputer();
-  let configLoaded = false;
+  let configLoaded = $state(false);
 
   // ── Storage change flow ──────────────────────────────────────────────────────
   // Only models_dir is relocatable at runtime; data_dir is fixed at install time.
@@ -246,6 +247,7 @@
   type SettingSection = { id: string; label: string; icon: string };
   const SECTIONS: SettingSection[] = [
     { id: 'storage', label: 'Storage',       icon: '💾' },
+    { id: 'memory',  label: 'Memory',         icon: '🧠' },
     { id: 'catalog', label: 'Catalog',        icon: '📂' },
     { id: 'engine',  label: 'Engine',         icon: '⚙' },
     { id: 'daemon',  label: 'Daemon',         icon: '⚡' },
@@ -350,7 +352,7 @@
           {#if restartNeeded && !showRestartModal}
             <div class="alert alert--warn restart-banner">
               <span class="restart-banner-text">
-                Storage location changed. Restart the daemon to activate the new directories.
+                A saved change starts to work after a restart of the daemon.
               </span>
               <button class="btn btn--primary btn--sm" onclick={() => showRestartModal = true}>
                 Restart…
@@ -498,8 +500,7 @@
             <div class="modal">
               <h3 class="modal-title">Restart required</h3>
               <p class="modal-body">
-                Storage directories have been updated. A daemon restart is required to activate the new paths.
-                Until restarted, the daemon continues using the old directories.
+                A saved change starts to work after a restart of the daemon. Until then, it uses the old settings.
                 {#if modelsAction === 'repull'}
                   After restarting, your models re-download in the background — a progress banner tracks
                   them and the app stays usable while they download.
@@ -527,6 +528,16 @@
             </div>
           </div>
         {/if}
+
+      {:else if activeSection === 'memory' && configLoaded}
+        <MemoryLimits
+          config={cfg}
+          engineId={activeEngineId}
+          {restartNeeded}
+          restarting={restartingDaemon}
+          onrestart={doRestartDaemon}
+          onsaved={(saved, restart) => { cfg = saved; restartNeeded = restart; }}
+        />
 
       {:else if activeSection === 'catalog'}
         <!-- ── Catalog ── -->

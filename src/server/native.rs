@@ -951,17 +951,26 @@ pub async fn model_delete(
         .unwrap()
 }
 
+/// Whether `config` has settings that the daemon read at its start and that have
+/// changed since: the models directory and the memory limits.
+fn restart_required(state: &AppState, config: &crate::config::LmForgeConfig) -> bool {
+    config.models_dir() != state.models_dir
+        || config
+            .resources
+            .memory_limits()
+            .is_ok_and(|limits| limits != state.memory_limits)
+}
+
 /// `GET /lf/config` — Get the current LMForge config
 ///
 /// Keys are never returned: `api_key` and `admin_key` are always null, and
 /// `api_key_set` and `admin_key_set` tell whether the daemon has them (from the
 /// file or the environment).
 ///
-/// Injects `restart_required: true` when the saved config's storage dirs differ
-/// from the live AppState dirs (i.e. a UI change is pending a restart).
+/// Injects `restart_required: true` when a saved change waits for a restart.
 pub async fn config_get(State(state): State<AppState>) -> impl IntoResponse {
     let config = state.config.read().await;
-    let restart_required = config.models_dir() != state.models_dir;
+    let restart_required = restart_required(&state, &config);
 
     let mut val: serde_json::Value =
         serde_json::to_value(&*config).unwrap_or(serde_json::Value::Object(Default::default()));
@@ -1077,29 +1086,22 @@ pub async fn config_update(
         }
     }
 
-    // Storage dirs (data_dir / models_dir) are captured into AppState at daemon
-    // start, so a change only takes effect after a restart. We still create +
-    // validate the new directory eagerly here so the user gets immediate
-    // feedback (and a ready mount point) rather than a failed pull post-restart.
-    let restart_required = {
-        let cfg = state.config.read().await;
-        let new_models_dir = cfg.models_dir();
-        let mut changed = false;
-        if new_models_dir != state.models_dir {
-            changed = true;
-            if let Err(e) = ensure_writable_dir(&new_models_dir) {
-                return Response::builder()
-                    .status(StatusCode::BAD_REQUEST)
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(format!(
-                        r#"{{"error":"models_dir not usable: {}"}}"#,
-                        e.to_string().replace('"', "'")
-                    )))
-                    .unwrap();
-            }
-        }
-        changed
-    };
+    // The new models_dir is used after a restart. Create and check it now, so that
+    // the user learns of a problem here and not from a failed pull later.
+    let new_models_dir = req.models_dir();
+    if new_models_dir != state.models_dir
+        && let Err(e) = ensure_writable_dir(&new_models_dir)
+    {
+        return Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(format!(
+                r#"{{"error":"models_dir not usable: {}"}}"#,
+                e.to_string().replace('"', "'")
+            )))
+            .unwrap();
+    }
+    let restart_required = restart_required(&state, &req);
 
     // If catalogs_dir changed, create the new directory and seed it with the bundled catalogs
     // so the user gets a ready-to-customise starting point without running lmforge init.

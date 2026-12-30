@@ -288,6 +288,7 @@ pub async fn run(
         adapter: shared_adapter,
         data_dir: data_dir.clone(),
         models_dir: models_dir.clone(),
+        memory_limits: limits,
         api_key_set: keys.has_api_key(),
         admin_key_set: keys.has_admin_key(),
         bind_address: bind_addr.clone(),

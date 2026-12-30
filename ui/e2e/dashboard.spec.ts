@@ -54,6 +54,37 @@ test('saving a setting writes it to the config file', async ({ page }) => {
   expect(problems).toEqual([]);
 });
 
+test('a memory limit is saved, waits for a restart, and can be removed', async ({ page }) => {
+  test.skip(process.platform === 'darwin', 'oMLX manages its memory itself');
+  const problems = await watch(page, DAEMONS.local.url);
+  await page.goto('/ui/settings');
+  await page.locator('.snav-item', { hasText: 'Memory' }).click();
+  const field = page.getByLabel('System memory limit');
+  const save = page.getByRole('button', { name: 'Save' });
+  const waits = page.getByText('starts to work after a restart');
+  await expect(page.getByText(/GB installed, .* GB free now/).last()).toBeVisible();
+
+  await field.fill('0');
+  await expect(save).toBeDisabled();
+  await field.fill('6.5');
+  await save.click();
+  await expect(waits).toBeVisible();
+  expect(readFileSync(configFile('local'), 'utf8')).toContain('max_system_memory_gb = 6.5');
+
+  await page.reload();
+  await page.locator('.snav-item', { hasText: 'Memory' }).click();
+  await expect(field).toHaveValue('6.5');
+  await expect(waits).toBeVisible();
+  const { violations } = await new AxeBuilder({ page }).include('.settings-content').analyze();
+  expect(violations.filter((v) => v.impact === 'serious' || v.impact === 'critical')).toEqual([]);
+
+  await field.fill('');
+  await save.click();
+  await expect(waits).toBeHidden();
+  expect(readFileSync(configFile('local'), 'utf8')).not.toContain('max_system_memory_gb');
+  expect(problems).toEqual([]);
+});
+
 test('no page adds a serious accessibility violation', async ({ page }) => {
   await watch(page, DAEMONS.local.url);
   const found = new Set<string>();

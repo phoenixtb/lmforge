@@ -105,6 +105,7 @@ fn make_state(
         adapter: Arc::new(EngineAdapterInstance::Llamacpp(LlamacppAdapter::default())),
         data_dir,
         models_dir,
+        memory_limits: Default::default(),
         api_key_set: false,
         admin_key_set: false,
         bind_address: "127.0.0.1".to_string(),
