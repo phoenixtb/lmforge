@@ -526,9 +526,9 @@
   .svf { height: 100%; border-radius: 99px; transition: width 400ms; }
   .ib  { font-size: 9.5px; color: var(--text-3); padding: 1px 5px; background: rgba(255,255,255,0.05); border-radius: 3px; flex-shrink: 0; transition: opacity 300ms; }
   .ab  { font-size: 9.5px; color: var(--success); padding: 1px 5px; background: var(--success-dim); border-radius: 3px; flex-shrink: 0; transition: opacity 300ms; }
-  .cap-row { margin-top: auto; display: flex; align-items: center; gap: 10px; padding-top: 10px; border-top: 1px solid var(--divider); flex-shrink: 0; }
+  .cap-row { margin-top: auto; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 10px; padding-top: 10px; border-top: 1px solid var(--divider); flex-shrink: 0; }
   .cap-lbl   { font-size: 10.5px; color: var(--text-3); flex-shrink: 0; }
-  .cap-track { display: flex; flex: 1; height: 4px; background: rgba(255,255,255,0.07); border-radius: 99px; overflow: hidden; }
+  .cap-track { order: 1; display: flex; width: 100%; height: 4px; background: rgba(255,255,255,0.07); border-radius: 99px; overflow: hidden; }
   .cap-fill  { height: 100%; border-radius: 99px; transition: width 600ms; }
   .cap-fill--others { background: var(--text-3); }
   .cap-nums  { font-size: 10.5px; color: var(--text-2); flex-shrink: 0; }
