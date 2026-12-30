@@ -665,6 +665,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-30 | PR-15 | v0.3.2 release notes |
 | 2026-12-30 | PR-14 | `/lf/status` and the Overview show the measured GPU memory of a loaded model, not the plan; the Overview counts other programs; Settings → Memory says what a limit leaves for them |
 | 2026-12-30 | PR-13 | Memory limits can be set under Settings → Memory, in the app and at `/ui`; `/lf/config` reports that a changed limit waits for a restart |
 | 2026-12-30 | PR-12 | The remote access guide shows how to add an engine in the desktop app; release texts carry the install, upgrade and uninstall commands |
