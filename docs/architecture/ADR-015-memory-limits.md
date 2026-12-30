@@ -34,6 +34,12 @@ Alternatives considered:
 
 - **Keep `max_gpu_memory_fraction`.** Its default of 0.75 stands in config files saved by the UI. Applying it now would
   shrink those installations without anyone asking. Rejected.
+- **A second setting for memory to keep free.** "Keep 4 GB for other programs" on a card of 16 GB is the limit of 12 GB: in
+  both cases LMForge gets the smaller of what is free and 12 GB less its own models. The settings page says what a limit
+  leaves instead. Rejected.
+- **A setting for the context length**, as a default or per model. The context is the only part of a loaded model whose
+  size can be chosen, but a wrong value makes a model fail in ways that do not point to the setting. The engine keeps
+  choosing it. Rejected.
 - **Disk limits.** No request for them, and a download can fail for lack of space in any case. Rejected until needed.
 
 ## Consequences

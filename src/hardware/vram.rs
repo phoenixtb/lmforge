@@ -129,6 +129,14 @@ pub fn host_ram_share_gb(footprint_gb: f32, ngl: u32) -> f32 {
     }
 }
 
+/// `measured_gb`, what free GPU memory fell by during a load, if it can be what
+/// the model takes. It is not when it is less than the weights on the GPU: then
+/// another program gave memory back meanwhile, or the probe has no live figure.
+pub fn plausible_gpu_gb(measured_gb: f32, weights_gb: f32, ngl: u32) -> Option<f32> {
+    let weights_on_gpu = weights_gb - host_ram_share_gb(weights_gb, ngl);
+    (measured_gb > 0.0 && measured_gb >= weights_on_gpu).then_some(measured_gb)
+}
+
 // NOTE on Windows/WDDM: no static VRAM reserve is applied here. WDDM pages
 // GPU allocations into shared system RAM based on its own heuristics — the
 // 2026-07-06 spill incident happened while nvidia-smi still reported ample
@@ -605,6 +613,16 @@ mod tests {
     fn host_ram_share_never_negative() {
         assert_eq!(host_ram_share_gb(-5.0, 0), 0.0);
         assert_eq!(host_ram_share_gb(-5.0, 50), 0.0);
+    }
+
+    #[test]
+    fn a_measured_size_below_the_weights_on_the_gpu_is_not_believed() {
+        assert_eq!(plausible_gpu_gb(8.4, 2.4, 99), Some(8.4));
+        assert_eq!(plausible_gpu_gb(1.0, 2.4, 99), None);
+        assert_eq!(plausible_gpu_gb(-1.0, 2.4, 99), None);
+        // Half of the layers are on the GPU, so half of the weights is enough.
+        assert_eq!(plausible_gpu_gb(1.5, 2.4, 49), Some(1.5));
+        assert_eq!(plausible_gpu_gb(0.0, 2.4, 0), None, "nothing measured");
     }
 
     // --- quant_tier tests (GPU path: vram > 0) ---

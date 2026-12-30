@@ -85,6 +85,29 @@ test('a memory limit is saved, waits for a restart, and can be removed', async (
   expect(problems).toEqual([]);
 });
 
+test('the overview tells what models and other programs take of the GPU memory', async ({ page }) => {
+  const problems = await watch(page, DAEMONS.local.url);
+  const change = (path: string, change: (answer: any) => void) =>
+    page.route(`**${path}`, async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      change(json);
+      await route.fulfill({ response, json });
+    });
+  const slot = { model_id: 'qwen3:4b:4bit', port: 11431, status: 'ready', idle_secs: 0, vram_est_gb: 8.4, ngl: 99 };
+  await page.route('**/lf/status/stream', async (route) => {
+    const status = await (await page.request.get(`${DAEMONS.local.url}/lf/status`)).json();
+    status.running_models = [slot];
+    await route.fulfill({ contentType: 'text/event-stream', body: `data: ${JSON.stringify(status)}\n\n` });
+  });
+  await change('/lf/hardware', (h) => Object.assign(h, { gpu_vendor: 'nvidia', vram_gb: 15.5, unified_mem: false }));
+  await change('/lf/sysinfo', (s) => Object.assign(s.gpu, { mem_total_mb: 16384, mem_used_mb: 10752 }));
+
+  await page.goto('/ui/');
+  await expect(page.locator('.cap-nums')).toHaveText('models 8.4 · other programs 2.1 · 5.5 of 16.0 GB free');
+  expect(problems).toEqual([]);
+});
+
 test('no page adds a serious accessibility violation', async ({ page }) => {
   await watch(page, DAEMONS.local.url);
   const found = new Set<string>();

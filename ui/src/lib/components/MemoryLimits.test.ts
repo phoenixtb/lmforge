@@ -66,6 +66,21 @@ it('says when a limit is larger than the memory', async () => {
   expect(screen.getByText(/limit changes nothing/)).toBeInTheDocument();
 });
 
+it('says what a limit leaves for other programs', async () => {
+  show();
+  await screen.findByText('16.0 GB installed.');
+  await user.type(await gpu(), '11.5');
+  expect(screen.getByText('Leaves at least 4.5 GB for other programs.')).toBeInTheDocument();
+});
+
+it('does not say so for the one memory of a Mac', async () => {
+  vi.mocked(api.getHardware).mockResolvedValue({ gpu_vendor: 'apple', vram_gb: 18, total_ram_gb: 24, unified_mem: true } as api.HardwareProfile);
+  show();
+  await screen.findByText('18.0 GB installed.');
+  await user.type(await gpu(), '10');
+  expect(screen.queryByText(/for other programs\.$/, { selector: '.note' })).toBeNull();
+});
+
 it('has no GPU field without a GPU', async () => {
   vi.mocked(api.getHardware).mockResolvedValue({ gpu_vendor: 'none', vram_gb: 0, total_ram_gb: 8, unified_mem: false } as api.HardwareProfile);
   show();

@@ -82,6 +82,8 @@
         Enter a number above 0, or nothing for no limit.
       {:else if limit !== null && what && limit >= what.total}
         This machine has no more than that, so the limit changes nothing.
+      {:else if limit !== null && what && !unified}
+        Leaves at least {(what.total - limit).toFixed(1)} GB for other programs.
       {/if}
     </p>
   </div>

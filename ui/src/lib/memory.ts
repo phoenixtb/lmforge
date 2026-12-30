@@ -1,6 +1,6 @@
 /** Memory limits of the engine: `[resources]` in its config (ADR-015). */
 
-import type { HardwareProfile, LfConfig, SysStats } from '$lib/api';
+import type { HardwareProfile, LfConfig, ModelSlot, SysStats } from '$lib/api';
 
 export type Limits = { gpu: number | null; system: number | null };
 
@@ -60,4 +60,23 @@ export function memoryOf(
         : null,
     system: { total: now?.mem_total_gb ?? hardware.total_ram_gb, free: now?.mem_avail_gb ?? null },
   };
+}
+
+export type GpuUse = {
+  total: number;
+  models: number;
+  /** Null where the machine does not tell what other programs use. */
+  others: number | null;
+  free: number;
+};
+
+/** Who uses the GPU memory, in GB. Null without a GPU. */
+export function gpuUse(slots: ModelSlot[], hardware: HardwareProfile | null, now: SysStats | null): GpuUse | null {
+  const gpu = hardware && memoryOf(hardware, now).gpu;
+  if (!gpu) return null;
+  const { total, free } = gpu;
+  const models = slots.reduce((sum, slot) => sum + (slot.vram_est_gb ?? 0), 0);
+  return free === null
+    ? { total, models, others: null, free: Math.max(total - models, 0) }
+    : { total, models, others: Math.max(total - free - models, 0), free };
 }

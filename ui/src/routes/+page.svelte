@@ -7,6 +7,7 @@
   import { sysInfoStore } from '$lib/stores/sysinfo';
   import { metricsStore, startMetricsPolling, stopMetricsPolling } from '$lib/stores/metrics';
   import { fmtUptime } from '$lib/api';
+  import { gpuUse } from '$lib/memory';
   import { dragOnEmpty } from '$lib/drag';
   import LoadErrorBanner from '$lib/components/LoadErrorBanner.svelte';
 
@@ -70,11 +71,13 @@
   $: failedLoads = Object.values(mx.model_loads).reduce((acc, s) => acc + s.failure, 0);
   $: uptimeStr = clientUptime > 0 ? fmtSecs(clientUptime) : '—';
 
-  // ── Model VRAM (slot estimates only) ─────────────────────────────────────────
-  $: modelVramGb  = slots.reduce((s, m) => s + (m.vram_est_gb ?? 0), 0);
-  $: vramTotalGb  = hw?.vram_gb ?? 0;
-  $: modelVramPct = vramTotalGb > 0 ? Math.min(100, (modelVramGb / vramTotalGb) * 100) : 0;
-  $: vramBarColor = modelVramPct > 80 ? 'var(--danger)' : modelVramPct > 55 ? 'var(--warn)' : 'var(--accent)';
+  // ── GPU memory: models, other programs, free ─────────────────────────────────
+  $: vram         = gpuUse(slots, hw, sys);
+  $: vramTotalGb  = vram?.total ?? 0;
+  $: modelVramPct = vram ? Math.min(100, (vram.models / vram.total) * 100) : 0;
+  $: otherVramPct = vram ? Math.min(100 - modelVramPct, ((vram.others ?? 0) / vram.total) * 100) : 0;
+  $: usedVramPct  = modelVramPct + otherVramPct;
+  $: vramBarColor = usedVramPct > 80 ? 'var(--danger)' : usedVramPct > 55 ? 'var(--warn)' : 'var(--accent)';
 
   // ── System memory (real, all-process) ────────────────────────────────────────
   $: memUsedGb  = sys?.mem_used_gb  ?? 0;
@@ -208,10 +211,10 @@
             <h2>Model Processes</h2>
             {#if $isOnline}<span class="ps">{slots.length} active · {engine} v{version}</span>{/if}
           </div>
-          {#if $isOnline && slots.length > 0}
+          {#if $isOnline && slots.length > 0 && vram}
             <div class="panel-hd-r">
               <span class="mini-bar"><span class="mini-bar-fill" style="width:{modelVramPct}%;background:{vramBarColor}"></span></span>
-              <span class="ps mono">{modelVramGb.toFixed(2)} / {vramTotalGb.toFixed(0)} GB</span>
+              <span class="ps mono">{vram.models.toFixed(2)} / {vram.total.toFixed(0)} GB</span>
             </div>
           {/if}
         </header>
@@ -255,11 +258,18 @@
               </div>
             {/each}
           </div>
-          <div class="cap-row">
-            <span class="cap-lbl">VRAM committed</span>
-            <div class="cap-track"><div class="cap-fill" style="width:{modelVramPct}%;background:{vramBarColor}"></div></div>
-            <span class="cap-nums mono">{modelVramGb.toFixed(2)} / {vramTotalGb.toFixed(1)} GB · {(vramTotalGb-modelVramGb).toFixed(1)} GB free</span>
-          </div>
+          {#if vram}
+            <div class="cap-row">
+              <span class="cap-lbl">GPU memory</span>
+              <div class="cap-track">
+                <div class="cap-fill" style="width:{modelVramPct}%;background:{vramBarColor}"></div>
+                <div class="cap-fill cap-fill--others" style="width:{otherVramPct}%"></div>
+              </div>
+              <span class="cap-nums mono">
+                models {vram.models.toFixed(1)}{#if vram.others !== null}{' · '}other programs {vram.others.toFixed(1)}{/if} · {vram.free.toFixed(1)} of {vram.total.toFixed(1)} GB free
+              </span>
+            </div>
+          {/if}
         {/if}
       </section>
 
@@ -429,7 +439,7 @@
               <!-- Fallback to size estimate if proc scan hasn't matched yet -->
               <div class="hwc-row hwc-row--sub">
                 <span class="hw-k">↳ models est. ({hw?.unified_mem ? 'unified' : 'VRAM'})</span>
-                <span class="hw-v mono">{modelVramGb.toFixed(2)} GB <span style="opacity:0.5;font-size:9.5px">(size estimate)</span></span>
+                <span class="hw-v mono">{slots.reduce((sum, slot) => sum + slot.vram_est_gb, 0).toFixed(2)} GB <span style="opacity:0.5;font-size:9.5px">(size estimate)</span></span>
               </div>
             {/if}
           </div>
@@ -518,8 +528,9 @@
   .ab  { font-size: 9.5px; color: var(--success); padding: 1px 5px; background: var(--success-dim); border-radius: 3px; flex-shrink: 0; transition: opacity 300ms; }
   .cap-row { margin-top: auto; display: flex; align-items: center; gap: 10px; padding-top: 10px; border-top: 1px solid var(--divider); flex-shrink: 0; }
   .cap-lbl   { font-size: 10.5px; color: var(--text-3); flex-shrink: 0; }
-  .cap-track { flex: 1; height: 4px; background: rgba(255,255,255,0.07); border-radius: 99px; overflow: hidden; }
+  .cap-track { display: flex; flex: 1; height: 4px; background: rgba(255,255,255,0.07); border-radius: 99px; overflow: hidden; }
   .cap-fill  { height: 100%; border-radius: 99px; transition: width 600ms; }
+  .cap-fill--others { background: var(--text-3); }
   .cap-nums  { font-size: 10.5px; color: var(--text-2); flex-shrink: 0; }
 
   /* ── Hardware resource cards ─────────────────────────────────────────────── */
