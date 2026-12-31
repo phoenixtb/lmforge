@@ -44,9 +44,9 @@ pub async fn download_model(
         debug!("HF token found in environment — will authenticate download requests");
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(1800)) // 30 min max per file
-        .build()?;
+    let client = crate::util::net::internet_client(
+        reqwest::Client::builder().timeout(std::time::Duration::from_secs(1800)), // 30 min max per file
+    )?;
 
     let mut total_bytes: u64 = 0;
 
@@ -157,10 +157,11 @@ pub async fn download_model(
 /// follows redirects never sees it. A redirect on the same host (a renamed
 /// repo) comes first; further ones are not followed, the token is not theirs.
 async fn published_sha256(url: &str, hf_token: Option<&str>) -> Result<Option<String>> {
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(30))
-        .build()?;
+    let client = crate::util::net::internet_client(
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(30)),
+    )?;
     let mut url = reqwest::Url::parse(url)?;
     for _ in 0..5 {
         let mut request = client.head(url.clone());

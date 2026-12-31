@@ -76,12 +76,15 @@ fn teardown_env() {
 /// are initialised to match the live dirs (as they would be on a real daemon
 /// whose `config.toml` pins these paths), so an "unchanged" dir resolves back
 /// to the same path. Reset-to-default is then driven by the request flags.
-/// The returned `mpsc::Receiver` keeps the `UnloadAll` command channel open.
-fn make_state(
-    data_dir: PathBuf,
-    models_dir: PathBuf,
-) -> (AppState, mpsc::Receiver<ManagerCommand>) {
-    let (cmd_tx, cmd_rx) = mpsc::channel(16);
+fn make_state(data_dir: PathBuf, models_dir: PathBuf) -> AppState {
+    let (cmd_tx, mut cmd_rx) = mpsc::channel(16);
+    tokio::spawn(async move {
+        while let Some(command) = cmd_rx.recv().await {
+            if let ManagerCommand::UnloadAll(done) = command {
+                let _ = done.send(());
+            }
+        }
+    });
     let (status_tx, _status_rx) = broadcast::channel(16);
 
     let engine_state = EngineState {
@@ -98,7 +101,7 @@ fn make_state(
     config.data_dir = Some(data_dir.to_string_lossy().to_string());
     config.models_dir = Some(models_dir.to_string_lossy().to_string());
 
-    let state = AppState {
+    AppState {
         engine_state: Arc::new(RwLock::new(engine_state)),
         engine_config: EngineConfig::default(),
         residency_kind: lmforge::engine::ResidencyKind::ProcessPool,
@@ -116,9 +119,7 @@ fn make_state(
         active_pull: Arc::new(RwLock::new(None)),
         migration_status: Arc::new(RwLock::new(None)),
         migration_cancel: Arc::new(AtomicBool::new(false)),
-    };
-
-    (state, cmd_rx)
+    }
 }
 
 /// Invoke the handler and decode the `(status, json)` response.
@@ -171,7 +172,7 @@ async fn noop_when_nothing_changes() {
 
     let data = root.path().join("data");
     let models = root.path().join("models");
-    let (state, _rx) = make_state(data.clone(), models.clone());
+    let state = make_state(data.clone(), models.clone());
 
     // No dirs supplied and no reset → nothing changed. This is a no-op, not an
     // error: the handler returns 200 with status "unchanged" + restart_required
@@ -198,7 +199,7 @@ async fn rejects_overlapping_models_dir() {
     let models = root.path().join("models");
     std::fs::create_dir_all(&models).unwrap();
     let nested = models.join("inner");
-    let (state, _rx) = make_state(data, models);
+    let state = make_state(data, models);
 
     let (status, json) = call(
         state,
@@ -226,7 +227,7 @@ async fn rejects_unwritable_target() {
     let blocker = root.path().join("blocker");
     std::fs::write(&blocker, b"x").unwrap();
     let bad_target = blocker.join("subdir");
-    let (state, _rx) = make_state(data, models);
+    let state = make_state(data, models);
 
     let (status, json) = call(
         state,
@@ -250,7 +251,7 @@ async fn rejects_when_pull_in_flight() {
     let data = root.path().join("data");
     let models = root.path().join("models");
     let new_models = root.path().join("new-models");
-    let (state, _rx) = make_state(data, models);
+    let state = make_state(data, models);
     state
         .pull_in_flight
         .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -276,7 +277,7 @@ async fn adopt_writes_scan_manifest_and_persists_config() {
     let old_models = root.path().join("models");
     let new_models = root.path().join("shared-weights");
     seed_index(&data, &old_models, &[("llama3:8b", Some("meta/llama3"))]);
-    let (state, _rx) = make_state(data, old_models.clone());
+    let state = make_state(data, old_models.clone());
 
     let (status, json) = call(
         state.clone(),
@@ -317,7 +318,7 @@ async fn delete_removes_old_files_and_clears_index() {
     seed_index(&data, &old_models, &[("llama3:8b", Some("meta/llama3"))]);
     let old_model_dir = old_models.join("llama3-8b");
     assert!(old_model_dir.exists());
-    let (state, _rx) = make_state(data.clone(), old_models.clone());
+    let state = make_state(data.clone(), old_models.clone());
 
     let (status, _json) = call(
         state,
@@ -346,7 +347,7 @@ async fn repull_returns_422_for_models_without_hf_repo() {
     let new_models = root.path().join("new-models");
     // One model has no hf_repo → cannot be re-downloaded.
     seed_index(&data, &old_models, &[("local-only", None)]);
-    let (state, _rx) = make_state(data, old_models.clone());
+    let state = make_state(data, old_models.clone());
 
     let (status, json) = call(
         state,
@@ -376,7 +377,7 @@ async fn repull_with_ack_queues_repullable_and_drops_rest() {
         &old_models,
         &[("has-repo", Some("org/has-repo")), ("local-only", None)],
     );
-    let (state, _rx) = make_state(data, old_models.clone());
+    let state = make_state(data, old_models.clone());
 
     let (status, json) = call(
         state,
@@ -415,7 +416,7 @@ async fn reset_models_dir_persists_none_and_resolves_default() {
     let custom_models = root.path().join("custom-weights");
     let data = root.path().join("data");
     std::fs::create_dir_all(&custom_models).unwrap();
-    let (state, _rx) = make_state(data.clone(), custom_models.clone());
+    let state = make_state(data.clone(), custom_models.clone());
 
     let (status, json) = call(
         state.clone(),
@@ -442,4 +443,29 @@ async fn reset_models_dir_persists_none_and_resolves_default() {
     );
 
     teardown_env();
+}
+
+#[tokio::test]
+async fn models_stay_when_their_engine_does_not_stop() {
+    let root = tempfile::tempdir().unwrap();
+    let (data, old_models) = (root.path().join("data"), root.path().join("models"));
+    std::fs::create_dir_all(&data).unwrap();
+    let model = old_models.join("qwen3");
+    std::fs::create_dir_all(&model).unwrap();
+    std::fs::write(model.join("w.gguf"), b"weights").unwrap();
+
+    let mut state = make_state(data, old_models);
+    // A manager that ends without an answer.
+    let (commands, receiver) = mpsc::channel(1);
+    drop(receiver);
+    state.command_tx = commands;
+
+    let new_models = root.path().join("new");
+    let (status, body) = call(
+        state,
+        serde_json::json!({ "models_dir": new_models, "models_action": "delete" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert!(model.join("w.gguf").exists());
 }

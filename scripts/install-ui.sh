@@ -231,7 +231,8 @@ fi
 info "Core $CORE_VER >= $MIN_CORE_VERSION (compatible)"
 
 # Check daemon is running (it should be — installed by install-core.sh)
-if curl -sf --max-time 3 http://127.0.0.1:11430/health >/dev/null 2>&1; then
+DAEMON_URL=$(lmforge service status 2>/dev/null | grep -oE 'https?://[^ )]+' | head -1) || true
+if curl -sf --max-time 3 "${DAEMON_URL:-http://127.0.0.1:11430}/health" >/dev/null 2>&1; then
     info "Daemon is running"
 else
     warn "Daemon not currently running. Starting it now..."
@@ -480,6 +481,8 @@ install_linux_native_pkg() {
         rpm)
             if command -v dnf &>/dev/null; then
                 $SUDO dnf install -y "$f"
+                # A rebuilt package has the version of the installed one: dnf skips it.
+                if [[ -n "${LMFORGE_UI_LOCAL:-}" ]]; then $SUDO dnf reinstall -y "$f"; fi
             elif command -v zypper &>/dev/null; then
                 $SUDO zypper --non-interactive install --allow-unsigned-rpm "$f"
             else
@@ -489,8 +492,12 @@ install_linux_native_pkg() {
             fi ;;
         deb)
             if command -v apt-get &>/dev/null; then
-                # apt-get install on a local .deb resolves declared deps.
-                $SUDO apt-get install -y "$f" \
+                # apt-get install on a local .deb resolves declared deps. Its list of
+                # packages may name versions that the mirror no longer has (404).
+                # --reinstall: a rebuilt package has the version of the installed one.
+                $SUDO apt-get install -y --reinstall "$f" \
+                    || { warn "Refreshing the package list and trying again..."
+                         $SUDO apt-get update && $SUDO apt-get install -y --reinstall "$f"; } \
                     || { $SUDO dpkg -i "$f" || true; $SUDO apt-get -f install -y; }
             else
                 $SUDO dpkg -i "$f" || true

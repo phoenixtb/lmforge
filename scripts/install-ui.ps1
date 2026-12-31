@@ -107,9 +107,23 @@ Update: irm https://github.com/$Repo/releases/latest/download/install-core.ps1 |
 }
 Info "Core $CoreVer >= $MinCoreVersion (compatible)"
 
+# Where the daemon answers: another port or address may be configured. An older
+# binary does not say, and then it is the default.
+function Get-LmforgeUrl {
+    param([string]$Binary)
+    # Windows PowerShell takes a line on stderr, such as a log line, for an error.
+    $ErrorActionPreference = "Continue"
+    try {
+        $match = [regex]::Match("$(& $Binary service status 2>$null)", 'https?://[^\s)]+')
+        if ($match.Success) { return $match.Value }
+    } catch {}
+    return "http://127.0.0.1:11430"
+}
+
+$DaemonUrl = Get-LmforgeUrl $CoreBin
 # Check daemon is running (should be - installed by install-core.ps1 / install.ps1)
 try {
-    Invoke-WebRequest -Uri "http://127.0.0.1:11430/health" -UseBasicParsing -TimeoutSec 3 | Out-Null
+    Invoke-WebRequest -Uri "$DaemonUrl/health" -UseBasicParsing -TimeoutSec 3 | Out-Null
     Info "Daemon is running"
 } catch {
     Warn "Daemon not currently running. Starting it now..."
@@ -200,7 +214,7 @@ Write-Host ""
 Write-Host "  App:     $AppExe" -ForegroundColor White
 Write-Host "  Start:   Start-Process `"$AppExe`"" -ForegroundColor White
 Write-Host ""
-Write-Host "  The UI connects to the daemon at http://127.0.0.1:11430" -ForegroundColor White
+Write-Host "  The UI connects to the daemon at $DaemonUrl" -ForegroundColor White
 Write-Host "  Closing the UI window does NOT stop the daemon or your models." -ForegroundColor White
 Write-Host ""
 Write-Host "  Uninstall UI only:" -ForegroundColor White

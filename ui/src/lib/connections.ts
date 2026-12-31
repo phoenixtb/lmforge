@@ -21,7 +21,7 @@ export interface Overview {
 
 /** What an address and a key are good for. */
 export type Probe =
-  | { result: 'unreachable' | 'certificate_refused'; reason: string }
+  | { result: 'unreachable' | 'certificate_refused' | 'no_certificate_for_name'; reason: string }
   | { result: 'engine_behind_proxy_down' }
   | { result: 'not_lmforge' | 'host_not_allowed' | 'key_needed' | 'key_refused' }
   | { result: 'works_without_key' | 'runs_models' | 'manages'; version: string }
@@ -91,6 +91,8 @@ export function describeProbe(probe: Probe, appVersion = ''): { ok: boolean; tex
       return fails('Something answers at this address, but it is not an LMForge engine.');
     case 'certificate_refused':
       return fails(`Something answers at this address, but this computer does not trust its certificate. Install the certificate authority of the engine's proxy here, or check the name in the address. (${probe.reason})`);
+    case 'no_certificate_for_name':
+      return fails(`Something answers at this address, but it ended the secure connection. A proxy does so when it has no certificate for this name: check the name in the address and the proxy's configuration. (${probe.reason})`);
     case 'engine_behind_proxy_down':
       return fails('A proxy answers at this address, but it does not reach the engine. Is the engine running?');
     case 'unreachable':

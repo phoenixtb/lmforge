@@ -78,9 +78,16 @@ if ($LmforgeCmd) { $CoreBin = $LmforgeCmd.Source }
 elseif (Test-Path "$InstallDir\$Binary") { $CoreBin = "$InstallDir\$Binary" }
 elseif (Test-Path "$LegacyInstallDir\$Binary") { $CoreBin = "$LegacyInstallDir\$Binary" }
 
+function Invoke-Lmforge {
+    # Windows PowerShell takes a line on stderr, such as a log line, for an error.
+    $ErrorActionPreference = "Continue"
+    & $CoreBin @args 2>$null | Out-Null
+}
+
 if ($CoreBin) {
-    & $CoreBin service stop       2>$null | Out-Null
-    & $CoreBin service uninstall  2>$null | Out-Null
+    Invoke-Lmforge stop
+    Invoke-Lmforge service stop
+    Invoke-Lmforge service uninstall
     Info "Service unregistered via lmforge CLI"
 }
 
@@ -125,15 +132,8 @@ if ($taskRemoved) {
     Info "Removed legacy scheduled task: $TaskName"
 }
 
-# --- 3. Graceful shutdown via API, then force-kill ---
+# --- 3. Force-kill what is left ---
 Section "Stopping any running daemon process..."
-try {
-    Invoke-WebRequest -Uri "http://127.0.0.1:11430/health" -UseBasicParsing -TimeoutSec 3 | Out-Null
-    Invoke-WebRequest -Uri "http://127.0.0.1:11430/lf/shutdown" -Method POST -UseBasicParsing -TimeoutSec 5 | Out-Null
-    Start-Sleep -Seconds 1
-    Info "Daemon shutdown via API"
-} catch {}
-
 Get-Process -Name "lmforge" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 # Stop engine subprocesses (e.g. llama-server) that keep DLL handles (cublas, ...)
 # open under the engines dir - otherwise a --purge can't delete them on Windows.

@@ -12,6 +12,9 @@ use crate::config::LmForgeConfig;
 /// env vars into the unit. The bootstrap `config.toml` (`~/.lmforge/config.toml`)
 /// holds those settings and is read on every startup. Baking stale env into the
 /// unit would shadow any UI-driven change because env outranks the config field.
+///
+/// The service manager starts the daemon again after a crash, but not after it
+/// was told to stop (exit code 0): `lmforge stop` and `/lf/shutdown` must last.
 pub fn install(config: &LmForgeConfig) -> Result<()> {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("lmforge"));
     let exe_path = exe.to_string_lossy().to_string();
@@ -24,7 +27,7 @@ pub fn install(config: &LmForgeConfig) -> Result<()> {
     install_systemd(&exe_path, &data_dir)?;
 
     #[cfg(windows)]
-    install_run_key(&exe_path, &data_dir)?;
+    install_run_key(&exe_path, &data_dir, &config.local_url())?;
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
@@ -54,14 +57,23 @@ pub fn is_service_installed() -> bool {
     false
 }
 
-/// Stop then start the service via the native service manager.
-/// Prefers service-manager restart over `lmforge stop + start` to avoid
-/// KeepAlive / `Restart=always` respawn races.
-pub fn service_restart() -> Result<()> {
+/// Whether the service runs the daemon of this configuration. It is always
+/// started without options, so it has the default config file.
+#[cfg(unix)]
+pub fn service_runs(config: &LmForgeConfig) -> bool {
+    let default = home_dir().map(|home| home.join(".lmforge").join("config.toml"));
+    is_service_installed()
+        && config.data_dir_override().is_none()
+        && default.is_ok_and(|default| config.config_path() == default)
+}
+
+/// Stop then start the service via the native service manager, so that the new
+/// daemon runs under it as well.
+pub fn service_restart(config: &LmForgeConfig) -> Result<()> {
     // Best-effort stop (daemon may already be stopped).
     service_stop().ok();
     std::thread::sleep(std::time::Duration::from_secs(2));
-    service_start()
+    service_start(config)
 }
 
 pub fn uninstall() -> Result<()> {
@@ -140,7 +152,10 @@ fn install_launchd(exe_path: &str, data_dir: &std::path::Path) -> Result<()> {
         <string>--foreground</string>
     </array>
     <key>KeepAlive</key>
-    <true/>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
     <key>RunAtLoad</key>
     <true/>
     <key>StandardOutPath</key>
@@ -234,7 +249,7 @@ After=network.target
 [Service]
 Type=simple
 ExecStart={exe} start --foreground
-Restart=always
+Restart=on-failure
 RestartSec=3
 {env}StandardOutput=append:{log}/daemon.out.log
 StandardError=append:{log}/daemon.err.log
@@ -250,28 +265,10 @@ WantedBy=default.target
     std::fs::write(&unit_path, service_content)?;
 
     println!("⚙ Reloading systemd user daemon...");
-    let out = std::process::Command::new("systemctl")
-        .args(["--user", "daemon-reload"])
-        .output()
-        .context("Failed to run systemctl")?;
-    if !out.status.success() {
-        bail!(
-            "systemctl --user daemon-reload failed (no user session bus?):\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
+    systemctl_user(&["daemon-reload"])?;
 
     println!("⚙ Enabling and starting lmforge service...");
-    let out = std::process::Command::new("systemctl")
-        .args(["--user", "enable", "--now", SYSTEMD_SERVICE])
-        .output()
-        .context("Failed to run systemctl")?;
-    if !out.status.success() {
-        bail!(
-            "systemctl --user enable --now failed:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
+    systemctl_user(&["enable", "--now", SYSTEMD_SERVICE])?;
 
     println!("✓ LMForge service installed and started.");
     // Start at boot needs linger (ADR-010): try it, never with sudo.
@@ -331,21 +328,11 @@ static WINDOWS_LEGACY_TASK_NAME: &str = "LMForge Daemon";
 #[cfg(windows)]
 static WINDOWS_TASK_LAUNCHER: &str = "daemon-task.vbs";
 
-/// True when the daemon API port accepts a TCP connection.
 #[cfg(windows)]
-fn daemon_reachable() -> bool {
-    std::net::TcpStream::connect_timeout(
-        &"127.0.0.1:11430".parse().unwrap(),
-        std::time::Duration::from_millis(500),
-    )
-    .is_ok()
-}
-
-#[cfg(windows)]
-fn wait_daemon_health(timeout: std::time::Duration) -> bool {
+fn wait_for_daemon(url: &str, timeout: std::time::Duration) -> bool {
     let deadline = std::time::Instant::now() + timeout;
     while std::time::Instant::now() < deadline {
-        if daemon_reachable() {
+        if daemon_answers(url) {
             return true;
         }
         std::thread::sleep(std::time::Duration::from_millis(500));
@@ -374,17 +361,7 @@ fn taskkill_other_lmforge() {
 /// has not brought /health up yet during install.
 #[cfg(windows)]
 fn spawn_lmforge_start(exe_path: &str) -> Result<()> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Stdio;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    std::process::Command::new(exe_path)
-        .arg("start")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
-        .spawn()
+    crate::util::subprocess::spawn_detached(std::process::Command::new(exe_path).arg("start"))
         .context("Failed to spawn lmforge start")?;
     Ok(())
 }
@@ -414,7 +391,7 @@ fn remove_legacy_scheduled_task() {
 
 /// Register autostart under HKCU\...\Run. No elevation needed, ever.
 #[cfg(windows)]
-fn install_run_key(exe_path: &str, data_dir: &std::path::Path) -> Result<()> {
+fn install_run_key(exe_path: &str, data_dir: &std::path::Path, url: &str) -> Result<()> {
     let log_dir = data_dir.join("logs");
     std::fs::create_dir_all(&log_dir)?;
     let log_out_path = log_dir.join("daemon.out.log");
@@ -483,10 +460,10 @@ fn install_run_key(exe_path: &str, data_dir: &std::path::Path) -> Result<()> {
     println!("  Logs: {}", log_out_path.display());
 
     // The Run key only fires at logon — bring the daemon up now.
-    if !daemon_reachable() {
+    if !daemon_answers(url) {
         spawn_lmforge_start(exe_path)?;
-        if wait_daemon_health(std::time::Duration::from_secs(60)) {
-            println!("✓ LMForge daemon is reachable at http://127.0.0.1:11430");
+        if wait_for_daemon(url, std::time::Duration::from_secs(60)) {
+            println!("✓ LMForge daemon is reachable at {url}");
         } else {
             println!(
                 "⚠ Daemon still not reachable. Check {} or run `lmforge start --foreground`.",
@@ -524,9 +501,61 @@ fn uninstall_run_key() -> Result<()> {
     Ok(())
 }
 
+/// True when an LMForge daemon answers there, whatever its state. Another program
+/// on the port does not count.
+fn daemon_answers(url: &str) -> bool {
+    use std::io::{Read, Write};
+    use std::net::ToSocketAddrs;
+    let limit = std::time::Duration::from_secs(1);
+    let host = url.trim_start_matches("http://");
+    let ask = || -> std::io::Result<String> {
+        let address = host.to_socket_addrs()?.next();
+        let address = address.ok_or(std::io::ErrorKind::AddrNotAvailable)?;
+        let mut stream = std::net::TcpStream::connect_timeout(&address, limit)?;
+        stream.set_read_timeout(Some(limit))?;
+        stream.set_write_timeout(Some(limit))?;
+        // In one piece: a server may answer and close after the first packet.
+        let request = format!("GET /health HTTP/1.0\r\nHost: {host}\r\n\r\n");
+        stream.write_all(request.as_bytes())?;
+        let mut answer = String::new();
+        stream.take(4096).read_to_string(&mut answer)?;
+        Ok(answer)
+    };
+    ask().is_ok_and(|answer| answer.contains("min_ui_version"))
+}
+
+/// Run `systemctl --user`, a second time when the first one fails: after a glibc
+/// or systemd update systemd starts itself again and drops its connections.
+#[cfg(target_os = "linux")]
+fn systemctl_user(args: &[&str]) -> Result<()> {
+    let run = || {
+        std::process::Command::new("systemctl")
+            .arg("--user")
+            .args(args)
+            .output()
+            .context("Failed to run systemctl")
+    };
+    let mut out = run()?;
+    if !out.status.success() {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        out = run()?;
+    }
+    if !out.status.success() {
+        bail!(
+            "systemctl --user {} failed (no user session bus?):\n{}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(())
+}
+
 // ── Service control (start / stop / status) ───────────────────────────────────
 
-pub fn service_start() -> Result<()> {
+pub fn service_start(config: &LmForgeConfig) -> Result<()> {
+    #[cfg(not(windows))]
+    let _ = config; // the service manager knows; Windows has none and asks the daemon
+
     #[cfg(target_os = "macos")]
     {
         let plist_path = launchd_plist_path()?;
@@ -560,12 +589,13 @@ pub fn service_start() -> Result<()> {
 
     #[cfg(windows)]
     {
-        if daemon_reachable() {
+        let url = config.local_url();
+        if daemon_answers(&url) {
             println!("✓ LMForge daemon already running.");
         } else {
             let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("lmforge"));
             spawn_lmforge_start(&exe.to_string_lossy())?;
-            if wait_daemon_health(std::time::Duration::from_secs(60)) {
+            if wait_for_daemon(&url, std::time::Duration::from_secs(60)) {
                 println!("✓ LMForge daemon started.");
             } else {
                 bail!("Daemon did not become reachable within 60s.");
@@ -609,7 +639,7 @@ pub fn service_stop() -> Result<()> {
     Ok(())
 }
 
-pub fn service_status() -> Result<()> {
+pub fn service_status(config: &LmForgeConfig) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         let installed = launchd_plist_path().map(|p| p.exists()).unwrap_or(false);
@@ -686,21 +716,14 @@ pub fn service_status() -> Result<()> {
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     println!("  Service management is not available on this platform.");
 
-    // Always show live daemon health — use raw TCP, works on all platforms.
     println!();
-    let health_ok = std::net::TcpStream::connect_timeout(
-        &"127.0.0.1:11430".parse().unwrap(),
-        std::time::Duration::from_millis(500),
-    )
-    .is_ok();
-    println!(
-        "  Daemon API   : {}",
-        if health_ok {
-            "reachable at http://127.0.0.1:11430 ✓"
-        } else {
-            "not reachable"
-        }
-    );
+    let url = config.local_url();
+    // The app looks for "reachable at http", so the other line must not have it.
+    if daemon_answers(&url) {
+        println!("  Daemon API   : reachable at {url} ✓");
+    } else {
+        println!("  Daemon API   : not reachable ({url})");
+    }
 
     Ok(())
 }
@@ -708,6 +731,30 @@ pub fn service_status() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server that gives every request the same body.
+    fn serve(body: &'static str) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 1024]);
+            let _ = write!(stream, "HTTP/1.0 200 OK\r\n\r\n{body}");
+        });
+        url
+    }
+
+    #[test]
+    fn only_an_lmforge_daemon_counts_as_an_answer() {
+        assert!(daemon_answers(&serve(r#"{"min_ui_version":"0.3.0"}"#)));
+        assert!(!daemon_answers(&serve("<h1>another program</h1>")));
+
+        let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", nobody.local_addr().unwrap());
+        drop(nobody);
+        assert!(!daemon_answers(&url));
+    }
 
     // ── is_service_installed: logic-level tests ────────────────────────────────
 
@@ -745,7 +792,7 @@ mod tests {
     fn service_restart_fn_is_callable() {
         // We do NOT call it here to avoid actually stopping a running service
         // in CI. We just verify the symbol resolves at compile time.
-        let _fn_ptr: fn() -> Result<()> = service_restart;
+        let _fn_ptr: fn(&LmForgeConfig) -> Result<()> = service_restart;
     }
 
     // ── xml_escape helper (macOS launchd only) ─────────────────────────────────

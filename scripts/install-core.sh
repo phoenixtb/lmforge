@@ -56,15 +56,24 @@ if ! declare -F print_lmforge_banner &>/dev/null; then
     }
 fi
 
+# Where the daemon answers: another port or address may be configured. An older
+# binary does not say, and then it is the default.
+daemon_url() {
+    local url
+    url=$("$INSTALL_DIR/$BINARY_NAME" service status 2>/dev/null | grep -oE 'https?://[^ )]+' | head -1) || true
+    echo "${url:-http://127.0.0.1:11430}"
+}
+
 # Stop daemon/service so we can overwrite the binary (ETXTBSY / "Text file busy").
 stop_running_lmforge_for_install() {
     export PATH="$INSTALL_DIR:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+    local url; url=$(daemon_url)
     if command -v "$BINARY_NAME" &>/dev/null; then
         "$BINARY_NAME" service stop 2>/dev/null || true
         "$BINARY_NAME" stop 2>/dev/null || true
     fi
     systemctl --user stop lmforge.service 2>/dev/null || true
-    curl -sf -X POST --max-time 3 http://127.0.0.1:11430/lf/shutdown 2>/dev/null || true
+    curl -sf -X POST --max-time 3 "$url/lf/shutdown" 2>/dev/null || true
     sleep 1
     pkill -x "$BINARY_NAME" 2>/dev/null || true
     sleep 1
@@ -279,10 +288,12 @@ if ! "$INSTALL_DIR/$BINARY_NAME" service install; then
     warn "Service registration failed. Daemon will still start now; retry: lmforge service install"
 fi
 
+DAEMON_URL=$(daemon_url)
+
 wait_health() {
     local _
     for _ in $(seq 1 60); do
-        if curl -sf --max-time 2 http://127.0.0.1:11430/health >/dev/null 2>&1; then
+        if curl -sf --max-time 2 "$DAEMON_URL/health" >/dev/null 2>&1; then
             return 0
         fi
         sleep 2
@@ -294,18 +305,24 @@ if ! wait_health; then
     warn "Daemon not reachable yet. Starting engine..."
     "$INSTALL_DIR/$BINARY_NAME" start || true
     if wait_health; then
-        info "Daemon is running at http://127.0.0.1:11430"
+        info "Daemon is running at $DAEMON_URL"
     else
         warn "Daemon still not reachable. Check: lmforge service status"
-        warn "Log:  ${HOME}/.lmforge/logs/daemon.out.log"
+        warn "Log:  lmforge logs"
     fi
 else
-    info "Daemon is running at http://127.0.0.1:11430"
+    info "Daemon is running at $DAEMON_URL"
 fi
 
 # ── Done ──────────────────────────────────────────────────────────────────────
 echo ""
-echo -e "${BOLD}${GREEN}  ✓ LMForge Core $INSTALLED_VER installed successfully!${NC}"
+MISSING_LIBS=$("$INSTALL_DIR/$BINARY_NAME" doctor 2>/dev/null | grep '✗ .* — fix: ' || true)
+if [[ -z "$MISSING_LIBS" ]]; then
+    echo -e "${BOLD}${GREEN}  ✓ LMForge Core $INSTALLED_VER installed successfully!${NC}"
+else
+    echo -e "${BOLD}${YELLOW}  LMForge Core $INSTALLED_VER is installed, but cannot run a model yet: a library is missing.${NC}"
+    echo "$MISSING_LIBS"
+fi
 echo ""
 if $SERVICE_REGISTERED; then
     if [[ "$(uname -s)" == "Linux" ]]; then
@@ -323,9 +340,9 @@ else
     echo -e "${YELLOW}  The daemon is running now. Auto-start was NOT registered.${NC}"
     echo -e "${YELLOW}  Retry: lmforge service install${NC}"
 fi
-echo    "  API:   http://127.0.0.1:11430"
-echo    "  Dashboard: http://127.0.0.1:11430/ui"
-echo    "  Logs:  ${HOME}/.lmforge/logs/daemon.out.log"
+echo    "  API:   $DAEMON_URL"
+echo    "  Dashboard: $DAEMON_URL/ui"
+echo    "  Logs:  lmforge logs"
 echo ""
 echo    "  Quick start:"
 echo    "    lmforge status              — show engine + model status"

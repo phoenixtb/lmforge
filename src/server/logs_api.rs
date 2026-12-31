@@ -67,7 +67,7 @@ pub async fn logs_list(State(state): State<AppState>) -> impl IntoResponse {
     let logs_dir = state.data_dir.join("logs");
     let index = match scan_logs(&logs_dir) {
         Ok(i) => i,
-        Err(e) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(e) => return unreadable(e),
     };
     json_ok(&index)
 }
@@ -89,12 +89,13 @@ pub async fn logs_tail(
     let logs_dir = state.data_dir.join("logs");
     let path = match resolve_log_path(&logs_dir, &q.component, q.stream.as_deref()) {
         Ok(p) => p,
-        Err(msg) => return error_text(StatusCode::BAD_REQUEST, msg),
+        Err(msg) => return error_json(StatusCode::BAD_REQUEST, "invalid_log_stream", &msg),
     };
     if !path.exists() {
-        return error_text(
+        return error_json(
             StatusCode::NOT_FOUND,
-            format!("log not found: {}", path.display()),
+            "log_not_found",
+            &format!("log not found: {}", path.display()),
         );
     }
 
@@ -109,7 +110,7 @@ pub async fn logs_tail(
             .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
             .body(Body::from(text))
             .unwrap(),
-        Err(e) => error_text(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        Err(e) => unreadable(e),
     }
 }
 
@@ -129,7 +130,7 @@ pub async fn logs_stream(
     let logs_dir = state.data_dir.join("logs");
     let path = match resolve_log_path(&logs_dir, &q.component, q.stream.as_deref()) {
         Ok(p) => p,
-        Err(msg) => return error_text(StatusCode::BAD_REQUEST, msg),
+        Err(msg) => return error_json(StatusCode::BAD_REQUEST, "invalid_log_stream", &msg),
     };
 
     let stream = async_stream::stream! {
@@ -224,21 +225,18 @@ fn json_ok<T: Serialize>(value: &T) -> Response<Body> {
         .unwrap()
 }
 
-fn error_json(status: StatusCode, msg: &str) -> Response<Body> {
-    let body = serde_json::json!({ "error": msg }).to_string();
+fn error_json(status: StatusCode, code: &str, message: &str) -> Response<Body> {
+    let body = serde_json::json!({ "error": { "message": message, "code": code } });
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body))
+        .body(Body::from(body.to_string()))
         .unwrap()
 }
 
-fn error_text(status: StatusCode, msg: impl Into<String>) -> Response<Body> {
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .body(Body::from(msg.into()))
-        .unwrap()
+fn unreadable(error: std::io::Error) -> Response<Body> {
+    let status = StatusCode::INTERNAL_SERVER_ERROR;
+    error_json(status, "log_unreadable", &error.to_string())
 }
 
 /// Validate the requested stream name. Stops the API from being used as a
@@ -377,11 +375,19 @@ fn scan_logs(logs_dir: &Path) -> std::io::Result<LogIndex> {
                     component_safe: DAEMON_COMPONENT.to_string(),
                     streams: vec![],
                 });
-            entry.streams.push(LogStream {
-                stream: name,
-                size_bytes: meta.len(),
-                mtime_secs,
-            });
+            // One log to the reader: rotation is how it is kept. `main` is what
+            // `/tail` and `/stream` accept, and they read the newest file.
+            match entry.streams.first_mut() {
+                Some(main) => {
+                    main.size_bytes += meta.len();
+                    main.mtime_secs = main.mtime_secs.max(mtime_secs);
+                }
+                None => entry.streams.push(LogStream {
+                    stream: "main".to_string(),
+                    size_bytes: meta.len(),
+                    mtime_secs,
+                }),
+            }
             continue;
         }
 
@@ -466,7 +472,8 @@ mod tests {
         let dir = unique_dir("scan");
         fs::write(dir.join("engine-qwen3_8b_4bit.stdout.log"), b"a\n").unwrap();
         fs::write(dir.join("engine-qwen3_8b_4bit.stderr.log"), b"b\n").unwrap();
-        fs::write(dir.join("lmforge.log"), b"daemon\n").unwrap();
+        fs::write(dir.join("lmforge.log.2026-12-30"), b"daemon\n").unwrap();
+        fs::write(dir.join("lmforge.log.2026-12-31"), b"daemon\n").unwrap();
         fs::write(dir.join("unrelated.txt"), b"ignore\n").unwrap();
 
         let idx = scan_logs(&dir).unwrap();
@@ -482,7 +489,9 @@ mod tests {
             .iter()
             .find(|c| c.component == DAEMON_COMPONENT)
             .expect("daemon component");
+        // One log, however many days it has: the name that `tail` accepts.
         assert_eq!(daemon.streams.len(), 1);
+        assert_eq!(daemon.streams[0].stream, "main");
 
         let _ = fs::remove_dir_all(&dir);
     }

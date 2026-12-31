@@ -351,6 +351,14 @@ impl LmForgeConfig {
     /// if one is active. `None` means the data dir comes from the config field
     /// or the built-in default. Used by `lmforge init` to pin an install-time
     /// `--data-dir` choice into the persisted config.
+    /// Where a program on this machine reaches the daemon. `bind_address` can be
+    /// one address of the machine, and then loopback does not answer.
+    pub fn local_url(&self) -> String {
+        let bind = std::env::var("LMFORGE_BIND").ok();
+        let bind = bind.filter(|bind| !bind.is_empty());
+        local_url(bind.as_deref().unwrap_or(&self.bind_address), self.port)
+    }
+
     pub fn data_dir_override(&self) -> Option<&std::path::Path> {
         self.data_dir_path.as_deref()
     }
@@ -446,6 +454,17 @@ impl LmForgeConfig {
 
 /// Load configuration with full precedence chain:
 /// CLI flags > config.toml > built-in defaults
+fn local_url(bind: &str, port: u16) -> String {
+    use std::net::IpAddr;
+    let host = match bind.trim_matches(['[', ']']).parse::<IpAddr>() {
+        Ok(IpAddr::V6(ip)) if !ip.is_unspecified() => format!("[{ip}]"),
+        Ok(IpAddr::V4(ip)) if !ip.is_unspecified() => ip.to_string(),
+        Ok(_) => "127.0.0.1".to_string(),
+        Err(_) => bind.to_string(),
+    };
+    format!("http://{host}:{port}")
+}
+
 pub fn load(cli: &Cli) -> Result<LmForgeConfig> {
     // Start with defaults
     let mut config = LmForgeConfig::default();
@@ -626,6 +645,20 @@ fn merge_config(base: LmForgeConfig, overlay: LmForgeConfig) -> LmForgeConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_local_address_follows_bind_address_and_port() {
+        for (bind, url) in [
+            ("127.0.0.1", "http://127.0.0.1:11450"),
+            ("0.0.0.0", "http://127.0.0.1:11450"),
+            ("::", "http://127.0.0.1:11450"),
+            ("::1", "http://[::1]:11450"),
+            ("192.168.1.5", "http://192.168.1.5:11450"),
+            ("localhost", "http://localhost:11450"),
+        ] {
+            assert_eq!(local_url(bind, 11450), url, "{bind}");
+        }
+    }
 
     #[test]
     fn test_default_config() {

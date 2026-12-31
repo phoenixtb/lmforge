@@ -240,6 +240,10 @@ fn print_engine_state(
             LlamaVariant::Vulkan => state.vulkan_installed,
             LlamaVariant::Cpu => state.cpu_installed,
         };
+        // Only Linux can choose among builds; elsewhere the installer picks one.
+        if !installed && profile.os != crate::hardware::probe::Os::Linux {
+            continue;
+        }
         let marker = if v == active { "  ◀ ACTIVE" } else { "" };
         let refuse = if !installed {
             match variant::refuse_reason(v, profile) {

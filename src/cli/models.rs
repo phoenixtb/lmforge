@@ -122,10 +122,11 @@ pub async fn run(config: &LmForgeConfig, action: ModelsAction) -> Result<()> {
         }
 
         ModelsAction::Unload => {
-            let daemon = DaemonClient::new(config, Some(ANSWER_TIMEOUT))?;
+            // The daemon answers when the engine has stopped, at most after 15 s.
+            let daemon = DaemonClient::new(config, Some(std::time::Duration::from_secs(20)))?;
             match daemon.post("/lf/model/unload").send().await {
                 Ok(resp) if resp.status().is_success() => {
-                    println!("✓ Engine unloading from VRAM. Model files remain on disk.");
+                    println!("✓ Unloaded. Model files remain on disk.");
                     println!("  The next request for a model loads it again.");
                 }
                 Ok(resp) => {

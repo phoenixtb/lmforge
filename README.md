@@ -344,8 +344,8 @@ lmforge <command> [options]
 | Command | Description |
 |---|---|
 | `lmforge init` | Probe hardware, select engine, install if needed |
-| `lmforge start` | Start the daemon (idempotent — safe to call if already running) |
-| `lmforge stop` | Gracefully stop the daemon |
+| `lmforge start` | Start the daemon, through the service when one is installed (Linux, macOS). Safe to call when it already runs |
+| `lmforge stop` | Stop the daemon until `lmforge start` or the next login or boot. The service restarts it only after a crash |
 | `lmforge status` | Show engine status, loaded models, and VRAM usage |
 | `lmforge pull <model>` | Download a model (catalog shortcut, HF repo, or local path) |
 | `lmforge run <model>` | Interactive REPL with a model |
@@ -354,7 +354,7 @@ lmforge <command> [options]
 | `lmforge models list` | List installed models with sizes and capabilities |
 | `lmforge models remove <name>` | Remove a model from disk. Its files stay while another quantization in the same folder is installed |
 | `lmforge models scan [--prune]` | Rebuild the model list from the folders on disk, and give each quantization that shares a folder with another its own |
-| `lmforge models unload` | Unload active model from VRAM (keeps files) |
+| `lmforge models unload` | Unload active model from VRAM (keeps files); returns when its memory is free |
 | `lmforge logs` | View daemon logs |
 | `lmforge logs -f` | Tail logs continuously |
 | `lmforge clean` | Audit disk usage (orphans, logs, HF cache) |
@@ -422,7 +422,7 @@ For tools that target Ollama (Open WebUI, Continue, etc.):
 | `/lf/model/list` | GET | Installed models with sizes and capabilities |
 | `/lf/model/pull` | POST | Download a model (SSE progress stream) |
 | `/lf/model/switch` | POST | Load a model into VRAM |
-| `/lf/model/unload` | POST | Unload a model from VRAM |
+| `/lf/model/unload` | POST | Unload a model from VRAM; answers when its memory is free |
 | `/lf/model/delete/{name}` | DELETE | Remove a model from disk |
 | `/lf/config` | GET | Current runtime configuration |
 | `/lf/shutdown` | POST | Graceful daemon shutdown |
@@ -1005,6 +1005,17 @@ docker run -d --name lmforge \
 | `/root/.lmforge/engines/` | Engine PID files. The engine itself is in the image (`/opt/llamacpp`), so a new image brings its own version |
 | `/root/.lmforge/logs/` | Daemon + per-model engine logs (rotated) |
 
+The container runs as the user `lmforge` (ID 10001), not as root. A new named
+volume is ready for it. A volume of an image up to v0.3.2 belongs to root, and
+the daemon stops with "Permission denied"; hand it over once:
+
+```bash
+docker run --rm --user root --entrypoint chown \
+  -v lmforge-data:/root/.lmforge lmforge:cpu -R lmforge:lmforge /root/.lmforge
+```
+
+A folder of the host needs the same owner (`sudo chown -R 10001 <folder>`).
+
 The dashboard is part of the `lmforge` binary and is served at
 `http://<host>:11430/ui/`. Turn it off with an empty value
 (`-e LMFORGE_UI_DIR=`).
@@ -1039,6 +1050,8 @@ docker run -d --name lmforge \
   -v "$PWD/config.toml:/root/.lmforge/config.toml:ro" \
   lmforge:cpu
 ```
+
+The user with ID 10001 must be able to read the file.
 
 #### Pulling models inside the container
 

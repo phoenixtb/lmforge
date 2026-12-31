@@ -89,6 +89,11 @@
   }
 
   function onComponentChange() {
+    const streams = logIndex.components.find(c => c.component === selectedComponent)?.streams ?? [];
+    // The daemon has one log, the engines have two others.
+    if (!streams.some(s => s.stream === selectedStream)) {
+      selectedStream = (streams[0]?.stream ?? 'stderr') as typeof selectedStream;
+    }
     refreshTail();
   }
   function onStreamChange() {

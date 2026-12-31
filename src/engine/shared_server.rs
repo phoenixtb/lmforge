@@ -113,7 +113,7 @@ impl SharedServerResidency {
             last_errors: std::collections::HashMap::new(),
             dismissed_errors: std::collections::HashMap::new(),
         }));
-        let http = reqwest::Client::builder()
+        let http = crate::util::net::local_client()
             .timeout(std::time::Duration::from_secs(3))
             .build()
             .expect("reqwest client");
@@ -168,9 +168,9 @@ impl SharedServerResidency {
             .join(format!("{}_shared.pid", self.config.id));
 
         let stdout_file =
-            crate::logging::rotation::prepare_engine_log(&self.logs_dir, "omlx-shared", "stdout")?;
+            crate::logging::rotation::prepare_engine_log(&self.logs_dir, LOG_NAME, "stdout")?;
         let stderr_file =
-            crate::logging::rotation::prepare_engine_log(&self.logs_dir, "omlx-shared", "stderr")?;
+            crate::logging::rotation::prepare_engine_log(&self.logs_dir, LOG_NAME, "stderr")?;
 
         info!(
             port = self.port,
@@ -207,10 +207,8 @@ impl SharedServerResidency {
             if let Some(p) = self.process.as_mut()
                 && let Ok(Some(status)) = p.try_wait()
             {
-                bail!(
-                    "oMLX shared server process exited before health-check passed (exit={:?})",
-                    status.code()
-                );
+                let tail = crate::logging::rotation::read_stderr_tail(&self.logs_dir, LOG_NAME);
+                return Err(early_exit_error(status.code(), tail.as_deref()));
             }
             if self.is_healthy().await {
                 info!(port = self.port, "oMLX shared server is healthy");
@@ -567,6 +565,19 @@ impl Residency for SharedServerResidency {
 
 // ── Unit tests ────────────────────────────────────────────────────────────────
 
+/// The one server has one log, whatever it serves.
+const LOG_NAME: &str = "omlx-shared";
+
+fn early_exit_error(exit_code: Option<i32>, stderr_tail: Option<&str>) -> anyhow::Error {
+    let cause = stderr_tail.and_then(crate::engine::shared_libs::last_meaningful_line);
+    anyhow::anyhow!(
+        "oMLX exited before it was ready (exit={exit_code:?}): {}",
+        cause
+            .as_deref()
+            .unwrap_or("it gave no reason. See `lmforge logs`.")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use crate::engine::residency::ResidencyKind;
@@ -652,5 +663,16 @@ mod tests {
         // 4 GiB = 4_294_967_296 bytes
         let vram = 4_294_967_296u64 as f32 / BYTES_PER_GIB;
         assert!((vram - 4.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn an_early_exit_names_the_last_line_of_the_server() {
+        let error = early_exit_error(Some(1), Some("INFO start\nValueError: bad model\n"));
+        assert!(error.to_string().ends_with("ValueError: bad model"));
+        assert!(
+            early_exit_error(None, None)
+                .to_string()
+                .contains("no reason")
+        );
     }
 }

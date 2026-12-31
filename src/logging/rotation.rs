@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use tracing_appender::rolling;
@@ -95,6 +96,9 @@ pub fn engine_log_keep() -> usize {
 /// outgrown the configured threshold. Used by every adapter's `start()` so
 /// Linux-side llama.cpp (which can stream multi-GB of decode logs) doesn't
 /// fill the disk.
+///
+/// The log goes on across starts. A line in stderr marks each one, so that
+/// [`read_stderr_tail`] does not show what an earlier run wrote.
 pub fn prepare_engine_log(
     logs_dir: &Path,
     model_id: &str,
@@ -103,8 +107,18 @@ pub fn prepare_engine_log(
     fs::create_dir_all(logs_dir)?;
     let path = engine_log_path(logs_dir, model_id, stream);
     rotate_if_oversize(&path, engine_log_max_mb(), engine_log_keep());
-    fs::OpenOptions::new().create(true).append(true).open(path)
+    let mut log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    if stream == "stderr" {
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        writeln!(log, "{START_MARK}{now}")?;
+    }
+    Ok(log)
 }
+
+const START_MARK: &str = "[lmforge] engine start ";
 
 /// Default max lines for stderr tail propagation into `/lf/status`.
 /// Override with `LMFORGE_STDERR_TAIL_LINES`.
@@ -148,7 +162,11 @@ pub fn read_stderr_tail_with_limits(
     if content.is_empty() {
         return None;
     }
-    let tail = tail_lines(&content, max_lines, max_bytes);
+    let this_run = match content.rfind(START_MARK) {
+        Some(mark) => content[mark..].split_once('\n')?.1,
+        None => &content,
+    };
+    let tail = tail_lines(this_run, max_lines, max_bytes);
     if tail.trim().is_empty() {
         None
     } else {
@@ -304,5 +322,23 @@ mod tests {
         let tail = read_stderr_tail_with_limits(&dir, "qwen3:8b:4bit", 2, 1024).unwrap();
         assert_eq!(tail, "ERROR cuda kernel sm_120 missing\nFATAL aborting");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_stderr_tail_leaves_out_earlier_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = || prepare_engine_log(dir.path(), "m", "stderr").unwrap();
+        writeln!(start(), "FATAL out of memory").unwrap();
+        assert_eq!(
+            read_stderr_tail(dir.path(), "m").unwrap(),
+            "FATAL out of memory"
+        );
+        let mut second = start();
+        assert_eq!(read_stderr_tail(dir.path(), "m"), None);
+        writeln!(second, "FATAL no such file").unwrap();
+        assert_eq!(
+            read_stderr_tail(dir.path(), "m").unwrap(),
+            "FATAL no such file"
+        );
     }
 }

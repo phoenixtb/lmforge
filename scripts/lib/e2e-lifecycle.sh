@@ -272,7 +272,21 @@ e2e_dashboard_ok() {
 e2e_service_status_ok() {
     local out; out=$("$E2E_BIN" service status 2>&1)
     echo "$out"
-    [[ "$out" == *"reachable"* ]]
+    [[ "$out" == *"reachable at http"* ]]
+}
+
+# The service manager restarts a daemon that crashed, not one that was stopped.
+e2e_stop_lasts() {
+    "$E2E_BIN" stop
+    sleep 6  # RestartSec is 3
+    if curl -sf --max-time 2 "$E2E_API/health" >/dev/null 2>&1; then
+        echo "the daemon came back"; return 1
+    fi
+}
+
+e2e_start_again() {
+    "$E2E_BIN" start || return 1
+    e2e_health_ok
 }
 
 e2e_autostart_registered() {

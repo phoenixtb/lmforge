@@ -101,6 +101,15 @@ ENV LMFORGE_LLAMACPP_BIN=/opt/llamacpp/llama-server
 
 COPY --from=builder /usr/local/bin/lmforge /usr/local/bin/lmforge
 
+# The daemon opens a network port and reads files from the internet, so it does
+# not run as root. HOME stays /root: volumes of earlier images are mounted there.
+# Files in such a volume belong to root; README, "Docker", has the one command
+# that gives them to this user.
+RUN useradd --uid 10001 --no-create-home --home-dir /root --shell /usr/sbin/nologin lmforge \
+ && mkdir -p /root/.lmforge && chown -R lmforge:lmforge /root && chmod 755 /root
+ENV HOME=/root
+USER lmforge
+
 # Persistent state mount point. Models, logs, hardware probe, models.json,
 # and the `engines/` PID files all live here. Host should bind a volume.
 VOLUME ["/root/.lmforge"]

@@ -212,7 +212,23 @@ function E2eDashboardOk {
 function E2eServiceStatusOk {
     $out = & $E2E_Bin service status 2>&1 | Out-String
     Write-Host $out
-    if ($out -notmatch "reachable") { throw "daemon not reachable per service status" }
+    if ($out -notmatch "reachable at http") { throw "daemon not reachable per service status" }
+}
+
+function E2eStopLasts {
+    & $E2E_Bin stop
+    Start-Sleep 6
+    $up = $false
+    try { Invoke-WebRequest "$E2E_Api/health" -UseBasicParsing -TimeoutSec 2 | Out-Null; $up = $true } catch {}
+    if ($up) { throw "the daemon came back" }
+}
+
+# In a pipe: the command must end although the daemon it started goes on.
+function E2eStartAgain {
+    $command = "& '$E2E_Bin' start | Out-Null"
+    $shell = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile", "-Command", $command
+    if (-not $shell.WaitForExit(60000)) { $shell.Kill(); throw "'lmforge start | Out-Null' does not return" }
+    E2eHealthOk
 }
 
 function E2eAutostartRegistered {

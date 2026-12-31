@@ -89,9 +89,9 @@ pub async fn ensure_uv(data_dir: &Path) -> Result<PathBuf> {
     println!("  ⚙ Downloading uv {} ({})...", UV_VERSION, target);
     debug!(url = %archive_url, "Fetching uv archive");
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(300))
-        .build()?;
+    let client = crate::util::net::internet_client(
+        reqwest::Client::builder().timeout(std::time::Duration::from_secs(300)),
+    )?;
 
     // Download companion checksum first so we know what to expect.
     let expected_hash = fetch_expected_sha256(&client, &sha_url, &archive_name).await?;

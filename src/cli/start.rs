@@ -1,5 +1,4 @@
 use anyhow::{Context, Result};
-use std::process::Stdio;
 use tracing::{info, warn};
 
 use crate::config::LmForgeConfig;
@@ -46,7 +45,7 @@ pub async fn run(
             .clone()
             .or_else(|| std::env::var("LMFORGE_BIND").ok().filter(|s| !s.is_empty()))
             .unwrap_or_else(|| config.bind_address.clone());
-        return spawn_detached_daemon(api_port, &bind_addr).await;
+        return spawn_detached_daemon(config, api_port, &bind_addr).await;
     }
 
     let StartOptions {
@@ -479,8 +478,7 @@ async fn shutdown_signal() {
     }
 }
 
-/// Ask the manager to unload every model and wait (≤ 15 s) until it reports
-/// none running.
+/// Stop every engine before the daemon exits.
 async fn drain_engines(
     cmd_tx: &tokio::sync::mpsc::Sender<crate::engine::manager::ManagerCommand>,
     state: &std::sync::Arc<tokio::sync::RwLock<crate::engine::manager::EngineState>>,
@@ -488,20 +486,9 @@ async fn drain_engines(
     if state.read().await.running_models.is_empty() {
         return;
     }
-    if cmd_tx
-        .send(crate::engine::manager::ManagerCommand::UnloadAll)
-        .await
-        .is_err()
-    {
+    if crate::engine::manager::unload(cmd_tx, None).await {
+        info!("All engines stopped");
         return;
-    }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    while std::time::Instant::now() < deadline {
-        if state.read().await.running_models.is_empty() {
-            info!("All engines stopped");
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
     warn!("Engines still running after 15 s; exiting (handles are dropped and killed)");
 }
@@ -841,8 +828,13 @@ fn foreground_child_argv() -> Vec<String> {
     out
 }
 
-/// Default daemon mode: fork a detached `start --foreground` child, wait for /health, exit.
-async fn spawn_detached_daemon(api_port: u16, bind_addr: &str) -> Result<()> {
+/// Default daemon mode: start the service if there is one, or else a detached
+/// `start --foreground` child; wait for /health, exit.
+async fn spawn_detached_daemon(
+    config: &LmForgeConfig,
+    api_port: u16,
+    bind_addr: &str,
+) -> Result<()> {
     if is_daemon_running(api_port).await {
         println!(
             "✓ LMForge already running at http://{}:{}",
@@ -869,24 +861,23 @@ async fn spawn_detached_daemon(api_port: u16, bind_addr: &str) -> Result<()> {
     } else {
         cmd.args(["start", "--foreground"]);
     }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
-    }
-
-    let child = cmd
-        .spawn()
-        .context("Failed to spawn detached LMForge daemon")?;
-    info!(pid = child.id(), "Detached daemon child spawned");
-
     println!("Starting LMForge daemon...");
+    // Next to an installed service, a child of ours would run without its
+    // supervision, and keep `lmforge service restart` from having any effect.
+    #[cfg(unix)]
+    let by_service = std::env::args().skip(1).eq(["start"])
+        && crate::cli::service::service_runs(config)
+        && crate::cli::service::service_start(config).is_ok();
+    #[cfg(not(unix))]
+    let by_service = {
+        let _ = config; // the Run key only starts it at logon
+        false
+    };
+    if !by_service {
+        let child = crate::util::subprocess::spawn_detached(&mut cmd)
+            .context("Failed to spawn detached LMForge daemon")?;
+        info!(pid = child.id(), "Detached daemon child spawned");
+    }
     let max_attempts = 120; // 60s
     for i in 0..max_attempts {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
