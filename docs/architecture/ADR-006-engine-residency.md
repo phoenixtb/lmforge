@@ -143,6 +143,18 @@ overhead and align with the existing `EngineAdapterInstance` pattern.
 
 ---
 
+## Amendment: unloading from oMLX (2026-12-31)
+
+oMLX has a route that unloads one model without a session, `POST /v1/models/{id}/unload`. This replaces "advisory only" and
+"no LMForge eviction" above:
+
+- `unload_model` calls it and waits until `/v1/models/status` no longer reports the model as loaded, because oMLX answers earlier
+  and refuses requests for the model until then.
+- LMForge unloads idle models by the `keep_alive` of their last request, as for llama.cpp. Models with a running request stay.
+- Under memory pressure oMLX still evicts on its own.
+
+---
+
 ## References
 
 - `src/engine/residency.rs` — `Residency` trait + `ResidencyKind`

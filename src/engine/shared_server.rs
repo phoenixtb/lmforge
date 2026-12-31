@@ -87,11 +87,31 @@ pub struct SharedServerResidency {
     executable: String,
     /// Cached reverse map: oMLX model ID (subdir name) → LMForge model ID.
     reverse_map: HashMap<String, String>,
-    /// If > 0, models idle for this many seconds are explicitly unloaded from
-    /// oMLX via `POST /v1/models/{id}/unload`. 0 = oMLX manages eviction only
-    /// via memory pressure (default when no global_keep_alive is set).
+    /// Of the configuration; a request can ask for another one.
     keep_alive: KeepAlive,
+    /// What LMForge knows about the models it handed out, by LMForge id.
+    served: HashMap<String, Served>,
 }
+
+struct Served {
+    /// Of the last request, as in the process pool.
+    keep_alive: KeepAlive,
+    /// Requests that still run.
+    inflight: Arc<AtomicU32>,
+}
+
+impl Default for Served {
+    fn default() -> Self {
+        Self {
+            keep_alive: keepalive::DEFAULT,
+            inflight: Arc::default(),
+        }
+    }
+}
+
+/// oMLX answers when the memory is free, which takes longer than its other answers.
+/// Shorter than what callers of `manager::unload` wait.
+const UNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl SharedServerResidency {
     pub fn new(
@@ -131,6 +151,7 @@ impl SharedServerResidency {
             executable,
             reverse_map,
             keep_alive,
+            served: HashMap::new(),
         }
     }
 
@@ -300,10 +321,7 @@ impl SharedServerResidency {
     /// - `vram_est_gb` uses `actual_size` when loaded, `estimated_size` otherwise.
     /// - LMForge model IDs are resolved via the model index path → id map.
     async fn sync_from_omlx_status(&self) {
-        let Ok(resp) = self.http.get(self.models_status_url()).send().await else {
-            return;
-        };
-        let Ok(status) = resp.json::<OmlxModelsStatus>().await else {
+        let Some(status) = self.fetch_omlx_status().await else {
             return;
         };
 
@@ -372,44 +390,61 @@ impl SharedServerResidency {
 // ── Idle eviction ─────────────────────────────────────────────────────────────
 
 impl SharedServerResidency {
-    /// Unload any models idle longer than `keep_alive` via oMLX's own
-    /// `POST /v1/models/{id}/unload`. oMLX releases Metal memory; the next
-    /// `sync_from_omlx_status` will drop them from `running_models`.
+    /// Unload models that were idle longer than their `keep_alive`.
     async fn evict_idle_models(&self) {
-        let idle_ids: Vec<(String, String)> = {
-            let state = self.state.read().await;
-            state
-                .running_models
-                .iter()
-                .filter(|(_, slot)| self.keep_alive.has_expired(slot.idle_secs))
-                .filter_map(|(lmf_id, _)| {
-                    let omlx_id = self
-                        .reverse_map
-                        .iter()
-                        .find(|(_, v)| *v == lmf_id)
-                        .map(|(k, _)| k.clone())?;
-                    Some((lmf_id.clone(), omlx_id))
-                })
-                .collect()
-        };
-
-        for (lmf_id, omlx_id) in idle_ids {
-            let url = format!(
-                "http://127.0.0.1:{}/v1/models/{}/unload",
-                self.port, omlx_id
-            );
-            match self.http.post(&url).send().await {
-                Ok(r) if r.status().is_success() => {
-                    tracing::info!("oMLX idle evict: unloaded {lmf_id} (omlx: {omlx_id})");
-                }
-                Ok(r) => {
-                    tracing::warn!("oMLX idle evict: {lmf_id} returned {}", r.status());
-                }
-                Err(e) => {
-                    tracing::warn!("oMLX idle evict: {lmf_id} failed: {e}");
-                }
-            }
+        let state = self.state.read().await;
+        let idle: Vec<String> = state
+            .running_models
+            .iter()
+            .filter(|(id, slot)| {
+                let served = self.served.get(*id);
+                let keep_alive = served.map_or(self.keep_alive, |served| served.keep_alive);
+                // oMLX counts from the start of a request, which can be long ago.
+                let busy = served.is_some_and(|s| s.inflight.load(Ordering::Relaxed) > 0);
+                !busy && keep_alive.has_expired(slot.idle_secs)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        drop(state);
+        for model_id in idle {
+            info!(model_id, "Idle for longer than its keep_alive; unloading");
+            self.unload_from_omlx(&model_id).await;
         }
+    }
+
+    /// Let oMLX free the memory of a model, and wait until it has. It answers
+    /// before that, and refuses requests for the model with 409 meanwhile.
+    async fn unload_from_omlx(&self, model_id: &str) {
+        let known = self.reverse_map.iter().find(|(_, id)| *id == model_id);
+        // A model without an entry in the index goes by its oMLX name here too.
+        let omlx_id = known.map_or(model_id, |(omlx_id, _)| omlx_id);
+        let url = format!("{}/{omlx_id}/unload", self.models_url());
+        let unload = async {
+            let request = self.http.post(url).timeout(UNLOAD_TIMEOUT);
+            request.send().await?.error_for_status()?;
+            while self.has_loaded(omlx_id).await {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            Ok::<_, reqwest::Error>(())
+        };
+        match tokio::time::timeout(UNLOAD_TIMEOUT, unload).await {
+            Ok(Ok(())) => info!(model_id, "oMLX unloaded the model"),
+            Ok(Err(error)) => warn!(model_id, %error, "oMLX did not unload the model"),
+            Err(_) => warn!(model_id, "oMLX is still unloading the model"),
+        }
+    }
+
+    async fn has_loaded(&self, omlx_id: &str) -> bool {
+        let status = self.fetch_omlx_status().await;
+        status.is_some_and(|status| {
+            let mut models = status.models.iter();
+            models.any(|model| model.id == omlx_id && model.loaded)
+        })
+    }
+
+    async fn fetch_omlx_status(&self) -> Option<OmlxModelsStatus> {
+        let response = self.http.get(self.models_status_url()).send().await.ok()?;
+        response.json().await.ok()
     }
 }
 
@@ -434,7 +469,7 @@ impl Residency for SharedServerResidency {
     async fn ensure_model(
         &mut self,
         model_id: &str,
-        _keep_alive_override: Option<KeepAlive>,
+        keep_alive_override: Option<KeepAlive>,
         for_request: bool,
     ) -> Result<ModelHandle> {
         let index = crate::model::index::ModelIndex::load(&self.data_dir, &self.models_dir)
@@ -500,7 +535,9 @@ impl Residency for SharedServerResidency {
         }
         self.notify().await;
 
-        let inflight = Arc::new(AtomicU32::new(0));
+        let served = self.served.entry(model_id.to_string()).or_default();
+        served.keep_alive = keep_alive_override.unwrap_or(self.keep_alive);
+        let inflight = Arc::clone(&served.inflight);
         if for_request {
             inflight.fetch_add(1, Ordering::Relaxed);
         }
@@ -510,14 +547,10 @@ impl Residency for SharedServerResidency {
         })
     }
 
-    /// Advisory unload: removes from LMForge's view immediately. oMLX will
-    /// evict the model under memory pressure on its own schedule.
+    /// Free the memory of one model; the others stay.
     async fn unload_model(&mut self, model_id: &str) {
-        warn!(
-            model_id,
-            "unload_model called on SharedServerResidency — oMLX manages its own memory; \
-             removing from LMForge status view"
-        );
+        self.unload_from_omlx(model_id).await;
+        self.served.remove(model_id);
         self.state.write().await.running_models.remove(model_id);
         self.notify().await;
     }
@@ -583,6 +616,7 @@ mod tests {
     use crate::engine::residency::ResidencyKind;
 
     use super::*;
+    use serde_json::json;
 
     fn make_residency() -> SharedServerResidency {
         let (tx, _rx) = tokio::sync::broadcast::channel(1);
@@ -656,6 +690,100 @@ mod tests {
         );
         r.unload_model("m1").await;
         assert!(!r.state.read().await.running_models.contains_key("m1"));
+    }
+
+    fn loaded(id: &str, idle_secs: u64) -> (String, ModelSlot) {
+        let slot = ModelSlot {
+            model_id: id.into(),
+            port: 0,
+            status: EngineStatus::Ready,
+            idle_secs,
+            vram_est_gb: 1.0,
+            ngl: 99,
+            spec_mode: crate::engine::speculative::SpecMode::Off,
+            spec_stats: None,
+        };
+        (id.into(), slot)
+    }
+
+    /// A residency that talks to a stand-in for oMLX, and the stand-in.
+    async fn with_omlx() -> (SharedServerResidency, wiremock::MockServer) {
+        let omlx = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(200))
+            .mount(&omlx)
+            .await;
+        // Asked after an unload: still busy with it at first, then gone.
+        for (loaded, times) in [(true, 1), (false, u64::MAX)] {
+            let models = json!({ "models": [{ "id": "Qwen3-4B-4bit", "loaded": loaded }] });
+            wiremock::Mock::given(wiremock::matchers::path("/v1/models/status"))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(models))
+                .up_to_n_times(times)
+                .mount(&omlx)
+                .await;
+        }
+        let mut residency = make_residency();
+        residency.port = omlx.address().port();
+        (residency, omlx)
+    }
+
+    async fn unloaded(omlx: &wiremock::MockServer) -> Vec<String> {
+        let requests = omlx.received_requests().await.unwrap();
+        let unloads = requests.iter().filter(|r| r.method == "POST");
+        let mut paths: Vec<_> = unloads.map(|r| r.url.path().to_string()).collect();
+        paths.sort();
+        paths
+    }
+
+    #[tokio::test]
+    async fn unloading_a_model_frees_it_in_omlx_under_its_own_name() {
+        let (mut residency, omlx) = with_omlx().await;
+        let folder = "Qwen3-4B-4bit".to_string();
+        residency.reverse_map.insert(folder, "qwen3:4b".into());
+        residency.unload_model("qwen3:4b").await;
+        assert_eq!(unloaded(&omlx).await, ["/v1/models/Qwen3-4B-4bit/unload"]);
+        assert!(
+            !residency.has_loaded("Qwen3-4B-4bit").await,
+            "waited for it"
+        );
+        let asked = omlx.received_requests().await.unwrap().len();
+        assert_eq!(
+            asked, 4,
+            "one unload, two looks until it was gone, and this one"
+        );
+    }
+
+    #[tokio::test]
+    async fn idle_models_go_by_the_keep_alive_of_their_last_request_and_busy_ones_stay() {
+        let (mut residency, omlx) = with_omlx().await;
+        let ask = |keep_alive, running| Served {
+            keep_alive,
+            inflight: Arc::new(AtomicU32::new(running)),
+        };
+        for (id, idle_secs, served) in [
+            ("asked-for-0", 2, Some(ask(KeepAlive::Seconds(0), 0))),
+            ("busy", 9_999, Some(ask(KeepAlive::Seconds(0), 1))),
+            ("forever", 9_999, Some(ask(KeepAlive::Forever, 0))),
+            ("default-idle", 301, None),
+            ("default-fresh", 299, None),
+        ] {
+            let (id, slot) = loaded(id, idle_secs);
+            if let Some(served) = served {
+                residency.served.insert(id.clone(), served);
+            }
+            residency
+                .state
+                .write()
+                .await
+                .running_models
+                .insert(id, slot);
+        }
+        residency.evict_idle_models().await;
+        let expected = [
+            "/v1/models/asked-for-0/unload",
+            "/v1/models/default-idle/unload",
+        ];
+        assert_eq!(unloaded(&omlx).await, expected);
     }
 
     #[test]

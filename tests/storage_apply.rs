@@ -104,7 +104,6 @@ fn make_state(data_dir: PathBuf, models_dir: PathBuf) -> AppState {
     AppState {
         engine_state: Arc::new(RwLock::new(engine_state)),
         engine_config: EngineConfig::default(),
-        residency_kind: lmforge::engine::ResidencyKind::ProcessPool,
         adapter: Arc::new(EngineAdapterInstance::Llamacpp(LlamacppAdapter::default())),
         data_dir,
         models_dir,

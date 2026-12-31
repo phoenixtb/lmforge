@@ -7,7 +7,7 @@ use crate::engine::adapter::EngineAdapterInstance;
 use crate::engine::keepalive::KeepAlive;
 use crate::engine::process_pool::ProcessPoolResidency;
 use crate::engine::registry::EngineConfig;
-use crate::engine::residency::{Residency, ResidencyKind};
+use crate::engine::residency::Residency;
 use crate::engine::shared_server::SharedServerResidency;
 
 // ── Public types (shared data model, wire format) ────────────────────────────
@@ -270,13 +270,6 @@ enum ResidencyInstance {
 }
 
 impl ResidencyInstance {
-    fn kind(&self) -> ResidencyKind {
-        match self {
-            Self::ProcessPool(r) => r.kind(),
-            Self::SharedServer(r) => r.kind(),
-        }
-    }
-
     async fn ensure_model(
         &mut self,
         model_id: &str,
@@ -419,11 +412,6 @@ impl EngineManager {
 
     pub fn state(&self) -> Arc<RwLock<EngineState>> {
         self.residency.state()
-    }
-
-    /// Returns the active residency kind (for diagnostics / doctor).
-    pub fn residency_kind(&self) -> ResidencyKind {
-        self.residency.kind()
     }
 
     /// Legacy compat: sets overall status to Ready (models are loaded dynamically).

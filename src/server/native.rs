@@ -784,18 +784,7 @@ pub async fn model_unload(
         return still_in_use();
     }
 
-    let msg = if matches!(
-        state.residency_kind,
-        crate::engine::ResidencyKind::SharedServer
-    ) {
-        if unload_all {
-            r#"{"status":"unloading","message":"oMLX shared server stopped. Memory is managed natively by oMLX; models will reload on next request."}"#
-        } else {
-            r#"{"status":"advisory","message":"oMLX manages its own memory via native LRU. The model has been removed from LMForge status view; oMLX will evict it when memory pressure requires."}"#
-        }
-    } else {
-        r#"{"status":"unloading","message":"The engine has stopped. The next request for a model loads it again."}"#
-    };
+    let msg = r#"{"status":"unloading","message":"The memory is free. The next request for a model loads it again."}"#;
 
     Response::builder()
         .status(StatusCode::OK)

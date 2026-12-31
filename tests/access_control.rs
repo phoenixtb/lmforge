@@ -104,7 +104,6 @@ fn app_state(data_dir: &Path, config: LmForgeConfig) -> AppState {
             dismissed_errors: Default::default(),
         })),
         engine_config: EngineConfig::default(),
-        residency_kind: lmforge::engine::ResidencyKind::ProcessPool,
         adapter: Arc::new(EngineAdapterInstance::Llamacpp(LlamacppAdapter::default())),
         data_dir: data_dir.to_path_buf(),
         models_dir: data_dir.join("models"),
