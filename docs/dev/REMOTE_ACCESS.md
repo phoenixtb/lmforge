@@ -68,7 +68,8 @@ SHA-256 fingerprint, to compare with the one the desktop app shows:
 
 LMForge makes the certificate at the first start. No authority vouches for it, so each client has to get to know it once:
 
-- **Desktop app:** [add the engine](#add-the-engine-in-the-desktop-app) with the `https` address. **Test connection** shows the
+- **Desktop app:** [add the engine](#add-the-engine-in-the-desktop-app): choose it under **Find engines on this network**, or enter
+  the `https` address. **Test connection** shows the
   fingerprint of the certificate. If it is the one `lmforge tls` shows, click **Trust this certificate**. From then on the app
   accepts no other certificate for this engine.
 - **Other programs:** copy the certificate file, which is not secret, and name it to them: `curl --cacert cert.pem …`,
@@ -199,7 +200,8 @@ Then, in the desktop app on your own computer:
 <img src="../assets/remote-engine-menu.png" width="258" alt="The menu above the button under Select engine: This computer, gpu-box, and Manage engines…" />
 
 1. At the bottom of the sidebar, click the button under **Select engine**, then **Manage engines…**.
-2. Click **Add an engine…** and fill in the form:
+2. Click **Add an engine…**. If the engine is on the same network and uses [https](#2-https), click **Find engines on this
+   network** and choose it; that fills in address and name. Otherwise fill in the form yourself:
 
    | Field | Enter |
    |---|---|
@@ -260,6 +262,7 @@ Then connect a client:
 |---|---|---|
 | Nothing answers | the daemon listens on loopback only, or the firewall blocks the port | `bind_address` or `[tls]`, firewall; on macOS, allow the app to find devices on the local network |
 | The certificate is not trusted | the client does not know Caddy's authority, or the address has another name than the Caddyfile | install `root.crt`; use the name from the Caddyfile |
+| The search finds nothing | the engine has no `[tls]` or `announce = false`, is in another subnet, behind a tunnel or in a container, or a firewall blocks multicast DNS (UDP 5353) | enter the address |
 | macOS on the engine's machine: works there, but others get no answer | the firewall waits for your permission | allow `lmforge` in System Settings → Network → Firewall |
 | HTTP 502, "does not reach the engine" | the proxy runs, the daemon does not | `lmforge status` on its machine |
 | 401 `missing_or_invalid_api_key` | no key, or a wrong one, from an address that is not trusted or through a proxy | send `api_key` or `admin_key` |

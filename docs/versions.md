@@ -28,6 +28,7 @@ updates this file in the same commit. The lockfiles are authoritative for everyt
 | serde / serde_json | 1.0 / 1.0 | 1.0.228 / 1.0.149 | serialisation |
 | toml | 1.1 | 1.1.0 | `config.toml`, `engines.toml` |
 | tokio-rustls | 0.26 | 0.26.4 | https listener (rustls 0.23.37 with aws-lc-rs) |
+| mdns-sd (also in `src-tauri`) | 0.23 | 0.23.1 | announces and finds engines on the network |
 | rcgen | 0.14 | 0.14.12 | makes the certificate for https |
 | toml_edit | 0.25 | 0.25.8 | changes settings in `config.toml` and keeps its comments |
 | clap | 4.6 | 4.6.0 | CLI |

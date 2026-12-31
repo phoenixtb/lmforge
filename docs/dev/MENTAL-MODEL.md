@@ -198,6 +198,7 @@ Then it is unknown: not loopback, and in no network but `0.0.0.0/0`. Not every p
 | `src/server/mod.rs` | `api_routes`: every route with its tier; `cors_layer` |
 | `src/server/auth.rs` | `Keys` (which key opens what), `AuthPolicy::check`, `RouteTiers`, `Denial` (status, code, message) |
 | `src/server/origin.rs` | which `Origin` and `Host` values are accepted |
+| `src/server/discovery.rs` | announces the https port on the network ([ADR-017](../architecture/ADR-017-find-engines.md)) |
 | `src/server/tls.rs`, `src/cli/tls.rs` | certificate, https listener; `lmforge tls` |
 | `src/server/native.rs` | `config_get` hides the keys; `keep_file_only_settings` protects the settings above |
 
@@ -490,6 +491,9 @@ sequenceDiagram
    For a refused certificate the probe reads the fingerprint in a second handshake that it ends itself (`fingerprint_at`). After
    the user compared it, it is kept in `connections.json`, and the client for this engine accepts that certificate only,
    whatever name or address is in it. Each `Target` therefore has an HTTP client of its own.
+   "Find engines on this network" (`discovery.rs`) only fills in the form. Anyone on the network can announce an engine, so only `https`
+   ones are announced and listed: the comparison of the fingerprint comes before the key
+   ([ADR-017](../architecture/ADR-017-find-engines.md)).
 4. At start the key store is read on a thread of its own, because it may wait for the user to unlock it. Until then the
    page works without a key and shows the banner; the event `lf:key` makes it load again what was refused.
 5. Starting, stopping, restarting and choosing folders is offered for `LOCAL_ENGINE` only, and `local_only` in `lib.rs`
@@ -504,6 +508,7 @@ sequenceDiagram
 | `ui/src-tauri/src/connections.rs` | the list, `normalize`, `connections.json` |
 | `ui/src-tauri/src/keys.rs` | `Store` (the system's key store), keys it did not take |
 | `ui/src-tauri/src/certificate.rs` | accepts one certificate, by its fingerprint |
+| `ui/src-tauri/src/discovery.rs` | searches the network for announced engines |
 | `ui/src-tauri/src/probe.rs` | what an address and a key are good for |
 | `ui/src-tauri/src/connection_commands.rs` | the commands; none returns a key |
 | `ui/src/lib/connections.ts` | the page's half: switching, wording of test results |
@@ -626,6 +631,7 @@ finds it there.
 | "Test connection" names a refused certificate and a proxy that does not reach the daemon | `a_refused_certificate_is_told_apart_from_no_answer`, `an_engine_that_is_not_ready_is_no_proxy_without_an_engine` (`probe.rs`) |
 | https works with a client that trusts the certificate, which then counts by its own address; a silent client blocks nobody | `answers_a_client_that_trusts_the_certificate_and_knows_its_address`, `a_client_that_says_nothing_does_not_keep_others_waiting` (`tests/tls.rs`) |
 | The app accepts only the certificate the user compared, and warns when it changes | `only_the_certificate_the_user_compared_is_accepted` (`certificate.rs`), `trusts a certificate only after the user compared its fingerprint`, `warns when the certificate is not the trusted one any more` (`ui/src/routes/connections/page.test.ts`) |
+| Only the https port is announced, and a found engine only fills in the form | `announces_the_https_port_and_only_an_address_it_listens_on` (`src/server/discovery.rs`), `fills in an engine found on the network, and offers no known one` (`page.test.ts`) |
 | The key of a certificate LMForge made is readable by its owner only | `the_certificate_stays_until_it_is_renewed_and_its_key_is_private` (`tests/tls.rs`) |
 | A damaged list of engines is kept and named, not overwritten | `a_damaged_file_is_kept_aside_and_named` (`connections.rs`) |
 | The desktop app finds `lmforge` when it was not opened from a shell | `the_install_folders_follow_the_path_of_the_user`, `the_service_names_the_binary_it_starts` (`ui/src-tauri/src/lib.rs`) |
@@ -668,6 +674,7 @@ finds it there.
 | An optional admin key; `api_key` then only runs models | [ADR-014](../architecture/ADR-014-scoped-api-keys.md) |
 | Memory limits lower what admission sees as free, for llama.cpp only | [ADR-015](../architecture/ADR-015-memory-limits.md) |
 | https has a port of its own; the app trusts a certificate the engine made after the user compared its fingerprint | [ADR-016](../architecture/ADR-016-built-in-https.md) |
+| Engines with https announce themselves; the app searches on a click and trusts nothing it finds | [ADR-017](../architecture/ADR-017-find-engines.md) |
 | Versions are pinned and recorded; upgrades are separate changes | [versions.md](../versions.md) |
 
 **Open decisions**
@@ -712,6 +719,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-31 | PR-22 | The desktop app finds engines with https on the same network; `[tls] announce = false` turns the announcement off |
 | 2026-12-31 | PR-21 | https on a second port (`[tls]`), with the user's certificate or one LMForge makes; `lmforge tls` shows its fingerprint, and the desktop app trusts it after a comparison |
 | 2026-12-31 | PR-20a | `service stop` and `restart` take seconds also while the dashboard or the app is open |
 | 2026-12-31 | PR-20 | Saving settings changes their lines in `config.toml` and keeps comments and edits by hand |

@@ -194,7 +194,8 @@ answers of the test.
 - macOS asks for your login password when an updated app reads the key for the first time. Choose **Always Allow**.
 - macOS asks once whether the app may find devices on your local network. Without that permission no other engine answers.
 - With plain `http`, others on the network path can read the key and your chats. For `https`, put `enabled = true` under
-  `[tls]` instead of changing `bind_address`, open port 11443, and add the address that `lmforge tls` shows. The app asks you
+  `[tls]` instead of changing `bind_address`, open port 11443, and choose the engine under **Find engines on this network** in the
+  form, or enter the address that `lmforge tls` shows. The app asks you
   once to compare the certificate's fingerprint ([guide](docs/dev/REMOTE_ACCESS.md#2-https)).
 
 ### Uninstall
@@ -905,6 +906,7 @@ port         = 11443
 bind_address = "0.0.0.0"
 # cert_file  = "..."          # your own certificate (PEM); otherwise LMForge makes one
 # key_file   = "..."
+announce     = true           # lets the desktop app find this engine
 
 [resources]
 # max_gpu_memory_gb      = 12.0   # most GPU memory all loaded models may take together (llama.cpp only)
