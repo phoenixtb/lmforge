@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { HardwareProfile, ModelSlot, SysStats } from '$lib/api';
+import type { HardwareProfile, ModelSlot, SysStats } from '#lib/api.ts';
 import { gpuUse, limitsOf, memoryOf, parseLimit, whyNoLimits, withLimits } from './memory';
 
 describe('parseLimit', () => {

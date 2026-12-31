@@ -2,9 +2,9 @@ import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { render, screen, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import ConnectionSwitcher from '$lib/components/ConnectionSwitcher.svelte';
-import { setDesktopEngine } from '$lib/connection';
-import type { Overview, Probe } from '$lib/connections';
+import ConnectionSwitcher from '#lib/components/ConnectionSwitcher.svelte';
+import { setDesktopEngine } from '#lib/connection.ts';
+import type { Overview, Probe } from '#lib/connections.ts';
 import Page from './+page.svelte';
 
 const LOCAL = { name: 'This computer', address: 'http://127.0.0.1:11430' };

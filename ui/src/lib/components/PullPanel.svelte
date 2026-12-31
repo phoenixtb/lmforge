@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { pullModel, fmtBytes, type PullProgress } from '$lib/api';
-  import { toast } from '$lib/stores/toasts';
-  import { statusStore, activePull } from '$lib/stores/status';
-  import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
+  import { pullModel, fmtBytes, type PullProgress } from '#lib/api.ts';
+  import { toast } from '#lib/stores/toasts.ts';
+  import { statusStore, activePull } from '#lib/stores/status.ts';
+  import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
   import { open } from '@tauri-apps/plugin-dialog';
-  import { engineMachine, managesThisComputer } from '$lib/connection';
+  import { engineMachine, managesThisComputer } from '#lib/connection.ts';
 
   // Svelte 5 prop — pre-filled model ID (e.g. from a future entry point)
   let { prefill = '', ondone }: { prefill?: string; ondone?: () => void } = $props();

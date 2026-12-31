@@ -6,8 +6,8 @@
   import { tick } from 'svelte';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
-  import { switchTo, type Overview } from '$lib/connections';
-  import { toast } from '$lib/stores/toasts';
+  import { switchTo, type Overview } from '#lib/connections.ts';
+  import { toast } from '#lib/stores/toasts.ts';
 
   let { connections }: { connections: Overview } = $props();
   const MENU_WIDTH = 240;

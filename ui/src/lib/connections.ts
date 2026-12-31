@@ -1,8 +1,8 @@
 /** The desktop app's list of engines (`ui/src-tauri/src/connection_commands.rs`). */
 
 import { invoke } from '@tauri-apps/api/core';
-import { setDesktopEngine } from '$lib/connection';
-import { versionMismatch } from '$lib/version';
+import { setDesktopEngine } from '#lib/connection.ts';
+import { versionMismatch } from '#lib/version.ts';
 
 export interface Connection {
   name: string;

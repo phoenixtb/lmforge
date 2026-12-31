@@ -215,7 +215,7 @@ Commands that ask the daemon (`status`, `stop`, `run`, `models unload`, `models 
 being trusted: with `trusted_networks = []`, the rule behind a reverse proxy, it is not.
 
 The dashboard's own protection has two halves ([ADR-012](../architecture/ADR-012-ui-remote-connections.md)). What the
-page may load and run is a policy inside `index.html`, written by the build (`ui/svelte.config.js`) because it contains
+page may load and run is a policy inside `index.html`, written by the build (`ui/vite.config.js`) because it contains
 the hash of the page's inline script. What a page cannot say about itself, such as "do not put me in a frame", is a
 header from the daemon (`protect_dashboard` in `src/server/mod.rs`).
 
@@ -700,6 +700,7 @@ finds it there.
 | An old binary gives `api_key` full rights again | v0.3.0 and earlier do not know `admin_key` and ignore it | change `api_key` before a downgrade |
 | Behind nginx on the same machine everyone may manage the daemon | its requests come from loopback, and unlike most proxies nginx adds no header that gives it away unless configured to | `trusted_networks = []`, and check that `/lf/logs/list` without a key gives 401 ([REMOTE_ACCESS.md](./REMOTE_ACCESS.md)) |
 | `/ui` is a blank page | SvelteKit writes absolute URLs into a single-page bundle, so one built for the desktop app asks the daemon for `/_app/…` | build with `npm run build:web`; the daemon warns at startup about the wrong bundle. In UI code, wrap links in `resolve()` and static files in `asset()` from `$app/paths`, and compare `page.route.id`, not the URL |
+| A script that calls Vite's `build()` succeeds and writes no bundle | SvelteKit 3 runs the adapter in Vite's app build, which `vite build` does and `build()` does not | `createBuilder()` and `buildApp()`, as in `ui/scripts/build-web.mjs` |
 | `/ui` answers 404 | the daemon was built without the feature `dashboard` and finds no `ui/build-web` in its checkout, or `LMFORGE_UI_DIR` is set but empty; the startup log says so | `npm run build:web` in `ui/`, then `cargo build --features dashboard` |
 | UI code works on `localhost` and fails from another machine | a page opened as `http://<address>` is not a secure context: `crypto.randomUUID`, `navigator.clipboard` and others do not exist there | avoid them or fall back; the remote browser tests run on such a page |
 | A request to a closed port of the same machine takes two seconds on Windows | Windows tries to connect again before it reports the refusal | give connecting a limit of its own (`src/cli/daemon_client.rs`); a timeout alone does not mean that something listens |
@@ -724,6 +725,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-31 | PR-25 | UI on SvelteKit 3, Vite 8 and TypeScript 6; its settings are in `ui/vite.config.js`, and shared code is imported as `#lib/<file>` with the file's extension |
 | 2026-12-31 | PR-24 | `/api/generate` applies the chat template and answers in Ollama's format; `/api/chat` streams when `stream` is absent; whole numbers such as `300.0` are accepted as `keep_alive` |
 | 2026-12-31 | PR-23 | Unloading and per-request `keep_alive` work with oMLX; a model that runs on the CPU although there is a GPU is reported; dependencies without known vulnerabilities, checked in CI |
 | 2026-12-31 | PR-22 | The desktop app finds engines with https on the same network; `[tls] announce = false` turns the announcement off |

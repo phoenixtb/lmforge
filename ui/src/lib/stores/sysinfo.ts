@@ -8,7 +8,7 @@
  */
 
 import { writable, get } from 'svelte/store';
-import { getSysInfo, type SysStats } from '$lib/api';
+import { getSysInfo, type SysStats } from '#lib/api.ts';
 
 export const sysInfoStore = writable<SysStats | null>(null);
 export const sysInfoError = writable<string | null>(null);

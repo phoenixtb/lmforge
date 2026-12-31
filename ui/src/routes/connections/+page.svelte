@@ -2,16 +2,16 @@
 
 <script lang="ts">
   /** Desktop app only: the engines the app knows. A browser talks to the engine that served the page. */
-  import { invalidateAll } from '$app/navigation';
+  import { refreshAll } from '$app/navigation';
   import { getVersion } from '@tauri-apps/api/app';
-  import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
-  import { setKey } from '$lib/auth';
+  import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
+  import { setKey } from '#lib/auth.ts';
   import {
     describeProbe, findEngines, removeConnection, saveConnection, saveKey, startOver, switchTo, testConnection,
     type Connection, type Overview,
-  } from '$lib/connections';
-  import { dragOnEmpty } from '$lib/drag';
-  import { toast } from '$lib/stores/toasts';
+  } from '#lib/connections.ts';
+  import { dragOnEmpty } from '#lib/drag.ts';
+  import { toast } from '#lib/stores/toasts.ts';
 
   let { data }: { data: { connections: Overview | null } } = $props();
   const overview = $derived(data.connections);
@@ -51,7 +51,7 @@
   async function trust(connection: Connection, certificate: string) {
     try {
       const saved = await saveConnection({ ...connection, certificate }, connection.address);
-      await invalidateAll();
+      await refreshAll();
       await test(saved);
     } catch (e) {
       results[connection.address] = { ok: false, text: String(e) };
@@ -119,7 +119,7 @@
       form = null;
       delete results[saved.address];
       if (inUse && moved) return startOver();
-      await invalidateAll();
+      await refreshAll();
     } catch (e) {
       formResult = { ok: false, text: String(e) };
     } finally {
@@ -138,7 +138,7 @@
       toast.error(String(e), 10_000);
     }
     if (inUse) startOver();
-    else await invalidateAll();
+    else await refreshAll();
   }
 
   const use = ({ address }: Connection) =>

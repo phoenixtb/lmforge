@@ -1,6 +1,6 @@
 <script lang="ts">
   /** Says that something on the page could not load without the key, and offers to enter it. */
-  import { askForKey, keyNeeded } from '$lib/auth';
+  import { askForKey, keyNeeded } from '#lib/auth.ts';
 </script>
 
 {#if $keyNeeded}

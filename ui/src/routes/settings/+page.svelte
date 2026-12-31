@@ -7,17 +7,17 @@
   import { asset } from '$app/paths';
   import { onMount } from 'svelte';
   import { type as osType, arch as osArch } from '@tauri-apps/plugin-os';
-  import { onKeyEntered } from '$lib/auth';
-  import { engineAddress, engineMachine, managesThisComputer } from '$lib/connection';
-  import { dragOnEmpty } from '$lib/drag';
-  import { toast } from '$lib/stores/toasts';
-  import { statusStore } from '$lib/stores/status';
-  import MemoryLimits from '$lib/components/MemoryLimits.svelte';
+  import { onKeyEntered } from '#lib/auth.ts';
+  import { engineAddress, engineMachine, managesThisComputer } from '#lib/connection.ts';
+  import { dragOnEmpty } from '#lib/drag.ts';
+  import { toast } from '#lib/stores/toasts.ts';
+  import { statusStore } from '#lib/stores/status.ts';
+  import MemoryLimits from '#lib/components/MemoryLimits.svelte';
   import {
     getEngines, getConfig, postConfig, applyStorage,
     getHealth, getHardware,
     type EngineInfo, type LfConfig, type HardwareProfile,
-  } from '$lib/api';
+  } from '#lib/api.ts';
 
   // ── Daemon config (storage dirs) ────────────────────────────────────────────
   let cfg = $state<LfConfig & { restart_required?: boolean }>({});
@@ -816,7 +816,7 @@ lmforge service status          # show installation status`}</pre>
         <section class="settings-section">
           <h2 class="section-title">About LMForge</h2>
           <div class="about-card">
-            <img src={asset('/lmforge-logo.png')} alt="LMForge" class="about-logo" />
+            <img src={asset('lmforge-logo.png')} alt="LMForge" class="about-logo" />
             <div class="about-name">LMForge</div>
             <div class="about-tagline">Local AI model engine &amp; management UI</div>
             <div class="about-links">

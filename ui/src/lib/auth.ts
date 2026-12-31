@@ -9,9 +9,9 @@
  */
 
 import { writable } from 'svelte/store';
-import { baseUrl, isDesktop } from '$lib/connection';
-import { saveKey } from '$lib/connections';
-import { toast } from '$lib/stores/toasts';
+import { baseUrl, isDesktop } from '#lib/connection.ts';
+import { saveKey } from '#lib/connections.ts';
+import { toast } from '#lib/stores/toasts.ts';
 
 /**
  * What a refused request needs a key for. `use`: run models and read state;

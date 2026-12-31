@@ -15,13 +15,13 @@
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { onDestroy } from 'svelte';
-  import { dismissLoadError, type ModelLoadError } from '$lib/api';
+  import { dismissLoadError, type ModelLoadError } from '#lib/api.ts';
   import {
     dismissedErrors,
     dismissError,
     errorKey,
     pruneDismissed,
-  } from '$lib/stores/dismissedErrors';
+  } from '#lib/stores/dismissedErrors.ts';
 
   let { errors = [] }: { errors: [string, ModelLoadError][] } = $props();
 

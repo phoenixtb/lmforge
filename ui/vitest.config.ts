@@ -10,7 +10,6 @@ export default defineConfig({
   plugins: [svelte(), svelteTesting()],
   resolve: {
     alias: {
-      $lib: fileURLToPath(new URL('./src/lib', import.meta.url)),
       '$app/navigation': fileURLToPath(
         new URL('./src/test-stubs/app-navigation.ts', import.meta.url),
       ),

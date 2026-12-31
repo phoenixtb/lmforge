@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { statusStore, isOnline } from '$lib/stores/status';
-  import { fmtUptime } from '$lib/api';
+  import { statusStore, isOnline } from '#lib/stores/status.ts';
+  import { fmtUptime } from '#lib/api.ts';
 
   // Derive display values from the reactive store
   $: status    = $statusStore.overall_status;

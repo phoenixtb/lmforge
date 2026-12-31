@@ -45,12 +45,12 @@ updates this file in the same commit. The lockfiles are authoritative for everyt
 
 | Library | Requirement | Resolved | Role |
 |---|---|---|---|
-| svelte | ~5.61.1 | 5.61.1 | UI framework (runes) |
-| @sveltejs/kit | ^2.26.0 | 2.70.4 | app framework (SPA via `adapter-static` 3.0.11) |
-| vite | ^6.0.3 | 6.4.6 | bundler / dev server |
-| typescript | ~5.6.2 | 5.6.3 | type checking |
-| svelte-check | ^4.0.0 | 4.4.5 | Svelte type checks |
-| vitest | ^5.1.2 | 5.1.2 | unit tests (with `@testing-library/svelte` 5.3.1, jsdom 29.1.1) |
+| svelte | ~5.64.0 | 5.64.0 | UI framework (runes) |
+| @sveltejs/kit | ^3.7.1 | 3.7.1 | app framework (SPA via `adapter-static` 4.0.3 and `vite-plugin-svelte` 7.4.0) |
+| vite | ^8.4.6 | 8.4.6 | bundler / dev server |
+| typescript | ~6.0.3 | 6.0.3 | type checking; 7 is out, but `svelte-check` calls its support experimental |
+| svelte-check | ^4.8.2 | 4.8.2 | Svelte type checks |
+| vitest | ^5.1.2 | 5.1.2 | unit tests (with `@testing-library/svelte` 5.4.2, `jest-dom` 8.0.0, jsdom 31.3.0) |
 | @playwright/test (dev) | ^1.66.1 | 1.66.1 | browser tests of the dashboard at `/ui` |
 | @axe-core/playwright (dev) | ^4.14.1 | 4.14.1 | accessibility checks in those tests |
 | @tauri-apps/api | ^2 | 2.10.1 | Tauri JS bridge |

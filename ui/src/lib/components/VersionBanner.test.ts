@@ -2,12 +2,12 @@ import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { render, screen } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { getHealth } from '$lib/api';
-import { setDesktopEngine } from '$lib/connection';
-import { daemonOnline } from '$lib/stores/status';
+import { getHealth } from '#lib/api.ts';
+import { setDesktopEngine } from '#lib/connection.ts';
+import { daemonOnline } from '#lib/stores/status.ts';
 import VersionBanner from './VersionBanner.svelte';
 
-vi.mock('$lib/api', () => ({ getHealth: vi.fn() }));
+vi.mock('#lib/api.ts', () => ({ getHealth: vi.fn() }));
 const engineIs = (version: string) => vi.mocked(getHealth).mockResolvedValue({ status: 'ok', version });
 
 beforeEach(() => {

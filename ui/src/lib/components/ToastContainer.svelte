@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { toasts, dismiss, type Toast } from '$lib/stores/toasts';
+  import { toasts, dismiss, type Toast } from '#lib/stores/toasts.ts';
 
   const ICONS: Record<string, string> = {
     success: '✓',

@@ -1,14 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { listModels, getCatalog, fetchHfSizesBatch, type ModelEntry, type CatalogEntry } from '$lib/api';
-  import { statusStore } from '$lib/stores/status';
-  import { hardwareStore } from '$lib/stores/hardware';
-  import { toast } from '$lib/stores/toasts';
-  import { onKeyEntered } from '$lib/auth';
-  import { dragOnEmpty } from '$lib/drag';
-  import ModelCard from '$lib/components/ModelCard.svelte';
-  import CatalogCard from '$lib/components/CatalogCard.svelte';
-  import PullPanel from '$lib/components/PullPanel.svelte';
+  import { listModels, getCatalog, fetchHfSizesBatch, type ModelEntry, type CatalogEntry } from '#lib/api.ts';
+  import { statusStore } from '#lib/stores/status.ts';
+  import { hardwareStore } from '#lib/stores/hardware.ts';
+  import { toast } from '#lib/stores/toasts.ts';
+  import { onKeyEntered } from '#lib/auth.ts';
+  import { dragOnEmpty } from '#lib/drag.ts';
+  import ModelCard from '#lib/components/ModelCard.svelte';
+  import CatalogCard from '#lib/components/CatalogCard.svelte';
+  import PullPanel from '#lib/components/PullPanel.svelte';
 
   // ── Tabs ───────────────────────────────────────────────────────────────────
   type Tab = 'installed' | 'recommended' | 'discover' | 'add';
