@@ -234,7 +234,8 @@
             "header": [{ "key": "Content-Type", "value": "application/json" }],
             "body": { "mode": "raw", "raw": "{\n  \"model\": \"{{chatModel}}\",\n  \"prompt\": \"Write a haiku about databases.\",\n  \"stream\": false\n}" },
             "url": { "raw": "{{baseUrl}}/api/generate", "host": ["{{baseUrl}}"], "path": ["api", "generate"] }
-          }
+          },
+          "description": "Applies the chat template of the model; answers in `response`. `raw: true` continues the prompt instead. Without a prompt it loads the model, or unloads it with `keep_alive: 0`."
         }
       ]
     },

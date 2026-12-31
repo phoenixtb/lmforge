@@ -1391,7 +1391,7 @@ pub async fn storage_apply(
 }
 
 /// The engine did not stop, so nothing was unloaded and no file was touched.
-fn still_in_use() -> Response<Body> {
+pub(super) fn still_in_use() -> Response<Body> {
     error!("The engine did not stop in time");
     apply_err(
         StatusCode::INTERNAL_SERVER_ERROR,

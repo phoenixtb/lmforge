@@ -376,7 +376,8 @@ pub async fn proxy_request_assembling_stream(
     path: &str,
     body: Bytes,
 ) -> Result<(u16, String), (u16, String)> {
-    // Patch body: force stream: true
+    // Patch body: force stream: true, and ask for the token counts, which engines
+    // leave out of a stream otherwise.
     let mut body_val: serde_json::Value = serde_json::from_slice(&body).map_err(|e| {
         (
             400u16,
@@ -388,6 +389,10 @@ pub async fn proxy_request_assembling_stream(
     })?;
     if let Some(obj) = body_val.as_object_mut() {
         obj.insert("stream".to_string(), serde_json::Value::Bool(true));
+        obj.insert(
+            "stream_options".to_string(),
+            serde_json::json!({ "include_usage": true }),
+        );
     }
     let patched = serde_json::to_vec(&body_val).map_err(|e| {
         (

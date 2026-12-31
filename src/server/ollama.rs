@@ -10,38 +10,306 @@ use tracing::debug;
 use super::AppState;
 use super::proxy;
 use super::thinking;
+use crate::engine::keepalive::KeepAlive;
+use crate::engine::manager::unload;
 
-/// `POST /api/chat` — Ollama-compatible chat endpoint
-/// Translates between Ollama and OpenAI formats
-pub async fn chat(State(state): State<AppState>, body: Bytes) -> impl IntoResponse {
-    // Parse Ollama request
-    let ollama_req: serde_json::Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(e) => {
-            return Response::builder()
-                .status(StatusCode::BAD_REQUEST)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(format!(r#"{{"error":"Invalid JSON: {}"}}"#, e)))
-                .unwrap();
+/// How the two routes lay out the same answer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shape {
+    /// `/api/chat`: `message.content`, `message.thinking`.
+    Chat,
+    /// `/api/generate`: `response`, `thinking`.
+    Generate,
+}
+
+impl Shape {
+    fn answer(self, model: &str, content: &str, thinking: &str) -> serde_json::Value {
+        let mut answer = serde_json::json!({
+            "model": model,
+            "created_at": chrono::Utc::now().to_rfc3339(),
+            "done": false,
+        });
+        let text = match self {
+            Self::Chat => {
+                answer["message"] = serde_json::json!({ "role": "assistant", "content": content });
+                &mut answer["message"]
+            }
+            Self::Generate => {
+                answer["response"] = content.into();
+                &mut answer
+            }
+        };
+        if !thinking.is_empty() {
+            text["thinking"] = thinking.into();
         }
-    };
+        answer
+    }
+}
 
-    debug!(model = ?ollama_req.get("model"), "Ollama /api/chat request");
+/// What the last line of an answer adds.
+#[derive(Default)]
+struct End {
+    /// OpenAI's `finish_reason`, or `load` / `unload`.
+    reason: Option<String>,
+    /// OpenAI's `usage`.
+    usage: Option<serde_json::Value>,
+    tool_calls: Option<serde_json::Value>,
+}
+
+impl End {
+    fn add_to(self, mut answer: serde_json::Value, elapsed: std::time::Duration) -> String {
+        answer["done"] = true.into();
+        // Ollama has no reason of its own for tool calls.
+        let reason = self.reason.filter(|reason| reason != "tool_calls");
+        answer["done_reason"] = reason.unwrap_or_else(|| "stop".to_string()).into();
+        answer["total_duration"] = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX).into();
+        for (ollama, openai) in [
+            ("prompt_eval_count", "prompt_tokens"),
+            ("eval_count", "completion_tokens"),
+        ] {
+            let count = self.usage.as_ref().and_then(|usage| usage.get(openai));
+            if let Some(count) = count.filter(|count| count.is_number()) {
+                answer[ollama] = count.clone();
+            }
+        }
+        if let Some(tool_calls) = self.tool_calls {
+            answer["message"]["tool_calls"] = tool_calls;
+        }
+        answer.to_string()
+    }
+}
+
+fn json_response(status: StatusCode, body: String) -> axum::response::Response {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body))
+        .expect("a status and a static header are valid")
+}
+
+fn bad_request(message: &str) -> axum::response::Response {
+    let body = serde_json::json!({ "error": message });
+    json_response(StatusCode::BAD_REQUEST, body.to_string())
+}
+
+/// `POST /api/chat`
+pub async fn chat(State(state): State<AppState>, body: Bytes) -> axum::response::Response {
+    let request: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(e) => return bad_request(&format!("Invalid JSON: {e}")),
+    };
+    let messages = request.get("messages").and_then(|m| m.as_array());
+    if messages.is_none_or(Vec::is_empty) {
+        return load_or_unload(&state, &request, Shape::Chat).await;
+    }
+    answer(&state, &request, Shape::Chat).await
+}
+
+/// `POST /api/generate` — a chat with one message, unless `raw` is set.
+pub async fn generate(State(state): State<AppState>, body: Bytes) -> axum::response::Response {
+    let request: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(e) => return bad_request(&format!("Invalid JSON: {e}")),
+    };
+    match Generate::from(&request) {
+        Ok(Generate::Nothing) => load_or_unload(&state, &request, Shape::Generate).await,
+        Ok(Generate::Chat(chat)) => answer(&state, &chat, Shape::Generate).await,
+        Ok(Generate::Raw) => complete(&state, &request).await,
+        Err(message) => bad_request(message),
+    }
+}
+
+/// What a request to `/api/generate` asks for.
+#[derive(Debug, PartialEq)]
+enum Generate {
+    /// No prompt: Ollama's way to load a model, or to unload it.
+    Nothing,
+    /// The same request for `/api/chat`.
+    Chat(serde_json::Value),
+    /// The prompt goes to the model as it is, without its chat template.
+    Raw,
+}
+
+impl Generate {
+    fn from(request: &serde_json::Value) -> Result<Self, &'static str> {
+        let text = |field: &str| request.get(field).and_then(|v| v.as_str()).unwrap_or("");
+        if !text("suffix").is_empty() {
+            return Err("suffix is not supported");
+        }
+        if !text("template").is_empty() {
+            return Err("template is not supported: a model uses its own, or none with raw");
+        }
+        let images = request.get("images").and_then(|v| v.as_array());
+        let images = images.filter(|images| !images.is_empty());
+        if text("prompt").is_empty() && images.is_none() {
+            return Ok(Self::Nothing);
+        }
+        if request.get("raw").and_then(|v| v.as_bool()) == Some(true) {
+            if !text("system").is_empty() || images.is_some() {
+                return Err("raw does not support system or images");
+            }
+            return Ok(Self::Raw);
+        }
+        let mut messages = Vec::new();
+        if !text("system").is_empty() {
+            messages.push(serde_json::json!({ "role": "system", "content": text("system") }));
+        }
+        let mut user = serde_json::json!({ "role": "user", "content": text("prompt") });
+        if let Some(images) = images {
+            user["images"] = images.clone().into();
+        }
+        messages.push(user);
+        let mut chat = request.clone();
+        chat["messages"] = messages.into();
+        Ok(Self::Chat(chat))
+    }
+}
+
+fn requested_model(request: &serde_json::Value) -> &str {
+    let model = request.get("model").and_then(|v| v.as_str());
+    model.unwrap_or("default")
+}
+
+/// Ollama streams unless it is told not to.
+fn wants_stream(request: &serde_json::Value) -> bool {
+    let stream = request.get("stream").and_then(|v| v.as_bool());
+    stream.unwrap_or(true)
+}
+
+/// A request without input loads the model, or unloads it with `keep_alive: 0`.
+async fn load_or_unload(
+    state: &AppState,
+    request: &serde_json::Value,
+    shape: Shape,
+) -> axum::response::Response {
+    let started = std::time::Instant::now();
+    let model = requested_model(request);
+    let keep_alive = match super::requested_keep_alive(request) {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    let reason = if keep_alive == Some(KeepAlive::Seconds(0)) {
+        if !unload(&state.command_tx, Some(model.to_string())).await {
+            return super::native::still_in_use();
+        }
+        "unload"
+    } else {
+        if let Err(resp) = state.ensure_model(model, keep_alive).await {
+            return resp;
+        }
+        "load"
+    };
+    let end = End {
+        reason: Some(reason.to_string()),
+        ..End::default()
+    };
+    let answer = end.add_to(shape.answer(model, "", ""), started.elapsed());
+    json_response(StatusCode::OK, answer)
+}
+
+/// `raw`: the engine continues the prompt.
+async fn complete(state: &AppState, request: &serde_json::Value) -> axum::response::Response {
+    let started = std::time::Instant::now();
+    let model = requested_model(request);
+    let keep_alive = match super::requested_keep_alive(request) {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    let guard = match state.ensure_model_request(model, keep_alive).await {
+        Ok(guard) => guard,
+        Err(resp) => return resp,
+    };
+    let mut completion = translate_ollama_to_openai(request);
+    completion["prompt"] = request["prompt"].clone();
+    if let Some(fields) = completion.as_object_mut() {
+        fields.remove("think"); // belongs to the chat template
+    }
+    let index = crate::model::index::ModelIndex::load(&state.data_dir, &state.models_dir)
+        .unwrap_or_default();
+    name_for_engine(&mut completion, &index, model);
+
+    let client = proxy::build_proxy_client();
+    let (port, path) = (guard.port(), "/v1/completions");
+    let body = Bytes::from(completion.to_string());
+    let response = if wants_stream(request) {
+        let stream = proxy::proxy_stream(&client, port, path, body).await;
+        ollama_stream(stream, model, Shape::Generate)
+    } else {
+        let answer = proxy::proxy_request(&client, port, path, body).await;
+        ollama_answer(answer, model, Shape::Generate, started.elapsed())
+    };
+    super::attach_inflight_guard(response, guard)
+}
+
+/// Engines know a model by the name of its folder.
+fn name_for_engine(
+    request: &mut serde_json::Value,
+    index: &crate::model::index::ModelIndex,
+    model: &str,
+) {
+    if let Some(entry) = index.get(model)
+        && let Some(folder) = std::path::Path::new(&entry.path).file_name()
+    {
+        request["model"] = folder.to_string_lossy().into();
+    }
+}
+
+fn ollama_stream(
+    stream: Result<Body, (u16, String)>,
+    model: &str,
+    shape: Shape,
+) -> axum::response::Response {
+    match stream {
+        Ok(stream) => Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/x-ndjson")
+            .body(translate_openai_stream_to_ollama_ndjson(
+                stream, model, shape,
+            ))
+            .expect("a status and a static header are valid"),
+        Err((status, text)) => engine_error(status, text),
+    }
+}
+
+fn ollama_answer(
+    answer: Result<(u16, String), (u16, String)>,
+    model: &str,
+    shape: Shape,
+    elapsed: std::time::Duration,
+) -> axum::response::Response {
+    match answer {
+        Ok((status, text)) if (200..300).contains(&status) => {
+            let answer = translate_openai_to_ollama(&text, model, shape, elapsed);
+            json_response(StatusCode::OK, answer)
+        }
+        Ok((status, text)) | Err((status, text)) => engine_error(status, text),
+    }
+}
+
+fn engine_error(status: u16, text: String) -> axum::response::Response {
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+    json_response(status, text)
+}
+
+/// Have the engine answer a chat, and lay the answer out as Ollama does.
+async fn answer(
+    state: &AppState,
+    ollama_req: &serde_json::Value,
+    shape: Shape,
+) -> axum::response::Response {
+    let started = std::time::Instant::now();
+    debug!(model = ?ollama_req.get("model"), ?shape, "Ollama request");
 
     // Translate to OpenAI format (also copies think field if present)
-    let mut openai_req = translate_ollama_to_openai(&ollama_req);
+    let mut openai_req = translate_ollama_to_openai(ollama_req);
 
     // Capture think intent before apply_think_for_engine removes the field
     let has_think = thinking::request_has_think(&openai_req);
 
-    let model_id = ollama_req
-        .get("model")
-        .and_then(|v| v.as_str())
-        .unwrap_or("default")
-        .to_string();
-    let keep_alive = match super::requested_keep_alive(&ollama_req) {
+    let model_id = requested_model(ollama_req);
+    let keep_alive = match super::requested_keep_alive(ollama_req) {
         Ok(value) => value,
-        Err(resp) => return resp.into_response(),
+        Err(resp) => return resp,
     };
 
     // Load the index BEFORE ensure_model so we can reject vision requests for
@@ -51,9 +319,9 @@ pub async fn chat(State(state): State<AppState>, body: Bytes) -> impl IntoRespon
 
     // Vision capability gate: reject image_url content blocks on non-vision models.
     if let Err(resp) =
-        crate::server::openai::check_vision_capability_pub(&index, &model_id, &openai_req)
+        crate::server::openai::check_vision_capability_pub(&index, model_id, &openai_req)
     {
-        return resp.into_response();
+        return resp;
     }
 
     // Preflight remote image URLs (Ollama path benefits identically — it
@@ -63,12 +331,12 @@ pub async fn chat(State(state): State<AppState>, body: Bytes) -> impl IntoRespon
         && let Err(resp) =
             crate::server::image_preflight::normalise_image_urls(&mut openai_req).await
     {
-        return resp.into_response();
+        return resp;
     }
 
-    let guard = match state.ensure_model_request(&model_id, keep_alive).await {
+    let guard = match state.ensure_model_request(model_id, keep_alive).await {
         Ok(g) => g,
-        Err(resp) => return resp.into_response(),
+        Err(resp) => return resp,
     };
     let engine_port = guard.port();
 
@@ -78,29 +346,18 @@ pub async fn chat(State(state): State<AppState>, body: Bytes) -> impl IntoRespon
     thinking::apply_thinking_sampling_defaults(&mut openai_req, has_think);
 
     // Engine-aware think translation (Ollama path was previously missing this entirely)
-    let model_caps = index.get(&model_id).map(|e| &e.capabilities);
+    let model_caps = index.get(model_id).map(|e| &e.capabilities);
     thinking::apply_think_for_engine(&mut openai_req, &state.engine_config.id, model_caps);
 
     // Fix #5c: floor max_tokens for native-reasoning models so reasoning can't
     // starve the answer (mirrors the OpenAI path's prepare_request).
     thinking::apply_native_reasoning_floor(&mut openai_req, model_caps);
 
-    if let Some(entry) = index.get(&model_id)
-        && let Some(dir_name) = std::path::Path::new(&entry.path).file_name()
-        && let Some(obj) = openai_req.as_object_mut()
-    {
-        obj.insert(
-            "model".to_string(),
-            serde_json::Value::String(dir_name.to_string_lossy().to_string()),
-        );
-    }
+    name_for_engine(&mut openai_req, &index, model_id);
 
     let openai_body = serde_json::to_vec(&openai_req).unwrap_or_default();
 
-    let is_stream = ollama_req
-        .get("stream")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
+    let is_stream = wants_stream(ollama_req);
     let client = proxy::build_proxy_client();
 
     let thinking_adapter = thinking::adapter_for_engine(&state.engine_config.id);
@@ -150,23 +407,7 @@ pub async fn chat(State(state): State<AppState>, body: Bytes) -> impl IntoRespon
             )
             .await
         };
-        match openai_stream {
-            Ok(stream_body) => {
-                // Translate the OpenAI SSE stream into Ollama-style NDJSON
-                // chunks: one JSON object per line, terminated by `done:true`.
-                let translated = translate_openai_stream_to_ollama_ndjson(stream_body);
-                Response::builder()
-                    .status(StatusCode::OK)
-                    .header(header::CONTENT_TYPE, "application/x-ndjson")
-                    .body(translated)
-                    .unwrap()
-            }
-            Err((status, text)) => Response::builder()
-                .status(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY))
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(text))
-                .unwrap(),
-        }
+        ollama_stream(openai_stream, model_id, shape)
     } else if has_think {
         // Non-streaming + think: assemble stream internally, then translate to Ollama format
         match tokio::time::timeout(
@@ -180,19 +421,7 @@ pub async fn chat(State(state): State<AppState>, body: Bytes) -> impl IntoRespon
         )
         .await
         {
-            Ok(Ok((status, text))) => {
-                let ollama_resp = translate_openai_to_ollama_chat(&text);
-                Response::builder()
-                    .status(StatusCode::from_u16(status).unwrap_or(StatusCode::OK))
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(ollama_resp))
-                    .unwrap()
-            }
-            Ok(Err((status, text))) => Response::builder()
-                .status(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY))
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(text))
-                .unwrap(),
+            Ok(answer) => ollama_answer(answer, model_id, shape, started.elapsed()),
             Err(_elapsed) => Response::builder()
                 .status(StatusCode::GATEWAY_TIMEOUT)
                 .header(header::CONTENT_TYPE, "application/json")
@@ -202,93 +431,25 @@ pub async fn chat(State(state): State<AppState>, body: Bytes) -> impl IntoRespon
                 .unwrap(),
         }
     } else {
-        match proxy::proxy_request(
+        let answer = proxy::proxy_request(
             &client,
             engine_port,
             "/v1/chat/completions",
             Bytes::from(openai_body),
         )
-        .await
-        {
-            Ok((status, text)) => {
-                // Native-reasoning + inline-think engine: split `<think>` tags
-                // out of content before translation (parity with streaming).
-                let text = if model_caps.map(|c| c.native_reasoning).unwrap_or(false)
-                    && thinking_adapter.inline_think()
-                    && (200..300).contains(&status)
-                {
-                    thinking::split_think_in_response(&text).unwrap_or(text)
-                } else {
-                    text
-                };
-                // Translate OpenAI response back to Ollama format
-                let ollama_resp = translate_openai_to_ollama_chat(&text);
-                Response::builder()
-                    .status(StatusCode::from_u16(status).unwrap_or(StatusCode::OK))
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(ollama_resp))
-                    .unwrap()
-            }
-            Err((status, text)) => Response::builder()
-                .status(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY))
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(text))
-                .unwrap(),
-        }
-    };
-    super::attach_inflight_guard(response, guard)
-}
-
-/// `POST /api/generate` — Ollama-compatible generate endpoint
-pub async fn generate(State(state): State<AppState>, body: Bytes) -> impl IntoResponse {
-    let mut body_value: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-    let model_id = body_value
-        .get("model")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let keep_alive = match super::requested_keep_alive(&body_value) {
-        Ok(value) => value,
-        Err(resp) => return resp.into_response(),
-    };
-    if let Some(obj) = body_value.as_object_mut() {
-        obj.remove("keep_alive");
-    }
-
-    let guard = match state.ensure_model_request(&model_id, keep_alive).await {
-        Ok(g) => g,
-        Err(resp) => return resp.into_response(),
-    };
-    let engine_port = guard.port();
-
-    let index = crate::model::index::ModelIndex::load(&state.data_dir, &state.models_dir)
-        .unwrap_or_default();
-    if let Some(entry) = index.get(&model_id)
-        && let Some(dir_name) = std::path::Path::new(&entry.path).file_name()
-        && let Some(obj) = body_value.as_object_mut()
-    {
-        obj.insert(
-            "model".to_string(),
-            serde_json::Value::String(dir_name.to_string_lossy().to_string()),
+        .await;
+        // Native-reasoning + inline-think engine: split `<think>` tags
+        // out of content before translation (parity with streaming).
+        let splits =
+            model_caps.is_some_and(|c| c.native_reasoning) && thinking_adapter.inline_think();
+        let answer = answer.map(
+            |(status, text)| match thinking::split_think_in_response(&text) {
+                Some(split) if splits && (200..300).contains(&status) => (status, split),
+                _ => (status, text),
+            },
         );
-    }
-
-    let forwarded_body = Bytes::from(serde_json::to_vec(&body_value).unwrap_or_default());
-
-    let client = proxy::build_proxy_client();
-    let response =
-        match proxy::proxy_request(&client, engine_port, "/v1/completions", forwarded_body).await {
-            Ok((status, text)) => Response::builder()
-                .status(StatusCode::from_u16(status).unwrap_or(StatusCode::OK))
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(text))
-                .unwrap(),
-            Err((status, text)) => Response::builder()
-                .status(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY))
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(text))
-                .unwrap(),
-        };
+        ollama_answer(answer, model_id, shape, started.elapsed())
+    };
     super::attach_inflight_guard(response, guard)
 }
 
@@ -384,9 +545,11 @@ fn translate_ollama_to_openai(ollama: &serde_json::Value) -> serde_json::Value {
         openai["messages"] = serde_json::Value::Array(translated);
     }
 
-    // Stream
-    if let Some(stream) = ollama.get("stream") {
-        openai["stream"] = stream.clone();
+    // Engines do not stream unless they are told to, and count tokens only then.
+    let stream = wants_stream(ollama);
+    openai["stream"] = stream.into();
+    if stream {
+        openai["stream_options"] = serde_json::json!({ "include_usage": true });
     }
 
     // Think mode
@@ -436,8 +599,15 @@ fn translate_ollama_to_openai(ollama: &serde_json::Value) -> serde_json::Value {
         if let Some(temp) = options.get("temperature") {
             openai["temperature"] = temp.clone();
         }
-        if let Some(num_predict) = options.get("num_predict") {
-            openai["max_tokens"] = num_predict.clone();
+        // Negative means "no limit" in Ollama, which is what engines do without one.
+        let num_predict = options.get("num_predict").and_then(|n| n.as_i64());
+        if let Some(num_predict) = num_predict.filter(|n| *n >= 0) {
+            openai["max_tokens"] = num_predict.into();
+        }
+        for same_name in ["stop", "seed"] {
+            if let Some(value) = options.get(same_name) {
+                openai[same_name] = value.clone();
+            }
         }
         if let Some(num_ctx) = options.get("num_ctx") {
             openai["num_ctx"] = num_ctx.clone();
@@ -468,26 +638,22 @@ fn translate_ollama_to_openai(ollama: &serde_json::Value) -> serde_json::Value {
     openai
 }
 
-/// Translate an OpenAI SSE chat stream into Ollama's NDJSON streaming format.
+/// Translate an OpenAI SSE stream into Ollama's: one JSON object per line, the
+/// last one with `done: true`.
 ///
-/// Ollama frames every chunk as a single JSON line:
-///   `{"model":"...","created_at":"...","message":{"role":"assistant","content":"..."},"done":false}\n`
-/// terminated by a final `done:true` line that includes `total_duration` (ns).
-///
-/// We map each OpenAI `delta.content` to `message.content`, propagate
-/// `delta.reasoning_content` as `message.thinking` (Ollama's convention), and
-/// emit a synthetic `done:true` chunk on `[DONE]` so naive Ollama clients
-/// don't hang waiting for it.
-fn translate_openai_stream_to_ollama_ndjson(openai: Body) -> Body {
+/// The last line waits for the end of the stream, because the token counts come
+/// after the finish reason. It is sent as well when the engine breaks off, so that
+/// clients do not wait for it.
+fn translate_openai_stream_to_ollama_ndjson(openai: Body, model: &str, shape: Shape) -> Body {
     let started = std::time::Instant::now();
     let mut byte_stream = openai.into_data_stream();
+    let model = model.to_string();
 
     let s = stream! {
         // Bytes, not String: a multi-byte UTF-8 char split across chunks must
         // be reassembled before decoding or it turns into U+FFFD.
         let mut line_buf: Vec<u8> = Vec::new();
-        let mut model_name = String::new();
-        let mut got_terminal = false;
+        let mut end = End::default();
         // Batch 2 §2.1 — tool_calls accumulation (response path). OpenAI
         // streams `delta.tool_calls[i]` incrementally (name on the first
         // chunk, `arguments` appended char-by-char across subsequent
@@ -513,21 +679,9 @@ fn translate_openai_stream_to_ollama_ndjson(openai: Body) -> Body {
                 let Some(payload) = raw.strip_prefix("data: ") else { continue; };
                 let payload = payload.trim();
 
-                if payload == "[DONE]" {
-                    let tool_calls = build_ollama_tool_calls(&tool_call_map);
-                    let final_chunk =
-                        ollama_done_chunk(&model_name, started.elapsed(), tool_calls);
-                    got_terminal = true;
-                    yield Ok::<Bytes, std::io::Error>(Bytes::from(final_chunk));
-                    continue;
-                }
-
                 let Ok(val) = serde_json::from_str::<serde_json::Value>(payload) else { continue; };
-
-                if model_name.is_empty()
-                    && let Some(m) = val.get("model").and_then(|v| v.as_str())
-                {
-                    model_name = m.to_string();
+                if let Some(usage) = val.get("usage").filter(|usage| usage.is_object()) {
+                    end.usage = Some(usage.clone());
                 }
 
                 let Some(choice) = val.get("choices").and_then(|c| c.as_array()).and_then(|a| a.first())
@@ -535,13 +689,16 @@ fn translate_openai_stream_to_ollama_ndjson(openai: Body) -> Body {
                 let delta = choice.get("delta");
                 let content = delta
                     .and_then(|d| d.get("content"))
+                    .or_else(|| choice.get("text")) // a plain completion
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
                 let thinking = delta
                     .and_then(|d| d.get("reasoning_content"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                let finish = choice.get("finish_reason").and_then(|v| v.as_str());
+                if let Some(reason) = choice.get("finish_reason").and_then(|v| v.as_str()) {
+                    end.reason = Some(reason.to_string());
+                }
 
                 // Batch 2 §2.1 — accumulate tool_calls deltas regardless of
                 // the empty-delta skip below (a tool-call-only delta has
@@ -568,51 +725,17 @@ fn translate_openai_stream_to_ollama_ndjson(openai: Body) -> Body {
                 // anyway and they bloat the stream with `done:false` noise).
                 // A tool-call-only delta is empty by this measure too — it's
                 // already captured above — so it's safe to skip here.
-                if content.is_empty() && thinking.is_empty() && finish.is_none() {
+                if content.is_empty() && thinking.is_empty() {
                     continue;
                 }
-
-                if let Some(reason) = finish {
-                    // OpenAI sends a final delta with finish_reason set —
-                    // translate it directly to Ollama's done frame so we
-                    // don't double-emit when [DONE] also arrives.
-                    let tool_calls = build_ollama_tool_calls(&tool_call_map);
-                    let chunk = ollama_done_chunk_with_reason(
-                        &model_name,
-                        started.elapsed(),
-                        reason,
-                        tool_calls,
-                    );
-                    got_terminal = true;
-                    yield Ok::<Bytes, std::io::Error>(Bytes::from(chunk));
-                    continue;
-                }
-
-                let mut msg = serde_json::json!({
-                    "role": "assistant",
-                    "content": content,
-                });
-                if !thinking.is_empty() {
-                    msg["thinking"] = serde_json::Value::String(thinking.to_string());
-                }
-                let chunk = serde_json::json!({
-                    "model": model_name,
-                    "created_at": chrono::Utc::now().to_rfc3339(),
-                    "message": msg,
-                    "done": false,
-                });
-                let line = format!("{}\n", serde_json::to_string(&chunk).unwrap_or_default());
-                yield Ok(Bytes::from(line));
+                let line = format!("{}\n", shape.answer(&model, content, thinking));
+                yield Ok::<Bytes, std::io::Error>(Bytes::from(line));
             }
         }
 
-        // If the upstream cut off without [DONE] or a finish_reason, still
-        // emit a terminal frame so clients unblock cleanly.
-        if !got_terminal {
-            let tool_calls = build_ollama_tool_calls(&tool_call_map);
-            let final_chunk = ollama_done_chunk(&model_name, started.elapsed(), tool_calls);
-            yield Ok(Bytes::from(final_chunk));
-        }
+        end.tool_calls = build_ollama_tool_calls(&tool_call_map);
+        let last = end.add_to(shape.answer(&model, "", ""), started.elapsed());
+        yield Ok(Bytes::from(format!("{last}\n")));
     };
 
     Body::from_stream(s)
@@ -647,80 +770,32 @@ fn build_ollama_tool_calls(
     }
 }
 
-fn ollama_done_chunk(
+/// Translate a whole OpenAI answer, of a chat or of a plain completion.
+fn translate_openai_to_ollama(
+    openai_text: &str,
     model: &str,
+    shape: Shape,
     elapsed: std::time::Duration,
-    tool_calls: Option<serde_json::Value>,
 ) -> String {
-    ollama_done_chunk_with_reason(model, elapsed, "stop", tool_calls)
-}
-
-fn ollama_done_chunk_with_reason(
-    model: &str,
-    elapsed: std::time::Duration,
-    finish_reason: &str,
-    tool_calls: Option<serde_json::Value>,
-) -> String {
-    let total_ns = elapsed.as_nanos().min(u64::MAX as u128) as u64;
-    let mut message = serde_json::json!({ "role": "assistant", "content": "" });
-    if let Some(tc) = tool_calls {
-        message["tool_calls"] = tc;
-    }
-    let chunk = serde_json::json!({
-        "model": model,
-        "created_at": chrono::Utc::now().to_rfc3339(),
-        "message": message,
-        "done": true,
-        "done_reason": finish_reason,
-        "total_duration": total_ns,
-    });
-    format!("{}\n", serde_json::to_string(&chunk).unwrap_or_default())
-}
-
-/// Translate OpenAI chat response to Ollama format
-fn translate_openai_to_ollama_chat(openai_text: &str) -> String {
-    let Ok(openai) = serde_json::from_str::<serde_json::Value>(openai_text) else {
+    let Ok(mut openai) = serde_json::from_str::<serde_json::Value>(openai_text) else {
         return openai_text.to_string();
     };
+    let choice = &openai["choices"][0];
+    let message = &choice["message"];
+    let content = message["content"].as_str().or(choice["text"].as_str());
+    let thinking = message["reasoning_content"].as_str();
+    let answer = shape.answer(model, content.unwrap_or(""), thinking.unwrap_or(""));
 
-    let content = openai["choices"][0]["message"]["content"]
-        .as_str()
-        .unwrap_or("");
-
-    let reasoning = openai["choices"][0]["message"]["reasoning_content"].as_str();
-
-    let mut resp = serde_json::json!({
-        "model": openai.get("model").cloned().unwrap_or(serde_json::Value::Null),
-        "message": {
-            "role": "assistant",
-            "content": content,
-        },
-        "done": true,
+    let tool_calls = message["tool_calls"].as_array().map(|calls| {
+        let calls = calls.iter().filter_map(translate_tool_call_to_ollama);
+        calls.collect::<Vec<_>>()
     });
-
-    // Include thinking field if present
-    if let Some(reasoning) = reasoning {
-        resp["message"]["thinking"] = serde_json::Value::String(reasoning.to_string());
-    }
-
-    // Batch 2 §2.1 — tool_calls back-translation. llama.cpp b9861 supports
-    // OpenAI-shape tool calling natively and the proxy forwards it
-    // (`proxy.rs` C2), but this translator previously only read
-    // `message.content`/`reasoning_content` — a tool-calling Ollama client
-    // (Open WebUI, Continue) got an empty answer with no indication a tool
-    // was invoked. Translate each entry to Ollama's shape (see
-    // `translate_tool_call_to_ollama`).
-    if let Some(tool_calls) = openai["choices"][0]["message"]["tool_calls"].as_array() {
-        let translated: Vec<serde_json::Value> = tool_calls
-            .iter()
-            .filter_map(translate_tool_call_to_ollama)
-            .collect();
-        if !translated.is_empty() {
-            resp["message"]["tool_calls"] = serde_json::Value::Array(translated);
-        }
-    }
-
-    serde_json::to_string(&resp).unwrap_or_else(|_| openai_text.to_string())
+    let end = End {
+        reason: choice["finish_reason"].as_str().map(str::to_string),
+        tool_calls: tool_calls.filter(|calls| !calls.is_empty()).map(Into::into),
+        usage: Some(openai["usage"].take()),
+    };
+    end.add_to(answer, elapsed)
 }
 
 /// Translate one OpenAI `tool_calls[i]` entry to Ollama's native shape.
@@ -805,7 +880,7 @@ mod tests {
                    data: {\"id\":\"x\",\"model\":\"m1\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
                    data: [DONE]\n\n";
         let body = Body::from(sse.to_string());
-        let translated = translate_openai_stream_to_ollama_ndjson(body);
+        let translated = translate_openai_stream_to_ollama_ndjson(body, "asked:for", Shape::Chat);
         let bytes = axum::body::to_bytes(translated, 64 * 1024).await.unwrap();
         let text = String::from_utf8_lossy(&bytes);
 
@@ -831,7 +906,7 @@ mod tests {
         let chunks: Vec<Result<Bytes, std::io::Error>> =
             sse.iter().map(|b| Ok(Bytes::from(vec![*b]))).collect();
         let body = Body::from_stream(futures::stream::iter(chunks));
-        let translated = translate_openai_stream_to_ollama_ndjson(body);
+        let translated = translate_openai_stream_to_ollama_ndjson(body, "asked:for", Shape::Chat);
         let bytes = axum::body::to_bytes(translated, 64 * 1024).await.unwrap();
         let text = String::from_utf8(bytes.to_vec()).unwrap();
         let first: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
@@ -842,7 +917,7 @@ mod tests {
     async fn translate_stream_synthesises_done_when_upstream_cuts_early() {
         let sse = "data: {\"id\":\"x\",\"model\":\"m1\",\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n";
         let body = Body::from(sse.to_string());
-        let translated = translate_openai_stream_to_ollama_ndjson(body);
+        let translated = translate_openai_stream_to_ollama_ndjson(body, "asked:for", Shape::Chat);
         let bytes = axum::body::to_bytes(translated, 64 * 1024).await.unwrap();
         let text = String::from_utf8_lossy(&bytes);
         let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
@@ -855,7 +930,7 @@ mod tests {
         let sse = "data: {\"id\":\"x\",\"model\":\"m1\",\"choices\":[{\"delta\":{\"reasoning_content\":\"musing\"}}]}\n\n\
                    data: [DONE]\n\n";
         let body = Body::from(sse.to_string());
-        let translated = translate_openai_stream_to_ollama_ndjson(body);
+        let translated = translate_openai_stream_to_ollama_ndjson(body, "asked:for", Shape::Chat);
         let bytes = axum::body::to_bytes(translated, 64 * 1024).await.unwrap();
         let text = String::from_utf8_lossy(&bytes);
         let first_line = text.lines().find(|l| !l.is_empty()).unwrap();
@@ -981,7 +1056,8 @@ mod tests {
         })
         .to_string();
 
-        let ollama_resp = translate_openai_to_ollama_chat(&openai_text);
+        let ollama_resp =
+            translate_openai_to_ollama(&openai_text, "asked:for", Shape::Chat, Default::default());
         let v: serde_json::Value = serde_json::from_str(&ollama_resp).unwrap();
 
         let tool_calls = v["message"]["tool_calls"].as_array().unwrap();
@@ -1004,7 +1080,8 @@ mod tests {
             }]
         })
         .to_string();
-        let ollama_resp = translate_openai_to_ollama_chat(&openai_text);
+        let ollama_resp =
+            translate_openai_to_ollama(&openai_text, "asked:for", Shape::Chat, Default::default());
         let v: serde_json::Value = serde_json::from_str(&ollama_resp).unwrap();
         assert!(v["message"].get("tool_calls").is_none());
     }
@@ -1029,7 +1106,7 @@ mod tests {
                    data: {\"id\":\"x\",\"model\":\"m1\",\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n\
                    data: [DONE]\n\n";
         let body = Body::from(sse.to_string());
-        let translated = translate_openai_stream_to_ollama_ndjson(body);
+        let translated = translate_openai_stream_to_ollama_ndjson(body, "asked:for", Shape::Chat);
         let bytes = axum::body::to_bytes(translated, 64 * 1024).await.unwrap();
         let text = String::from_utf8_lossy(&bytes);
         let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();

@@ -412,6 +412,10 @@ For tools that target Ollama (Open WebUI, Continue, etc.):
 | `/api/generate` | POST | Text generation |
 | `/api/tags` | GET | List installed models |
 
+As in Ollama, answers are streamed unless `"stream": false`, a request without a prompt or messages loads the model
+(or unloads it with `"keep_alive": 0`), and `/api/generate` applies the model's chat template unless `"raw": true`.
+`suffix` and `template` are refused with 400, and `context` is ignored: use `/api/chat` for conversations.
+
 ### LMForge-native (`/lf/*`)
 
 | Endpoint | Method | Description |

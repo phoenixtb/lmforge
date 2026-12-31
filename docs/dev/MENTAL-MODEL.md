@@ -641,6 +641,7 @@ finds it there.
 | After an upgrade the browser shows the new dashboard | `an_unchanged_file_is_not_sent_again` (every page is checked by `ETag`; only files with a hash in their name are kept) |
 | `lmforge stop` lasts although a service is installed, and `lmforge start` works after it, on Windows in a pipe as well | steps "stop lasts" and "start again" in `scripts/util/e2e-core.{sh,ps1}` |
 | Another program on the port is not taken for the daemon | `only_an_lmforge_daemon_counts_as_an_answer` (`src/cli/service.rs`) |
+| Ollama clients get Ollama's answers: streamed by default, one last line, the name they asked for, engine errors as errors | `tests/ollama_api.rs` |
 | Unloading frees a model in oMLX too, and `keep_alive` counts per request there | `unloading_a_model_frees_it_in_omlx_under_its_own_name`, `idle_models_go_by_the_keep_alive_of_their_last_request_and_busy_ones_stay` (`src/engine/shared_server.rs`) |
 | A model that the engine silently serves from the CPU is reported | `a_model_the_engine_serves_from_the_cpu_is_noticed_for_this_start_only` (`src/engine/process_pool.rs`) |
 | No dependency has a known vulnerability | CI job "Known vulnerabilities" (`cargo audit`, `npm audit` for what ships) |
@@ -723,6 +724,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-31 | PR-24 | `/api/generate` applies the chat template and answers in Ollama's format; `/api/chat` streams when `stream` is absent; whole numbers such as `300.0` are accepted as `keep_alive` |
 | 2026-12-31 | PR-23 | Unloading and per-request `keep_alive` work with oMLX; a model that runs on the CPU although there is a GPU is reported; dependencies without known vulnerabilities, checked in CI |
 | 2026-12-31 | PR-22 | The desktop app finds engines with https on the same network; `[tls] announce = false` turns the announcement off |
 | 2026-12-31 | PR-21 | https on a second port (`[tls]`), with the user's certificate or one LMForge makes; `lmforge tls` shows its fingerprint, and the desktop app trusts it after a comparison |
