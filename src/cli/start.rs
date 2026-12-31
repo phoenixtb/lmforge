@@ -6,6 +6,10 @@ use crate::engine;
 use crate::engine::keepalive::{self, KeepAlive};
 use crate::server::tls;
 
+/// How long answers may still run after the daemon was told to stop. An open
+/// dashboard or app holds a live stream that never ends by itself.
+const CONNECTION_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// All knobs for `lmforge start`. Grouped into a struct so we don't have to
 /// thread eight positional arguments through `dispatch` → `start::run` →
 /// Tauri embed; new flags drop in without churning every call site.
@@ -445,30 +449,11 @@ pub async fn run(
 
     info!(addr = %addr, "API server listening");
 
-    // ConnectInfo<SocketAddr> is required by the auth middleware to extract the
-    // client IP for trusted_networks matching.
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let https_app = app.clone();
-    let https = async {
-        let Some(listener) = tls else { return Ok(()) };
-        let stop = async {
-            let _ = stopped.await;
-        };
-        tls::serve(listener, https_app, stop).await
+    let stop = async {
+        shutdown_signal().await;
+        println!("\n⚙ Shutting down...");
     };
-    let http = async {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .with_graceful_shutdown(async {
-            shutdown_signal().await;
-            println!("\n⚙ Shutting down...");
-            let _ = stop.send(());
-        })
-        .await
-    };
-    tokio::try_join!(http, https)?;
+    crate::server::serve(listener, tls, app, stop, CONNECTION_GRACE).await?;
 
     // Stop engines through the manager (graceful per-adapter stop), bounded.
     // Aborting the supervisor alone only drops the engine handles.

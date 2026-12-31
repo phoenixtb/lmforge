@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use axum::{Router, extract::ConnectInfo, routing::get};
 use lmforge::config::LmForgeConfig;
-use lmforge::server::tls::{Certificate, TlsListener, serve};
-use tokio::net::TcpStream;
+use lmforge::server::serve;
+use lmforge::server::tls::{Certificate, TlsListener};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
 fn config_in(folder: &Path) -> LmForgeConfig {
@@ -26,9 +27,11 @@ async fn start(certificate: &Certificate) -> (SocketAddr, oneshot::Sender<()>) {
         get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move { peer.ip().to_string() }),
     );
     let (stop, stopped) = oneshot::channel::<()>();
-    tokio::spawn(serve(listener, app, async {
+    let plain = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stopped = async {
         let _ = stopped.await;
-    }));
+    };
+    tokio::spawn(serve(plain, Some(listener), app, stopped, Duration::ZERO));
     (address, stop)
 }
 

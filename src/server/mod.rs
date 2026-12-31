@@ -24,7 +24,7 @@ use axum::{
     response::Response,
     routing::{delete, get, post},
 };
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use tokio::sync::RwLock;
@@ -291,6 +291,40 @@ fn load_error_response(status: axum::http::StatusCode, message: &str) -> Respons
             serde_json::json!({ "error": { "message": message } }).to_string(),
         ))
         .expect("static status and header are valid")
+}
+
+/// Serve the API until `stop` completes. Requests that still run then have
+/// `grace` to finish.
+pub async fn serve(
+    http: tokio::net::TcpListener,
+    https: Option<tls::TlsListener>,
+    app: Router,
+    stop: impl Future<Output = ()> + Send + 'static,
+    grace: std::time::Duration,
+) -> std::io::Result<()> {
+    let stop = stop.shared();
+    // The auth middleware takes the client's address from `ConnectInfo`.
+    let service = app
+        .clone()
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let http = axum::serve(http, service).with_graceful_shutdown(stop.clone());
+    let https = async {
+        match https {
+            Some(listener) => tls::serve(listener, app, stop.clone()).await,
+            None => Ok(()),
+        }
+    };
+    let too_late = async {
+        stop.clone().await;
+        tokio::time::sleep(grace).await;
+    };
+    tokio::select! {
+        served = async { tokio::try_join!(http.into_future(), https) } => served.map(|_| ()),
+        () = too_late => {
+            info!("Closing connections that are still open");
+            Ok(())
+        }
+    }
 }
 
 /// Build the full axum Router with all routes.

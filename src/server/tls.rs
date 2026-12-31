@@ -218,7 +218,7 @@ impl Connected<IncomingStream<'_, TlsListener>> for Peer {
 }
 
 /// Serve the API over https until `stop` completes.
-pub async fn serve(
+pub(super) async fn serve(
     listener: TlsListener,
     app: Router,
     stop: impl Future<Output = ()> + Send + 'static,
