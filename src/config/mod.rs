@@ -163,6 +163,8 @@ pub struct TlsConfig {
     /// PEM files. Unset: LMForge makes a certificate in `<data_dir>/tls`.
     pub cert_file: Option<String>,
     pub key_file: Option<String>,
+    /// Let the desktop app on other machines find this engine.
+    pub announce: bool,
 }
 
 impl Default for TlsConfig {
@@ -173,6 +175,7 @@ impl Default for TlsConfig {
             bind_address: "0.0.0.0".to_string(),
             cert_file: None,
             key_file: None,
+            announce: true,
         }
     }
 }

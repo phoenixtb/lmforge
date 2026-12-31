@@ -18,6 +18,6 @@
   <true/>
   <!-- macOS shows this once, when the app first reaches for another machine. -->
   <key>NSLocalNetworkUsageDescription</key>
-  <string>LMForge connects to the engines you add from other machines on your network.</string>
+  <string>LMForge finds engines on other machines of your network and connects to those you add.</string>
 </dict>
 </plist>

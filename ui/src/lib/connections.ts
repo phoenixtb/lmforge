@@ -54,6 +54,9 @@ export const testConnection = (
   key: string | null,
 ): Promise<Probe> => invoke('test_connection', { address, key, certificate });
 
+/** Engines that announce themselves on the network. Takes a few seconds. */
+export const findEngines = (): Promise<Connection[]> => invoke('find_engines');
+
 /** Hand a key over. Resolves to why it lasts only until the app closes, or null if it is stored. */
 export async function saveKey(address: string, key: string): Promise<string | null> {
   const saved = await invoke<{ only_until_closed: string | null }>('save_key', { address, key });

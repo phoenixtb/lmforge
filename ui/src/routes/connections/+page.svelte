@@ -7,7 +7,7 @@
   import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
   import { setKey } from '$lib/auth';
   import {
-    describeProbe, removeConnection, saveConnection, saveKey, startOver, switchTo, testConnection,
+    describeProbe, findEngines, removeConnection, saveConnection, saveKey, startOver, switchTo, testConnection,
     type Connection, type Overview,
   } from '$lib/connections';
   import { dragOnEmpty } from '$lib/drag';
@@ -32,6 +32,7 @@
       certificate: previous?.certificate ?? null,
     };
     formResult = null;
+    found = null;
   }
 
   const probe = (at: Pick<Connection, 'address' | 'certificate'>, key: string | null): Promise<Result> =>
@@ -62,6 +63,29 @@
     busy = true;
     formResult = await probe(form, form.key.trim() || null);
     busy = false;
+  }
+
+  /** Engines found on the network that are not in the list; null before a search. */
+  let found = $state<Connection[] | null>(null);
+  let searching = $state(false);
+
+  async function find() {
+    searching = true;
+    try {
+      const known = overview?.all.map((connection) => connection.address) ?? [];
+      found = (await findEngines()).filter(({ address }) => !known.includes(address));
+    } catch (e) {
+      formResult = { ok: false, text: `Could not search the network: ${e}` };
+    }
+    searching = false;
+  }
+
+  function choose({ name, address }: Connection) {
+    if (!form) return;
+    newAddress();
+    form.name = name;
+    form.address = address;
+    return testForm();
   }
 
   /** What was trusted and found out belongs to the address before. */
@@ -180,6 +204,25 @@
       {#if form}
         <form onsubmit={save}>
           <h2>{form.previous ? `Edit ${form.previous.name}` : 'Add an engine'}</h2>
+          {#if !form.previous}
+            <div class="find">
+              <button type="button" class="btn btn--ghost btn--sm" onclick={find} disabled={searching}>
+                {searching ? 'Searching…' : 'Find engines on this network'}
+              </button>
+              <div role="status">
+                {#if found?.length === 0}
+                  <p class="hint">No other engine answered. Engines announce themselves when <code>[tls]</code> is enabled in their config.toml, and some networks and firewalls hold this back. Enter the address instead.</p>
+                {:else if found}
+                  <p class="hint">Choose one, then enter its key:</p>
+                  {#each found as engine (engine.address)}
+                    <button type="button" class="btn btn--ghost btn--sm" onclick={() => choose(engine)}>
+                      {engine.name} <span class="mono">{engine.address}</span>
+                    </button>
+                  {/each}
+                {/if}
+              </div>
+            </div>
+          {/if}
           <label for="c-address">Address</label>
           <!-- svelte-ignore a11y_autofocus -->
           <input id="c-address" class="mono" bind:value={form.address} oninput={newAddress} placeholder="192.168.1.20 or https://engine.example.com" required autofocus autocomplete="off" spellcheck="false" />
@@ -242,6 +285,8 @@
   .result { margin: 6px 0 0; font-size: 12px; line-height: 1.5; color: color-mix(in srgb, var(--danger) 75%, white); user-select: text; }
   .result.ok { color: var(--success); }
   .result:empty { display: none; }
+  .find, .find [role='status'] { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .find .hint { flex-basis: 100%; }
   .compare { margin-top: 8px; font-size: 12px; line-height: 1.5; color: var(--text-2); }
   .compare p { margin: 0 0 6px; }
   .fingerprint { color: var(--text); overflow-wrap: anywhere; user-select: text; }

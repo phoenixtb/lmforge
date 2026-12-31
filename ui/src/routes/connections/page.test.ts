@@ -14,6 +14,7 @@ const NAS = { name: 'nas', address: 'http://nas:11430' };
 let calls: [string, unknown][];
 let probe: Probe;
 let failure: string | null;
+let found: { name: string; address: string }[];
 const assign = vi.fn();
 const user = userEvent.setup();
 
@@ -28,6 +29,7 @@ const click = (name: string, scope: Pick<typeof screen, 'getByRole'> = screen) =
 beforeEach(() => {
   calls = [];
   failure = null;
+  found = [];
   probe = { result: 'manages', version: '0.3.1' };
   assign.mockReset();
   vi.stubGlobal('location', { origin: 'tauri://localhost', assign });
@@ -37,6 +39,7 @@ beforeEach(() => {
     calls.push([command, args]);
     if (failure) throw failure;
     if (command === 'test_connection') return probe;
+    if (command === 'find_engines') return found;
     if (command === 'save_key') return { only_until_closed: null };
     if (command === 'save_connection') {
       const { name, address } = args as { name: string; address: string };
@@ -123,6 +126,28 @@ it('trusts a certificate only after the user compared its fingerprint', async ()
     'save_connection',
     { previous: null, name: '', address: 'https://new:114431', certificate: null },
   ]);
+});
+
+it('fills in an engine found on the network, and offers no known one', async () => {
+  probe = { result: 'certificate_refused', reason: 'UnknownIssuer', fingerprint: 'AB:CD' };
+  const workshop = { name: 'workshop', address: 'https://192.168.1.30:11443' };
+  found = [workshop, GPU];
+  show();
+  await click('Add an engine…');
+  await click('Find engines on this network');
+  expect(screen.queryByRole('button', { name: /gpu box http/ })).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: /workshop/ }));
+  expect(screen.getByLabelText('Address')).toHaveValue(workshop.address);
+  expect(screen.getByLabelText('Name')).toHaveValue(workshop.name);
+  expect(screen.getByText('AB:CD')).toBeInTheDocument();
+});
+
+it('says what to do when no engine is found', async () => {
+  found = [];
+  show();
+  await click('Add an engine…');
+  await click('Find engines on this network');
+  expect(screen.getByText(/Enter the address instead/)).toBeInTheDocument();
 });
 
 it('warns when the certificate is not the trusted one any more', async () => {

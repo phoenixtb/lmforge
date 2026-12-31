@@ -79,6 +79,9 @@ schema_version = 2
 #cert_file = "/etc/ssl/engine.crt"
 #key_file = "/etc/ssl/private/engine.key"
 
+# Let the desktop app on other machines of the network find this engine.
+#announce = true
+
 # ── Request limits ──────────────────────────────────────────────────────────
 
 [resources]
