@@ -84,7 +84,6 @@ rust-embed = { version = "8.14", features = ["debug-embed", "mime-guess"], optio
 tempfile = "3.19"
 tokio = { version = "1.50", features = ["test-util"] } # paused clock
 wiremock = "0.6"
-serde_yaml = "0.9"
 
 [profile.release]
 opt-level = 3

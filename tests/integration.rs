@@ -1,6 +1,6 @@
 //! # LMForge Multi-Model Integration Tests
 //!
-//! Reads test cases from `tests/integration/inputs.yaml` and fires them at
+//! Reads test cases from `tests/integration/inputs.toml` and fires them at
 //! a live LMForge daemon.  Four suites run in order:
 //!
 //! | Suite | What it tests |
@@ -49,7 +49,7 @@ fn chat_model() -> String {
     std::env::var("LMFORGE_CHAT_MODEL").unwrap_or_else(|_| "qwen3.5:4b:4bit".into())
 }
 
-// ─── inputs.yaml schema ─────────────────────────────────────────────────────
+// ─── inputs.toml schema ─────────────────────────────────────────────────────
 
 #[derive(Debug, Deserialize)]
 struct Inputs {
@@ -88,10 +88,10 @@ struct ChatCase {
 }
 
 fn load_inputs() -> Inputs {
-    let path = PathBuf::from("tests/integration/inputs.yaml");
+    let path = PathBuf::from("tests/integration/inputs.toml");
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("Cannot read {}: {}", path.display(), e));
-    serde_yaml::from_str(&text).unwrap_or_else(|e| panic!("Cannot parse {}: {}", path.display(), e))
+    toml::from_str(&text).unwrap_or_else(|e| panic!("Cannot parse {}: {}", path.display(), e))
 }
 
 // ─── Latency stats ──────────────────────────────────────────────────────────

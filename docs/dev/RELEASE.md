@@ -160,10 +160,9 @@ On the draft release page, check:
     `uninstall-core.{sh,ps1}`, `uninstall-ui.{sh,ps1}`.
 - [ ] Asset scripts match the tagged commit (they are taken from the tag's
   checkout — a mismatch means the tag was moved; abort).
-- [ ] The text is `docs/releases/vX.Y.Z.md`. The workflow fills in generic text, so replace it, with relative links turned
-  into links to the tag: `gh release edit vX.Y.Z --notes-file <file>`.
-- [ ] The text has the commands to install, upgrade and uninstall, for the core and the UI, on macOS/Linux and Windows.
-  They are in the workflow's text, so replacing it loses them; `docs/releases/v0.3.1.md` has the set to copy.
+- [ ] The text is `docs/releases/vX.Y.Z.md`; the workflow took it from the tag and turned relative links into links to the
+  tag (`scripts/util/release-notes.sh`). It refuses a tag whose text is missing or lacks a command to install, upgrade or
+  uninstall. A later correction: `scripts/util/release-notes.sh vX.Y.Z > notes.md`, then `gh release edit vX.Y.Z --notes-file notes.md`.
 
 **Run the platform matrix on the draft's files.** A published tag is never used again, so a bug found after publishing
 costs a version; a draft and its tag can still be deleted. Download the files with `gh release download vX.Y.Z` (drafts

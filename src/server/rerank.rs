@@ -48,8 +48,8 @@ use crate::model::rerank_head::{self, EngineScoring, GgufRerankProfile, ScoreKin
 /// llama.cpp LMForge truncates to the pooled window (`pooling_window`, 2048
 /// tokens by default) and lists the affected indices in
 /// `meta.truncated_documents`; oMLX truncates inside the engine (8192 tokens
-/// for causal-LM rerankers, 512 for sequence classifiers). A query that alone
-/// leaves no room for a document is rejected with 400.
+/// for causal-LM rerankers, 512 for sequence classifiers), the query as well.
+/// On llama.cpp a query that alone leaves no room for a document is a 400.
 pub async fn rerank(State(state): State<AppState>, body: Bytes) -> impl IntoResponse {
     // --- Parse request ---
     let req: Value = match serde_json::from_slice(&body) {

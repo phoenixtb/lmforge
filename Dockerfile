@@ -16,7 +16,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 # Stage 1a — build the SvelteKit dashboard (static)
 # ─────────────────────────────────────────────────────────────────────────────
-FROM node:22-bookworm-slim AS ui-builder
+FROM node:26-bookworm-slim AS ui-builder
 WORKDIR /ui
 COPY ui/package.json ui/package-lock.json ./
 RUN npm ci --no-audit --no-fund

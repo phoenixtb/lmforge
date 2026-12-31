@@ -9,13 +9,13 @@
 //!
 //! Left-clicking the tray icon toggles window visibility (show ↔ hide).
 
-use crate::connections::{Connection, LOCAL_ENGINE};
 use crate::Seen;
+use crate::connections::{Connection, LOCAL_ENGINE};
 use tauri::{
+    AppHandle, Manager,
     image::Image,
     menu::{Menu, MenuEvent, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager,
 };
 
 // Embedded at compile time.
@@ -61,15 +61,14 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 button_state: MouseButtonState::Up,
                 ..
             } = event
+                && let Some(win) = app_click.get_webview_window("main")
             {
-                if let Some(win) = app_click.get_webview_window("main") {
-                    let visible = win.is_visible().unwrap_or(false);
-                    if visible {
-                        let _ = win.hide();
-                    } else {
-                        let _ = win.show();
-                        let _ = win.set_focus();
-                    }
+                let visible = win.is_visible().unwrap_or(false);
+                if visible {
+                    let _ = win.hide();
+                } else {
+                    let _ = win.show();
+                    let _ = win.set_focus();
                 }
             }
         })

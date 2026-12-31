@@ -312,21 +312,29 @@ try {
         Record "TC-E04" "SKIP" "Concurrent embed ($N)" "no-burst mode"
         Record "TC-E05" "SKIP" "Simultaneous embed+chat" "no-burst mode"
     } else {
-    $sw.Restart()
+    # Timed inside the jobs: starting ten PowerShell processes takes longer than the requests.
     $jobs = 1..$N | ForEach-Object {
         $n = $_
         $text = Get-E2eBurstEmbedText $n $N
         Start-Job {
             param($h, $m, $t)
+            $from = [DateTime]::UtcNow.Ticks
             Invoke-RestMethod -Uri "$h/v1/embeddings" -Method Post `
                 -Body (@{ model = $m; input = $t } | ConvertTo-Json -Compress) `
                 -ContentType "application/json" -TimeoutSec 180
+            $from
+            [DateTime]::UtcNow.Ticks
         } -ArgumentList $script:LfHost, $script:EmbedModel, $text
     }
     $jobs | Wait-Job | Out-Null
-    $sw.Stop()
-    foreach ($j in $jobs) { Assert-E2eEmbed (Receive-Job $j) "TC-E04"; Remove-Job $j }
-    Record "TC-E04" "PASS" "Concurrent embed ($N)" "wall=$($sw.ElapsedMilliseconds)ms"
+    $ticks = foreach ($j in $jobs) {
+        $answer, $from, $to = Receive-Job $j
+        Assert-E2eEmbed $answer "TC-E04" | Out-Null
+        Remove-Job $j
+        $from, $to
+    }
+    $span = $ticks | Measure-Object -Minimum -Maximum
+    Record "TC-E04" "PASS" "Concurrent embed ($N)" "wall=$([int](($span.Maximum - $span.Minimum) / 10000))ms"
 
     $sw.Restart()
     $chatBody = @{
