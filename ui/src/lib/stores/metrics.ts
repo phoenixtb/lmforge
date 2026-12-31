@@ -7,7 +7,7 @@
  */
 
 import { writable } from 'svelte/store';
-import { getMetricsDigest, type MetricsDigest } from '$lib/api';
+import { getMetricsDigest, type MetricsDigest } from '#lib/api.ts';
 
 const EMPTY: MetricsDigest = {
   endpoints: {},

@@ -5,9 +5,9 @@
 -->
 <script lang="ts">
   import { onMount, onDestroy, tick } from 'svelte';
-  import { isOnline } from '$lib/stores/status';
-  import { onKeyEntered } from '$lib/auth';
-  import { dragOnEmpty } from '$lib/drag';
+  import { isOnline } from '#lib/stores/status.ts';
+  import { onKeyEntered } from '#lib/auth.ts';
+  import { dragOnEmpty } from '#lib/drag.ts';
   import {
     listModels,
     streamChat,
@@ -16,7 +16,7 @@
     type ChatMsg,
     type ChatTextPart,
     type ChatImagePart,
-  } from '$lib/api';
+  } from '#lib/api.ts';
 
   interface UiMsg {
     role: 'user' | 'assistant';

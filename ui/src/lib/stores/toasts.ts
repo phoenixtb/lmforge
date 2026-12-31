@@ -2,7 +2,7 @@
  * Toast notification store.
  *
  * Usage:
- *   import { toast } from '$lib/stores/toasts';
+ *   import { toast } from '#lib/stores/toasts.ts';
  *   toast.success('Model switched!');
  *   toast.error('Failed to delete model');
  */

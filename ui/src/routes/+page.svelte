@@ -2,14 +2,14 @@
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { onMount, onDestroy } from 'svelte';
-  import { statusStore, isOnline } from '$lib/stores/status';
-  import { hardwareStore } from '$lib/stores/hardware';
-  import { sysInfoStore } from '$lib/stores/sysinfo';
-  import { metricsStore, startMetricsPolling, stopMetricsPolling } from '$lib/stores/metrics';
-  import { fmtUptime } from '$lib/api';
-  import { gpuUse } from '$lib/memory';
-  import { dragOnEmpty } from '$lib/drag';
-  import LoadErrorBanner from '$lib/components/LoadErrorBanner.svelte';
+  import { statusStore, isOnline } from '#lib/stores/status.ts';
+  import { hardwareStore } from '#lib/stores/hardware.ts';
+  import { sysInfoStore } from '#lib/stores/sysinfo.ts';
+  import { metricsStore, startMetricsPolling, stopMetricsPolling } from '#lib/stores/metrics.ts';
+  import { fmtUptime } from '#lib/api.ts';
+  import { gpuUse } from '#lib/memory.ts';
+  import { dragOnEmpty } from '#lib/drag.ts';
+  import LoadErrorBanner from '#lib/components/LoadErrorBanner.svelte';
 
   $: status  = $statusStore.overall_status;
   $: engine  = $statusStore.engine_id;
@@ -58,7 +58,7 @@
     return mode;
   }
 
-  function fmtAcceptRate(stats?: import('$lib/api').SpecStats | null): string {
+  function fmtAcceptRate(stats?: import('#lib/api.ts').SpecStats | null): string {
     if (!stats || stats.samples === 0) return '—';
     return `${Math.round(stats.cumulative_accept_rate * 100)}%`;
   }

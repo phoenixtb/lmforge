@@ -1,15 +1,15 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
-  import { isOnline } from '$lib/stores/status';
+  import { isOnline } from '#lib/stores/status.ts';
   import {
     metricsStore,
     metricsError,
     startMetricsPolling,
     stopMetricsPolling,
-  } from '$lib/stores/metrics';
-  import { listLogs, tailLog, streamLog, fmtUptime, type LogIndex } from '$lib/api';
-  import { onKeyEntered } from '$lib/auth';
-  import { dragOnEmpty } from '$lib/drag';
+  } from '#lib/stores/metrics.ts';
+  import { listLogs, tailLog, streamLog, fmtUptime, type LogIndex } from '#lib/api.ts';
+  import { onKeyEntered } from '#lib/auth.ts';
+  import { dragOnEmpty } from '#lib/drag.ts';
 
   // ── Metrics ─────────────────────────────────────────────────────────────
   $: m = $metricsStore;

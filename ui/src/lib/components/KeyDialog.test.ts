@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { tick } from 'svelte';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { askForKey, currentKey, setKey } from '$lib/auth';
+import { askForKey, currentKey, setKey } from '#lib/auth.ts';
 import KeyDialog from './KeyDialog.svelte';
 
 const KEY = 's3cret';

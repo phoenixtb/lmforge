@@ -5,7 +5,7 @@
  */
 
 import { writable } from 'svelte/store';
-import { getHardware, type HardwareProfile } from '$lib/api';
+import { getHardware, type HardwareProfile } from '#lib/api.ts';
 
 export const hardwareStore = writable<HardwareProfile | null>(null);
 export const hardwareError = writable<string | null>(null);

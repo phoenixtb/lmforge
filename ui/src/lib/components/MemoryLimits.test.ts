@@ -1,11 +1,11 @@
 import { render, screen } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
-import * as api from '$lib/api';
+import * as api from '#lib/api.ts';
 import MemoryLimits from './MemoryLimits.svelte';
 
-vi.mock('$lib/api');
-vi.mock('$lib/connection', () => ({ managesThisComputer: () => thisComputer, engineMachine: () => 'gpu box' }));
+vi.mock('#lib/api.ts');
+vi.mock('#lib/connection.ts', () => ({ managesThisComputer: () => thisComputer, engineMachine: () => 'gpu box' }));
 
 let thisComputer: boolean;
 const onsaved = vi.fn();

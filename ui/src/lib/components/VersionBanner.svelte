@@ -1,10 +1,10 @@
 <script lang="ts">
   /** Desktop app only: says that the app and the engine are of different versions. */
   import { getVersion } from '@tauri-apps/api/app';
-  import { getHealth } from '$lib/api';
-  import { engineMachine, isDesktop } from '$lib/connection';
-  import { daemonOnline } from '$lib/stores/status';
-  import { describeMismatch, versionMismatch } from '$lib/version';
+  import { getHealth } from '#lib/api.ts';
+  import { engineMachine, isDesktop } from '#lib/connection.ts';
+  import { daemonOnline } from '#lib/stores/status.ts';
+  import { describeMismatch, versionMismatch } from '#lib/version.ts';
 
   let warning = $state<string | null>(null);
   /** Another text, after an update of either side, is shown again. */

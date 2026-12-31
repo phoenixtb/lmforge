@@ -2,21 +2,21 @@
   import { onMount, onDestroy } from 'svelte';
   import { asset } from '$app/paths';
   import '../app.css';
-  import Sidebar from '$lib/components/Sidebar.svelte';
-  import ToastContainer from '$lib/components/ToastContainer.svelte';
-  import MigrationBanner from '$lib/components/MigrationBanner.svelte';
-  import KeyBanner from '$lib/components/KeyBanner.svelte';
-  import VersionBanner from '$lib/components/VersionBanner.svelte';
-  import KeyDialog from '$lib/components/KeyDialog.svelte';
-  import { statusStore, daemonOnline, isConnecting } from '$lib/stores/status';
-  import { loadHardware } from '$lib/stores/hardware';
-  import { startSysInfoPolling, stopSysInfoPolling } from '$lib/stores/sysinfo';
-  import { followStatus, isReachable, normalizeStatus } from '$lib/api';
-  import { page } from '$app/stores';
-  import ConnectionSwitcher from '$lib/components/ConnectionSwitcher.svelte';
-  import { keyHeldByApp, onKeyEntered } from '$lib/auth';
-  import { engineAddress, engineMachine, isDesktop, managesThisComputer } from '$lib/connection';
-  import { listConnections, type Overview } from '$lib/connections';
+  import Sidebar from '#lib/components/Sidebar.svelte';
+  import ToastContainer from '#lib/components/ToastContainer.svelte';
+  import MigrationBanner from '#lib/components/MigrationBanner.svelte';
+  import KeyBanner from '#lib/components/KeyBanner.svelte';
+  import VersionBanner from '#lib/components/VersionBanner.svelte';
+  import KeyDialog from '#lib/components/KeyDialog.svelte';
+  import { statusStore, daemonOnline, isConnecting } from '#lib/stores/status.ts';
+  import { loadHardware } from '#lib/stores/hardware.ts';
+  import { startSysInfoPolling, stopSysInfoPolling } from '#lib/stores/sysinfo.ts';
+  import { followStatus, isReachable, normalizeStatus } from '#lib/api.ts';
+  import { page } from '$app/state';
+  import ConnectionSwitcher from '#lib/components/ConnectionSwitcher.svelte';
+  import { keyHeldByApp, onKeyEntered } from '#lib/auth.ts';
+  import { engineAddress, engineMachine, isDesktop, managesThisComputer } from '#lib/connection.ts';
+  import { listConnections, type Overview } from '#lib/connections.ts';
 
   export let data: { connections: Overview | null };
 
@@ -141,7 +141,7 @@
   });
 </script>
 
-{#if data.connections && $page.route.id === '/connections'}
+{#if data.connections && page.route.id === '/connections'}
   <!-- Must work without an engine: this is where a wrong address is corrected. -->
   <div class="app-shell">
     <Sidebar connections={data.connections} />
@@ -153,7 +153,7 @@
   <!-- ── Connecting splash (first 2-4s before first health event) ── -->
   <div class="daemon-screen">
     <div class="daemon-card">
-      <img src={asset('/lmforge-logo.png')} alt="LMForge" class="lf-logo" />
+      <img src={asset('lmforge-logo.png')} alt="LMForge" class="lf-logo" />
       <h1>LMForge</h1>
       <p class="status-line connecting">Connecting to {data.connections ? engineMachine() : 'engine'}…</p>
       <div class="spinner"></div>
@@ -165,7 +165,7 @@
   <!-- ── Engine offline screen ── -->
   <div class="daemon-screen">
     <div class="daemon-card">
-      <img src={asset('/lmforge-logo.png')} alt="LMForge" class="lf-logo offline" />
+      <img src={asset('lmforge-logo.png')} alt="LMForge" class="lf-logo offline" />
       <h1>LMForge</h1>
       {#if data.connections}<ConnectionSwitcher connections={data.connections} />{/if}
       <p class="status-line offline">{canStartEngine ? 'Engine not running' : 'Engine not reachable'}</p>

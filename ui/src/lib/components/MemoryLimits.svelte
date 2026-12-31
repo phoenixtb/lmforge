@@ -1,10 +1,10 @@
 <script lang="ts">
   /** Settings → Memory: how much memory loaded models may take together. */
   import { onMount, untrack } from 'svelte';
-  import { getConfig, getHardware, getSysInfo, postConfig, type LfConfig } from '$lib/api';
-  import { engineMachine, managesThisComputer } from '$lib/connection';
-  import { limitsOf, memoryOf, parseLimit, whyNoLimits, withLimits, type Memory } from '$lib/memory';
-  import { toast } from '$lib/stores/toasts';
+  import { getConfig, getHardware, getSysInfo, postConfig, type LfConfig } from '#lib/api.ts';
+  import { engineMachine, managesThisComputer } from '#lib/connection.ts';
+  import { limitsOf, memoryOf, parseLimit, whyNoLimits, withLimits, type Memory } from '#lib/memory.ts';
+  import { toast } from '#lib/stores/toasts.ts';
 
   let { config, engineId, restartNeeded, restarting, onsaved, onrestart }: {
     config: LfConfig;

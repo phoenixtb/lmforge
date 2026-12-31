@@ -5,9 +5,9 @@
    * request that needed it is not sent with one that does not help.
    */
   import { onMount } from 'svelte';
-  import { hasKey, registerPrompt, setKey, type KeyNeed } from '$lib/auth';
-  import { engineAddress, isDesktop } from '$lib/connection';
-  import { checkKey, configuredKeys } from '$lib/http';
+  import { hasKey, registerPrompt, setKey, type KeyNeed } from '#lib/auth.ts';
+  import { engineAddress, isDesktop } from '#lib/connection.ts';
+  import { checkKey, configuredKeys } from '#lib/http.ts';
 
   let dialog: HTMLDialogElement;
   let value = $state('');

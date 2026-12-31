@@ -1,8 +1,8 @@
 /** Requests to the daemon: its address, the key, and what happens when it is refused. */
 
-import { askForKey, currentKey, keyChanges, keyNeeded, type KeyNeed } from '$lib/auth';
-import { baseUrl, isDesktop } from '$lib/connection';
-import { engineFetch } from '$lib/desktop';
+import { askForKey, currentKey, keyChanges, keyNeeded, type KeyNeed } from '#lib/auth.ts';
+import { baseUrl, isDesktop } from '#lib/connection.ts';
+import { engineFetch } from '#lib/desktop.ts';
 
 /** A refused or failed request, with the daemon's own explanation as the message. */
 export class ApiError extends Error {

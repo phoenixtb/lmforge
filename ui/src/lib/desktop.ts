@@ -5,7 +5,7 @@
  */
 
 import { Channel, invoke } from '@tauri-apps/api/core';
-import { baseUrl } from '$lib/connection';
+import { baseUrl } from '#lib/connection.ts';
 
 interface ResponseHead {
   status: number;

@@ -1,10 +1,10 @@
 <script lang="ts">
-  import type { ModelEntry } from '$lib/api';
-  import { fmtBytes } from '$lib/api';
-  import { activeModelId } from '$lib/stores/status';
-  import { toast } from '$lib/stores/toasts';
-  import { switchModel, deleteModel } from '$lib/api';
-  import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
+  import type { ModelEntry } from '#lib/api.ts';
+  import { fmtBytes } from '#lib/api.ts';
+  import { activeModelId } from '#lib/stores/status.ts';
+  import { toast } from '#lib/stores/toasts.ts';
+  import { switchModel, deleteModel } from '#lib/api.ts';
+  import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 
   export let model: ModelEntry;
   export let onDeleted: (id: string) => void = () => {};

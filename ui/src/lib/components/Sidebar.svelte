@@ -6,21 +6,18 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
-  import { page } from '$app/stores';
-  import { statusStore, isOnline } from '$lib/stores/status';
-  import { dragAlways } from '$lib/drag';
-  import { keyNeeded } from '$lib/auth';
-  import ConnectionSwitcher from '$lib/components/ConnectionSwitcher.svelte';
-  import type { Overview } from '$lib/connections';
+  import { page } from '$app/state';
+  import { statusStore, isOnline } from '#lib/stores/status.ts';
+  import { dragAlways } from '#lib/drag.ts';
+  import { keyNeeded } from '#lib/auth.ts';
+  import ConnectionSwitcher from '#lib/components/ConnectionSwitcher.svelte';
+  import type { Overview } from '#lib/connections.ts';
 
   /** Null in a browser, which uses the engine that served the page. */
   export let connections: Overview | null = null;
 
   $: status = $statusStore.overall_status;
   $: engine = $statusStore.engine_id;
-  // The route, not the URL: the URL starts with /ui when the daemon serves the page.
-  $: currentRoute = $page.route.id;
-
   $: dotClass = ({
     ready: 'dot dot--ready', degraded: 'dot dot--degraded',
     error: 'dot dot--error', starting: 'dot dot--starting',
@@ -91,7 +88,8 @@
       <div class="nav-group">
         <span class="nav-section-label">{group.section}</span>
         {#each group.items as item}
-          {@const active = currentRoute === item.route}
+          <!-- The route, not the URL: the URL starts with /ui when the daemon serves the page. -->
+          {@const active = page.route.id === item.route}
           <a
             href={item.href}
             class="nav-item"
@@ -124,7 +122,7 @@
     {/if}
     <button
       class="settings-btn"
-      class:active={currentRoute === '/settings'}
+      class:active={page.route.id === '/settings'}
       onclick={() => goto(resolve('/settings'))}
       title="Settings"
       aria-label="Open settings"

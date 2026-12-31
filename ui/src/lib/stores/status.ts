@@ -7,11 +7,11 @@
  *   - "lf:status"  EngineState snapshot   — full engine state
  *
  * Usage:
- *   import { statusStore, isOnline, isDaemonOnline } from '$lib/stores/status';
+ *   import { statusStore, isOnline, isDaemonOnline } from '#lib/stores/status.ts';
  */
 
 import { writable, derived } from 'svelte/store';
-import type { LfStatus } from '$lib/api';
+import type { LfStatus } from '#lib/api.ts';
 
 /** Initial placeholder while waiting for first event */
 const initial: LfStatus = {

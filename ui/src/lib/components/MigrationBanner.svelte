@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { migration, activePull } from '$lib/stores/status';
-  import { cancelMigration, retryMigration, fmtBytes } from '$lib/api';
-  import { toast } from '$lib/stores/toasts';
+  import { migration, activePull } from '#lib/stores/status.ts';
+  import { cancelMigration, retryMigration, fmtBytes } from '#lib/api.ts';
+  import { toast } from '#lib/stores/toasts.ts';
 
   let busy = $state(false);
   // Toast a finished migration exactly once (the status snapshot keeps arriving

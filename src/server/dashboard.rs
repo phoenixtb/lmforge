@@ -97,7 +97,7 @@ fn serve(router: Router, bundle: Bundle) -> Router {
 }
 
 /// What the page may load is in a policy that its build writes into
-/// `index.html` (`ui/svelte.config.js`); a page cannot forbid its own framing
+/// `index.html` (`ui/vite.config.js`); a page cannot forbid its own framing
 /// there.
 async fn add_headers(request: Request, next: Next) -> Response {
     let immutable = request.uri().path().starts_with(IMMUTABLE);

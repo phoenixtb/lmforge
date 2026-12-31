@@ -7,8 +7,8 @@
  * Mirrors the Rust structs in src/engine/manager.rs and src/server/native.rs.
  */
 
-import { errorFrom, request } from '$lib/http';
-import { events, follow } from '$lib/sse';
+import { errorFrom, request } from '#lib/http.ts';
+import { events, follow } from '#lib/sse.ts';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 

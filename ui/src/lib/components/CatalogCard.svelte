@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { pullModel, fmtBytes, type CatalogEntry, type PullProgress } from '$lib/api';
-  import { toast } from '$lib/stores/toasts';
-  import { statusStore, activePull } from '$lib/stores/status';
-  import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
+  import { pullModel, fmtBytes, type CatalogEntry, type PullProgress } from '#lib/api.ts';
+  import { toast } from '#lib/stores/toasts.ts';
+  import { statusStore, activePull } from '#lib/stores/status.ts';
+  import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 
   export let entry: CatalogEntry;
   /** Set of installed catalog shortcuts (model ids) — for "Already installed" indicator */

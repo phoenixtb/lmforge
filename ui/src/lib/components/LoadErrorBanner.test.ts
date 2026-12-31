@@ -4,12 +4,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // `$app/navigation` is aliased to a stub in vitest.config.ts; mock the API
 // client so we don't pull in the Tauri runtime.
 const dismissLoadError = vi.fn((_id: string) => Promise.resolve({ status: 'dismissed' }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   dismissLoadError: (id: string) => dismissLoadError(id),
 }));
 
 import LoadErrorBanner from './LoadErrorBanner.svelte';
-import { dismissedErrors } from '$lib/stores/dismissedErrors';
+import { dismissedErrors } from '#lib/stores/dismissedErrors.ts';
 
 type Sev = 'user_error' | 'transient' | 'engine_bug';
 function entry(

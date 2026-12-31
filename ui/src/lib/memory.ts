@@ -1,6 +1,6 @@
 /** Memory limits of the engine: `[resources]` in its config (ADR-015). */
 
-import type { HardwareProfile, LfConfig, ModelSlot, SysStats } from '$lib/api';
+import type { HardwareProfile, LfConfig, ModelSlot, SysStats } from '#lib/api.ts';
 
 export type Limits = { gpu: number | null; system: number | null };
 

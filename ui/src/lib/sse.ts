@@ -3,7 +3,7 @@
  * `Authorization` header, and a key does not belong in a URL.
  */
 
-import { onKeyEntered } from '$lib/auth';
+import { onKeyEntered } from '#lib/auth.ts';
 
 export interface SseMessage {
   event: string;
