@@ -577,8 +577,9 @@ Multi-engine routing is on the roadmap.
   `LMFORGE_IMAGE_MAX_BYTES`. Bodies above the cap return **413**. Lower it
   on hostile networks to shrink DoS surface.
 - `keep_alive` (default `5m`) determines TTL after which idle models unload
-  from VRAM. Pass `"keep_alive": "0"` in a request to evict immediately, or
-  `"keep_alive": "1h"` to override per call.
+  from VRAM. A request can set its own: `"1h"`, `"1h30m"` or seconds, `0` to
+  unload right after the answer, `-1` to keep the model loaded. On macOS (oMLX)
+  only the configured value counts.
 
 ### Cold-load latency & warming models from your app
 

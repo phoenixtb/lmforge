@@ -465,11 +465,11 @@ try {
     try {
         $r = Invoke-E2eChat -Text "What is the capital of France? Answer in one word." -Model $script:ChatModel -MaxTokens 64 -DisableThinking
         $ans = [string]$r.choices[0].message.content
-        if ($ans.Trim()) {
+        if ($ans -match 'paris') {
             Record "TC-E14" "PASS" "Thinking off non-blank" "$($ans.Length) chars"
         } else {
-            Record "TC-E14" "FAIL" "Thinking off non-blank" "blank answer (Fix #3c regression)"
-            Warn "TC-E14: think=off produced a blank answer"
+            Record "TC-E14" "FAIL" "Thinking off non-blank" "not 'Paris': '$ans' (blank = Fix #3c regression)"
+            Warn "TC-E14: think=off gave no or a wrong answer"
         }
     } catch {
         Record "TC-E14" "FAIL" "Thinking off non-blank" $_.Exception.Message
@@ -486,11 +486,11 @@ try {
             $r = Invoke-E2eChatThinkOn -Text "A bat and ball cost `$1.10. The bat costs `$1 more than the ball. How much is the ball? Think step by step." -Model $script:ChatModel -MaxTokens 512
             $reasoning = [string]$r.choices[0].message.reasoning_content
             $ans = [string]$r.choices[0].message.content
-            if ($reasoning.Trim() -and $ans.Trim()) {
+            if ($reasoning.Trim() -and $ans.Trim() -and -not (Test-E2eGarbage $ans) -and -not (Test-E2eGarbage $reasoning)) {
                 Record "TC-E13" "PASS" "Thinking on reasoning+answer" "r=$($reasoning.Length) a=$($ans.Length)"
             } else {
-                Record "TC-E13" "FAIL" "Thinking on reasoning+answer" "r='$($reasoning.Length)' a='$($ans.Length)' (expected both non-empty)"
-                Warn "TC-E13: missing reasoning_content or answer"
+                Record "TC-E13" "FAIL" "Thinking on reasoning+answer" "r='$($reasoning.Length)' a='$($ans.Length)' (expected both, and no garbage)"
+                Warn "TC-E13: missing or garbage reasoning_content or answer"
                 # Preserve the raw response for post-mortem analysis.
                 try { $r | ConvertTo-Json -Depth 12 | Set-Content -Path (Join-Path $ResultsDir "tc-e13.response.json") } catch {}
             }
@@ -505,7 +505,7 @@ try {
             $r = Invoke-E2eChatThinkBudget -Text "Explain why the sky appears blue, briefly." -Model $script:ChatModel -MaxTokens 512 -Budget 256
             $ans = [string]$r.choices[0].message.content
             $err = [string]$r.error.message
-            if ($ans.Trim()) {
+            if ($ans.Trim() -and -not (Test-E2eGarbage $ans)) {
                 Record "TC-E15" "PASS" "Thinking budget answer" "$($ans.Length) chars"
             } elseif ($err.Trim()) {
                 Warn "TC-E15: orchestrator returned structured error (acceptable): $err"

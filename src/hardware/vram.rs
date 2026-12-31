@@ -1,4 +1,6 @@
-use tracing::debug;
+use std::time::Duration;
+
+use tracing::{debug, info};
 
 use super::probe::{GpuVendor, HardwareProfile};
 
@@ -79,6 +81,38 @@ pub fn get_free_vram(profile: &HardwareProfile) -> Option<f32> {
     };
     debug!(gpu_vendor = ?profile.gpu_vendor, free_vram_gb = ?free_vram, "Free VRAM probed");
     free_vram
+}
+
+/// How long after boot a GPU that does not answer may still be on its way.
+const DRIVER_MAY_BE_LOADING: Duration = Duration::from_secs(120);
+
+/// Wait for the GPU driver when the machine has only just booted.
+///
+/// A service that starts at boot can get its first request before the driver
+/// has loaded. llama.cpp then finds no GPU, runs the model on the CPU without
+/// an error, and keeps it there until it is unloaded.
+pub async fn wait_for_driver_after_boot(profile: &HardwareProfile) {
+    let answers = || get_free_vram(profile).is_some();
+    let uptime = || Duration::from_secs(sysinfo::System::uptime());
+    let waited = wait_until_loaded(answers, uptime, Duration::from_millis(500)).await;
+    if !waited.is_zero() {
+        info!(?waited, gpu_vendor = ?profile.gpu_vendor, "Waited for the GPU driver after boot");
+    }
+}
+
+async fn wait_until_loaded(
+    answers: impl Fn() -> bool,
+    uptime: impl Fn() -> Duration,
+    pause: Duration,
+) -> Duration {
+    let started = tokio::time::Instant::now();
+    while uptime() < DRIVER_MAY_BE_LOADING && !answers() {
+        tokio::time::sleep(pause).await;
+    }
+    if started.elapsed() < pause {
+        return Duration::ZERO;
+    }
+    started.elapsed()
 }
 
 /// Kept back from the free VRAM of NVIDIA and AMD GPUs for the system and driver.
@@ -476,6 +510,27 @@ fn get_free_amd_vram() -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_load_right_after_boot_waits_for_the_driver() {
+        let started = tokio::time::Instant::now();
+        let uptime = || Duration::from_secs(5) + started.elapsed();
+        let answers = || started.elapsed() >= Duration::from_secs(3);
+        let waited = wait_until_loaded(answers, uptime, Duration::from_millis(500)).await;
+        assert_eq!(waited, Duration::from_secs(3));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_gpu_that_never_answers_is_waited_for_only_after_boot() {
+        let started = tokio::time::Instant::now();
+        let uptime = || Duration::from_secs(5) + started.elapsed();
+        let waited = wait_until_loaded(|| false, uptime, Duration::from_millis(500)).await;
+        assert_eq!(waited, Duration::from_secs(115));
+
+        let long_ago = || Duration::from_secs(3_600);
+        let waited = wait_until_loaded(|| false, long_ago, Duration::from_millis(500)).await;
+        assert_eq!(waited, Duration::ZERO);
+    }
     use crate::hardware::probe::{Arch, Os};
 
     fn make_profile(gpu: GpuVendor, ram_gb: f32) -> HardwareProfile {

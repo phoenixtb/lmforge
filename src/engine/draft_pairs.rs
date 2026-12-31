@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::model::weights::GgufWeights;
+
 /// Runtime context passed into `speculative::resolve` when a draft pair
 /// is eligible.
 #[derive(Debug, Clone, PartialEq)]
@@ -134,33 +136,19 @@ pub fn record_broken_pair(
     save_status(data_dir, &status)
 }
 
-fn find_largest_gguf(model_dir: &Path) -> Option<PathBuf> {
-    let entries = std::fs::read_dir(model_dir).ok()?;
-    let mut best: Option<(u64, PathBuf)> = None;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("gguf") {
-            continue;
-        }
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name.starts_with("mmproj") {
-            continue;
-        }
-        let size = entry.metadata().ok()?.len();
-        if best.as_ref().map(|(s, _)| size > *s).unwrap_or(true) {
-            best = Some((size, path));
-        }
-    }
-    best.map(|(_, p)| p)
-}
+/// A draft must be much faster than its target to pay for the tokens that the
+/// target rejects. Speed follows size, so a draft of more than half the size
+/// (another quantization of the draft model itself, say) only costs memory.
+const MAX_DRAFT_SHARE: f32 = 0.5;
 
-/// Build runtime draft context when the pair is configured, installed, and
-/// not marked broken.
+/// Build runtime draft context when the pair is configured, installed, not
+/// marked broken, and clearly smaller than its target.
 pub fn build_draft_context(
     data_dir: &Path,
     models_dir: &Path,
     model_id: &str,
     hf_repo: Option<&str>,
+    target_size_gb: f32,
 ) -> Option<DraftResolveContext> {
     let draft_id = lookup_draft_pair(model_id, hf_repo)?;
     if is_pair_broken(data_dir, model_id, &draft_id) {
@@ -170,8 +158,11 @@ pub fn build_draft_context(
     let idx = crate::model::index::ModelIndex::load(data_dir, models_dir).ok()?;
     let draft_entry = idx.get(&draft_id)?;
     let draft_dir = PathBuf::from(&draft_entry.path);
-    let gguf_path = find_largest_gguf(&draft_dir)?;
-    let draft_size_gb = gguf_path.metadata().ok()?.len() as f32 / (1024.0 * 1024.0 * 1024.0);
+    let weights = GgufWeights::find(&draft_dir)?;
+    let draft_size_gb = weights.size_bytes as f32 / (1024.0 * 1024.0 * 1024.0);
+    if draft_size_gb > target_size_gb * MAX_DRAFT_SHARE {
+        return None;
+    }
     let note = embedded_pairs()
         .ok()?
         .pair
@@ -182,7 +173,7 @@ pub fn build_draft_context(
 
     Some(DraftResolveContext {
         draft_id,
-        gguf_path,
+        gguf_path: weights.entry_file().to_path_buf(),
         draft_size_gb,
         note,
     })
@@ -205,6 +196,33 @@ mod tests {
             lookup_draft_pair("qwen3:4b:4bit", None).as_deref(),
             Some("qwen3:0.6b:4bit")
         );
+    }
+
+    #[test]
+    fn a_draft_of_more_than_half_the_targets_size_is_not_used() {
+        use crate::model::index::{ModelCapabilities, ModelEntry, ModelIndex};
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("draft");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("m.gguf"), vec![0u8; 1024 * 1024]).unwrap();
+        let mut index = ModelIndex::default();
+        index.add(ModelEntry {
+            id: "qwen3:0.6b:4bit".into(),
+            path: folder.to_string_lossy().into(),
+            format: "gguf".into(),
+            engine: "gguf".into(),
+            hf_repo: None,
+            size_bytes: 1024 * 1024,
+            capabilities: ModelCapabilities::default(),
+            added_at: String::new(),
+        });
+        index.save(dir.path(), dir.path()).unwrap();
+
+        let draft_for = |target: &str, mib: f32| {
+            build_draft_context(dir.path(), dir.path(), target, None, mib / 1024.0)
+        };
+        assert!(draft_for("qwen3:0.6b:8bit", 1.7).is_none());
+        assert!(draft_for("qwen3:4b:4bit", 5.0).is_some());
     }
 
     #[test]

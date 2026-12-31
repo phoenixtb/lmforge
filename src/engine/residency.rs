@@ -2,6 +2,7 @@ use anyhow::Result;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
+use crate::engine::keepalive::KeepAlive;
 use crate::engine::manager::{EngineState, ModelHandle};
 
 /// How a given engine's models are resident in memory.
@@ -42,7 +43,7 @@ pub trait Residency: Send {
     async fn ensure_model(
         &mut self,
         model_id: &str,
-        keep_alive_override: &Option<String>,
+        keep_alive_override: Option<KeepAlive>,
         for_request: bool,
     ) -> Result<ModelHandle>;
 

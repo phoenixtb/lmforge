@@ -14,6 +14,8 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
+use crate::model::weights::GgufWeights;
+
 const GGUF_MAGIC: [u8; 4] = *b"GGUF";
 
 /// Per-call read budget on metadata strings — guards against a malformed
@@ -91,35 +93,13 @@ impl MetaType {
 /// include shards or sidecars (e.g. `mmproj-*.gguf`) we don't want to
 /// probe.
 pub fn resolve_mtp_for_model(model_dir: &Path, catalog_mtp: Option<bool>) -> Option<bool> {
-    if let Some(largest) = largest_gguf_in_dir(model_dir)
-        && let Some(probed) = detect_mtp(&largest)
-    {
-        return Some(probed);
-    }
-    catalog_mtp
-}
-
-/// Find the largest `.gguf` file under `dir` (non-recursive — model dirs
-/// are flat). Returns `None` if no `.gguf` files are present.
-pub(crate) fn largest_gguf_in_dir(dir: &Path) -> Option<std::path::PathBuf> {
-    let entries = std::fs::read_dir(dir).ok()?;
-    let mut best: Option<(u64, std::path::PathBuf)> = None;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("gguf") {
-            continue;
-        }
-        // Skip multimodal projectors — they aren't the main model.
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name.starts_with("mmproj") {
-            continue;
-        }
-        let size = entry.metadata().ok()?.len();
-        if best.as_ref().map(|(s, _)| size > *s).unwrap_or(true) {
-            best = Some((size, path));
-        }
-    }
-    best.map(|(_, p)| p)
+    // The MTP layers come last, so in a split model any part may hold them.
+    GgufWeights::find(model_dir)
+        .and_then(|weights| {
+            let parts: Option<Vec<bool>> = weights.files().iter().map(|f| detect_mtp(f)).collect();
+            Some(parts?.contains(&true))
+        })
+        .or(catalog_mtp)
 }
 
 /// Inspect a GGUF file and return whether it carries MTP / nextn tensors.
@@ -142,7 +122,7 @@ pub fn detect_mtp(gguf_path: &Path) -> Option<bool> {
 /// sidecars — the chat template lives in GGUF metadata. Capability detection
 /// uses this to expose reasoning toggles for GGUF thinking models.
 pub fn read_chat_template_for_model(model_dir: &Path) -> Option<String> {
-    let gguf = largest_gguf_in_dir(model_dir)?;
+    let gguf = GgufWeights::find(model_dir)?.entry_file().to_path_buf();
     read_metadata_string(&gguf, "tokenizer.chat_template")
 }
 
@@ -193,7 +173,7 @@ pub struct KvGeometry {
 
 /// Read the `general.architecture` string from the largest GGUF in `model_dir`.
 pub fn read_architecture_for_model(model_dir: &Path) -> Option<String> {
-    let gguf = largest_gguf_in_dir(model_dir)?;
+    let gguf = GgufWeights::find(model_dir)?.entry_file().to_path_buf();
     read_metadata_string(&gguf, "general.architecture")
 }
 
@@ -205,7 +185,7 @@ pub fn read_architecture_for_model(model_dir: &Path) -> Option<String> {
 /// `value_length` fall back to `embedding_length / head_count` when the
 /// explicit per-head dims are absent.
 pub fn read_kv_geometry_for_model(model_dir: &Path) -> Option<KvGeometry> {
-    let gguf = largest_gguf_in_dir(model_dir)?;
+    let gguf = GgufWeights::find(model_dir)?.entry_file().to_path_buf();
     let arch = read_metadata_string(&gguf, "general.architecture")?;
 
     let block_count = read_metadata_u64(&gguf, &format!("{arch}.block_count"))?;

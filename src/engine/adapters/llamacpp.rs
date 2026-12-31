@@ -10,6 +10,7 @@ use crate::engine::speculative::{
 };
 use crate::hardware::probe::GpuVendor;
 use crate::model::downloader::DownloadProgress;
+use crate::model::weights::GgufWeights;
 
 #[derive(Clone)]
 pub struct LlamacppAdapter {
@@ -59,13 +60,13 @@ impl EngineAdapter for LlamacppAdapter {
         // `detect_platform()` re-probe on every plan_load call.
         let profile = crate::hardware::state::identity(data_dir);
 
-        let gguf_path = find_gguf_file(model_dir);
+        let weights = GgufWeights::find(model_dir);
         let mmproj_path = find_mmproj_file(model_dir);
-        let model_size_gb = gguf_path
-            .as_deref()
-            .map(file_size_gb)
-            .filter(|&g| g > 0.0)
-            .unwrap_or_else(|| size_bytes as f32 / (1024.0 * 1024.0 * 1024.0));
+        let model_size_gb = weights
+            .map(|w| w.size_bytes)
+            .filter(|&bytes| bytes > 0)
+            .unwrap_or(size_bytes) as f32
+            / (1024.0 * 1024.0 * 1024.0);
         let mmproj_size_gb = mmproj_path.as_deref().map(file_size_gb).unwrap_or(0.0);
         let is_vlm = mmproj_path.is_some();
 
@@ -113,6 +114,7 @@ impl EngineAdapter for LlamacppAdapter {
                 models_dir,
                 model_id,
                 hf_repo.as_deref(),
+                model_size_gb,
             );
             let spec_cfg = load_speculative_config(self.config_path.as_deref());
             resolve_spec(spec_inputs, &spec_cfg, budget, draft_ctx.as_ref())
@@ -193,9 +195,8 @@ impl EngineAdapter for LlamacppAdapter {
 
         let executable = resolve_executable(&self.executable, data_dir, variant_dir_opt);
 
-        // llama-server requires a single .gguf file path, not a directory.
-        // Find the largest .gguf file in the model directory.
-        let gguf_path = find_gguf_file(model_dir).ok_or_else(|| {
+        // llama-server takes a file, not a directory.
+        let weights = GgufWeights::find(model_dir).ok_or_else(|| {
             crate::engine::adapter::EngineLoadError::NotMaterialized(format!(
                 "No .gguf file found in model directory: {}. \
                  Pull the model first with: lmforge pull {}",
@@ -203,6 +204,7 @@ impl EngineAdapter for LlamacppAdapter {
                 model_id
             ))
         })?;
+        let gguf_path = weights.entry_file();
 
         info!(
             model_id = %model_id,
@@ -652,33 +654,6 @@ pub(crate) fn resolve_executable(
 
     // Last resort — PATH lookup. Spawn will fail with a clear error if missing.
     PathBuf::from(basename)
-}
-
-/// Find the best .gguf file in a model directory.
-/// Picks the largest file (prefers full-weight over split shards).
-/// Skips `mmproj-*.gguf` projector files — those are handled separately
-/// by `find_mmproj_file` and must never be passed as `--model`.
-pub(crate) fn find_gguf_file(model_dir: &Path) -> Option<std::path::PathBuf> {
-    let entries = std::fs::read_dir(model_dir).ok()?;
-    let mut gguf_files: Vec<(u64, std::path::PathBuf)> = entries
-        .flatten()
-        .filter_map(|e| {
-            let path = e.path();
-            if path.extension().and_then(|x| x.to_str()) != Some("gguf") {
-                return None;
-            }
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if name.starts_with("mmproj-") {
-                return None;
-            }
-            let size = path.metadata().map(|m| m.len()).unwrap_or(0);
-            Some((size, path))
-        })
-        .collect();
-
-    // Largest file first — single-file models win over small split shards
-    gguf_files.sort_by_key(|b| std::cmp::Reverse(b.0));
-    gguf_files.into_iter().next().map(|(_, path)| path)
 }
 
 /// File size in GB for a model artifact. Returns 0.0 when stat fails so the
@@ -1698,7 +1673,7 @@ mod tests {
     fn test_find_gguf_no_files() {
         let dir = std::env::temp_dir().join("lmforge_test_empty");
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(find_gguf_file(&dir).is_none());
+        assert!(GgufWeights::find(&dir).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1710,7 +1685,8 @@ mod tests {
         std::fs::write(dir.join("model-small.gguf"), vec![0u8; 100]).unwrap();
         std::fs::write(dir.join("model-large.gguf"), vec![0u8; 500]).unwrap();
 
-        let result = find_gguf_file(&dir).unwrap();
+        let result = GgufWeights::find(&dir).unwrap();
+        let result = result.entry_file();
         assert_eq!(result.file_name().unwrap(), "model-large.gguf");
 
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1719,7 +1695,7 @@ mod tests {
     #[test]
     fn test_find_gguf_skips_mmproj_for_main_weights() {
         // VLM scenario: main weights + mmproj sidecar in the same dir.
-        // find_gguf_file must NEVER return the mmproj file (would break llama-server).
+        // GgufWeights::find must NEVER return the mmproj file (would break llama-server).
         let dir = std::env::temp_dir().join("lmforge_test_gguf_vlm_main");
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -1736,11 +1712,12 @@ mod tests {
         )
         .unwrap();
 
-        let result = find_gguf_file(&dir).unwrap();
+        let result = GgufWeights::find(&dir).unwrap();
+        let result = result.entry_file();
         assert_eq!(
             result.file_name().unwrap(),
             "Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf",
-            "find_gguf_file must skip mmproj sidecars"
+            "GgufWeights::find must skip mmproj sidecars"
         );
 
         std::fs::remove_dir_all(&dir).unwrap();

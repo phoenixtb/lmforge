@@ -2,6 +2,8 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info};
 
+use super::weights::GgufWeights;
+
 /// v2 stores per-model `path` (and `mmproj_path`) relative to `models_dir` so a
 /// shared weights volume is portable across hosts/OSes with different mount
 /// points. In memory we always expose absolute paths; relativization happens
@@ -745,7 +747,7 @@ pub fn detect_capabilities(
         && !caps.reranking
         && !caps.vision
         && !config_path.exists()
-        && has_gguf_weights(model_dir)
+        && GgufWeights::find(model_dir).is_some()
         && let Some(f) = crate::model::rerank_head::model_gguf_facts(model_dir)
     {
         match gguf_pooled_role(&f) {
@@ -785,7 +787,7 @@ pub fn detect_capabilities(
         && !caps.embeddings
         && !caps.reranking
         && !config_path.exists()
-        && has_gguf_weights(model_dir)
+        && GgufWeights::find(model_dir).is_some()
     {
         caps.chat = true;
         debug!("Signal E: GGUF-only dir with no embed/rerank markers — defaulting chat=true");
@@ -803,7 +805,7 @@ pub fn detect_capabilities(
     // =========================================================================
     if caps.chat
         && !caps.thinking
-        && has_gguf_weights(model_dir)
+        && GgufWeights::find(model_dir).is_some()
         && let Some(tmpl) = crate::model::gguf_inspect::read_chat_template_for_model(model_dir)
         && (tmpl.contains("<think>")
             || tmpl.contains("enable_thinking")
@@ -825,7 +827,7 @@ pub fn detect_capabilities(
     if let Ok(c) = std::fs::read_to_string(&jinja_path) {
         template_corpus.push_str(&c);
     }
-    if has_gguf_weights(model_dir)
+    if GgufWeights::find(model_dir).is_some()
         && let Some(tmpl) = crate::model::gguf_inspect::read_chat_template_for_model(model_dir)
     {
         template_corpus.push_str(&tmpl);
@@ -874,25 +876,6 @@ fn gguf_pooled_role(f: &crate::model::gguf_inspect::RerankHeadInfo) -> Option<Gg
         return Some(GgufPooledRole::Embed);
     }
     None
-}
-
-/// True when `model_dir` contains at least one `.gguf` weights file that is
-/// *not* a multimodal projector sidecar. Used by the GGUF chat fallback in
-/// `detect_capabilities`.
-fn has_gguf_weights(model_dir: &std::path::Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(model_dir) else {
-        return false;
-    };
-    entries.filter_map(|e| e.ok()).any(|e| {
-        let path = e.path();
-        if path.extension().and_then(|x| x.to_str()) != Some("gguf") {
-            return false;
-        }
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .map(|n| !n.starts_with("mmproj-"))
-            .unwrap_or(false)
-    })
 }
 
 /// Find the multimodal projector sidecar (`mmproj-*.gguf`) in the given dir.
@@ -1089,7 +1072,7 @@ mod tests {
     }
 
     #[test]
-    fn has_gguf_weights_distinguishes_main_from_mmproj() {
+    fn gguf_weights_are_told_from_the_projector() {
         let dir = make_gguf_dir(
             "gguf_weights_probe",
             &[
@@ -1097,18 +1080,18 @@ mod tests {
                 ("mmproj-Qwen2.5-VL-7B-f16.gguf", b"fake-proj"),
             ],
         );
-        assert!(has_gguf_weights(&dir));
+        assert!(GgufWeights::find(&dir).is_some());
         std::fs::remove_dir_all(&dir).unwrap();
 
         let dir = make_gguf_dir("gguf_no_weights", &[]);
-        assert!(!has_gguf_weights(&dir));
+        assert!(GgufWeights::find(&dir).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
 
         let dir = make_gguf_dir(
             "gguf_only_mmproj",
             &[("mmproj-something-f16.gguf", b"fake-proj")],
         );
-        assert!(!has_gguf_weights(&dir));
+        assert!(GgufWeights::find(&dir).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

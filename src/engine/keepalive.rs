@@ -1,91 +1,80 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use tracing::{debug, info};
+//! How long an idle model stays loaded.
 
-/// Tracks the last API request timestamp for idle model unloading.
-///
-/// When no requests arrive within the keepalive duration, the engine process
-/// can be stopped to free resources. Enforced by `EngineManager`'s heartbeat
-/// for per-process engines (llama.cpp, SGLang, …). oMLX is exempt here because
-/// the target design is one shared `omlx serve` with native in-process LRU —
-/// LMForge must not SIGTERM the whole server when one logical slot goes idle.
-#[derive(Debug, Clone)]
-pub struct KeepaliveTracker {
-    last_request: Arc<AtomicU64>,
-    keepalive_secs: u64,
-    enabled: bool,
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The meaning of a `keep_alive` value, as in Ollama's API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepAlive {
+    /// Never unload: any negative value, or `infinite`.
+    Forever,
+    /// Unload after this many idle seconds; 0 is right after the request.
+    Seconds(u64),
 }
 
-impl KeepaliveTracker {
-    /// Create a new keepalive tracker.
-    /// `keepalive_secs = 0` means disabled (never unload).
-    pub fn new(keepalive_secs: u64, engine_id: &str) -> Self {
-        // oMLX: one shared server, native LRU — LMForge-side per-slot TTL would
-        // kill the entire process and defeat Metal multi-model residency.
-        let enabled = keepalive_secs > 0 && engine_id != "omlx";
+/// Used when the configured value cannot be read.
+pub const DEFAULT: KeepAlive = KeepAlive::Seconds(300);
 
-        if enabled {
-            info!(keepalive_secs, engine_id, "Keepalive timer enabled");
+impl KeepAlive {
+    /// `5m`, `1h30m`, `90` (seconds), `0`, `-1`, `infinite`. `None` if it is none of these.
+    pub fn parse(value: &str) -> Option<Self> {
+        let value = value.trim().to_lowercase();
+        if matches!(value.as_str(), "infinite" | "inf" | "never") {
+            return Some(Self::Forever);
+        }
+        let (negative, duration) = match value.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, value.as_str()),
+        };
+        let seconds = seconds_of(duration)?;
+        Some(if negative && seconds > 0 {
+            Self::Forever
         } else {
-            debug!(
-                engine_id,
-                "Keepalive timer disabled (oMLX native LRU, or keepalive=0)"
-            );
-        }
-
-        Self {
-            last_request: Arc::new(AtomicU64::new(now_secs())),
-            keepalive_secs,
-            enabled,
-        }
+            Self::Seconds(seconds)
+        })
     }
 
-    /// Record that a request was received (resets the idle timer)
-    pub fn touch(&self) {
-        if self.enabled {
-            self.last_request.store(now_secs(), Ordering::Relaxed);
+    pub fn has_expired(self, idle_secs: u64) -> bool {
+        match self {
+            Self::Forever => false,
+            // At least one second, so that a model is not unloaded between the
+            // end of its load and the request that it was loaded for.
+            Self::Seconds(limit) => idle_secs > limit,
         }
     }
+}
 
-    /// Check if the model has been idle longer than the keepalive duration
-    pub fn is_idle(&self) -> bool {
-        if !self.enabled {
-            return false;
-        }
-        let last = self.last_request.load(Ordering::Relaxed);
-        let elapsed = now_secs().saturating_sub(last);
-        elapsed > self.keepalive_secs
+fn seconds_of(duration: &str) -> Option<u64> {
+    if let Ok(seconds) = duration.parse::<u64>() {
+        return Some(seconds);
     }
-
-    /// Get seconds since last request
-    pub fn idle_secs(&self) -> u64 {
-        let last = self.last_request.load(Ordering::Relaxed);
-        now_secs().saturating_sub(last)
+    let mut total_ms: u64 = 0;
+    let mut rest = duration;
+    while !rest.is_empty() {
+        let digits = rest.find(|c: char| !c.is_ascii_digit())?;
+        let number: u64 = rest[..digits].parse().ok()?;
+        rest = &rest[digits..];
+        let unit = rest
+            .find(|c: char| c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        let unit_ms = match &rest[..unit] {
+            "ms" => 1,
+            "s" => 1_000,
+            "m" => 60_000,
+            "h" => 3_600_000,
+            "d" => 86_400_000,
+            _ => return None,
+        };
+        total_ms = total_ms.checked_add(number.checked_mul(unit_ms)?)?;
+        rest = &rest[unit..];
     }
+    (!duration.is_empty()).then_some(total_ms.div_ceil(1_000))
 }
 
 pub fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
-}
-
-/// Parse a keepalive duration string like "5m", "1h", "300", "infinite", "0"
-pub fn parse_keepalive(s: &str) -> u64 {
-    let s = s.trim().to_lowercase();
-    if s == "infinite" || s == "inf" || s == "never" {
-        return 0; // 0 means disabled
-    }
-    if s.ends_with('m') {
-        s[..s.len() - 1].parse::<u64>().unwrap_or(300) * 60
-    } else if s.ends_with('h') {
-        s[..s.len() - 1].parse::<u64>().unwrap_or(1) * 3600
-    } else if s.ends_with('s') {
-        s[..s.len() - 1].parse::<u64>().unwrap_or(300)
-    } else {
-        s.parse::<u64>().unwrap_or(300) // default 5 minutes
-    }
 }
 
 #[cfg(test)]
@@ -93,49 +82,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_keepalive_touch_and_idle() {
-        let tracker = KeepaliveTracker::new(1, "llamacpp"); // 1 second keepalive
-        tracker.touch();
-        assert!(!tracker.is_idle());
+    fn durations_are_read_as_seconds() {
+        for (value, seconds) in [
+            ("5m", 300),
+            ("1h", 3_600),
+            ("1h30m", 5_400),
+            ("120s", 120),
+            ("300", 300),
+            ("1500ms", 2),
+            ("0", 0),
+            ("0s", 0),
+            (" 10M ", 600),
+        ] {
+            assert_eq!(
+                KeepAlive::parse(value),
+                Some(KeepAlive::Seconds(seconds)),
+                "{value}"
+            );
+        }
     }
 
     #[test]
-    fn test_keepalive_disabled_for_omlx() {
-        let tracker = KeepaliveTracker::new(300, "omlx");
-        assert!(!tracker.enabled);
-        assert!(!tracker.is_idle());
+    fn a_negative_value_keeps_the_model_loaded() {
+        for value in ["-1", "-1m", "-5s", "infinite", "inf", "never"] {
+            assert_eq!(KeepAlive::parse(value), Some(KeepAlive::Forever), "{value}");
+        }
     }
 
     #[test]
-    fn test_keepalive_disabled_when_zero() {
-        let tracker = KeepaliveTracker::new(0, "llamacpp");
-        assert!(!tracker.enabled);
+    fn anything_else_is_refused() {
+        for value in [
+            "",
+            "-",
+            "soon",
+            "5x",
+            "m",
+            "1.5h",
+            "5m30",
+            "99999999999999999999h",
+        ] {
+            assert_eq!(KeepAlive::parse(value), None, "{value}");
+        }
     }
 
     #[test]
-    fn test_parse_keepalive_minutes() {
-        assert_eq!(parse_keepalive("5m"), 300);
-        assert_eq!(parse_keepalive("10m"), 600);
-    }
-
-    #[test]
-    fn test_parse_keepalive_hours() {
-        assert_eq!(parse_keepalive("1h"), 3600);
-    }
-
-    #[test]
-    fn test_parse_keepalive_seconds() {
-        assert_eq!(parse_keepalive("120s"), 120);
-    }
-
-    #[test]
-    fn test_parse_keepalive_infinite() {
-        assert_eq!(parse_keepalive("infinite"), 0);
-        assert_eq!(parse_keepalive("inf"), 0);
-    }
-
-    #[test]
-    fn test_parse_keepalive_raw_number() {
-        assert_eq!(parse_keepalive("300"), 300);
+    fn zero_expires_right_after_the_request_and_forever_never_does() {
+        assert!(!KeepAlive::Seconds(0).has_expired(0));
+        assert!(KeepAlive::Seconds(0).has_expired(1));
+        assert!(!KeepAlive::Seconds(300).has_expired(300));
+        assert!(KeepAlive::Seconds(300).has_expired(301));
+        assert!(!KeepAlive::Forever.has_expired(u64::MAX));
     }
 }
