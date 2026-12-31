@@ -24,6 +24,9 @@ Defaults: `trusted_networks` is loopback plus the private ranges; `management_ne
 or one that starts with `X-Forwarded-`, whatever it contains. An unknown address is not loopback and in no network, except
 `0.0.0.0/0`. A proxy that adds none of these headers is not recognised; its own address counts.
 
+**https.** The rules are the same on the plain port and on the port of `[tls]`
+([ADR-016](../architecture/ADR-016-built-in-https.md)).
+
 `unsafe_disable_auth = true` turns off every check in this document.
 
 ## Web pages and host names
@@ -58,6 +61,6 @@ Not applied to the public tier.
 - `GET` returns `api_key: null` and `admin_key: null` always. `api_key_set` and `admin_key_set` tell whether the daemon
   has them.
 - `POST` replaces the configuration. For `api_key`, `admin_key`, `trusted_networks`, `management_networks`,
-  `unsafe_disable_auth`, `bind_address`, `cors_allowed_origins`, `allowed_hosts` and `data_dir`, an absent or null field
+  `unsafe_disable_auth`, `bind_address`, `cors_allowed_origins`, `allowed_hosts`, `tls` and `data_dir`, an absent or null field
   means unchanged, and a different value is refused with `auth_settings_read_only`. Sending back what `GET`
   returned is always valid.

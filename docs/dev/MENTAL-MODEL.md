@@ -87,7 +87,7 @@ flowchart LR
 
 | From → to | Protocol | Why this one |
 |---|---|---|
-| Clients → daemon | HTTP/JSON on `127.0.0.1:11430` by default; `bind_address` widens it | one stable API regardless of engine; who may call what: §3 Security |
+| Clients → daemon | HTTP/JSON on `127.0.0.1:11430` by default; `[tls]` adds `https` on 11443 for other machines, `bind_address` widens the plain port | one stable API regardless of engine; who may call what: §3 Security |
 | Daemon → engines | HTTP to child processes on loopback ports (`base_engine_port` = API port + 1, `src/engine/process_pool.rs`) | engines keep their own servers; the daemon proxies and supervises instead of linking them |
 | Daemon → UI (live state) | SSE `GET /lf/status/stream` in the browser, read with `fetch` so that it can carry the key; the Tauri shell polls and re-emits as `lf:status` events (`watch_status` in `ui/src-tauri/src/lib.rs`) | push for state changes, poll only for liveness |
 | Daemon → HF / GitHub / R2 | HTTPS downloads. Engine artifacts are sha256-verified against pins compiled into the binary (`data/engines/llamacpp/`); LFS weight files against the sha256 Hugging Face sends with its redirect to the CDN, asked for in a request of its own (`published_sha256` in `src/model/downloader.rs`) | reproducible engine installs; a changed artifact must get a new name (§9) |
@@ -198,9 +198,16 @@ Then it is unknown: not loopback, and in no network but `0.0.0.0/0`. Not every p
 | `src/server/mod.rs` | `api_routes`: every route with its tier; `cors_layer` |
 | `src/server/auth.rs` | `Keys` (which key opens what), `AuthPolicy::check`, `RouteTiers`, `Denial` (status, code, message) |
 | `src/server/origin.rs` | which `Origin` and `Host` values are accepted |
+| `src/server/tls.rs`, `src/cli/tls.rs` | certificate, https listener; `lmforge tls` |
 | `src/server/native.rs` | `config_get` hides the keys; `keep_file_only_settings` protects the settings above |
 
 The middleware is added with `Router::layer`, which runs it after routing; that is how it knows the matched route.
+
+**https** ([ADR-016](../architecture/ADR-016-built-in-https.md)). `[tls]` opens a second listener with the same router, so every rule above
+holds on both ports; the plain one can stay on loopback. `TlsListener` runs each handshake in a task of its own, because a client that
+connects and says nothing would otherwise block all others. It hands the client's address on as the plain listener does
+(`peer_as_socket_address`); without that every rule about networks would refuse. The certificate is the user's, or made here
+once. Nobody vouches for the latter, so it is known by its SHA-256 fingerprint, which `lmforge tls` prints.
 
 Commands that ask the daemon (`status`, `stop`, `run`, `models unload`, `models scan`) go through
 `src/cli/daemon_client.rs`, which adds the key from the config file or the environment. They must not rely on loopback
@@ -480,6 +487,9 @@ sequenceDiagram
    cannot reach the new daemon.
 3. "Test connection" (`probe.rs`) asks `/health` without the key first. Something that is not LMForge never gets the key.
    A refused certificate and a proxy without its engine are results of their own, because their fixes are elsewhere.
+   For a refused certificate the probe reads the fingerprint in a second handshake that it ends itself (`fingerprint_at`). After
+   the user compared it, it is kept in `connections.json`, and the client for this engine accepts that certificate only,
+   whatever name or address is in it. Each `Target` therefore has an HTTP client of its own.
 4. At start the key store is read on a thread of its own, because it may wait for the user to unlock it. Until then the
    page works without a key and shows the banner; the event `lf:key` makes it load again what was refused.
 5. Starting, stopping, restarting and choosing folders is offered for `LOCAL_ENGINE` only, and `local_only` in `lib.rs`
@@ -493,6 +503,7 @@ sequenceDiagram
 |---|---|
 | `ui/src-tauri/src/connections.rs` | the list, `normalize`, `connections.json` |
 | `ui/src-tauri/src/keys.rs` | `Store` (the system's key store), keys it did not take |
+| `ui/src-tauri/src/certificate.rs` | accepts one certificate, by its fingerprint |
 | `ui/src-tauri/src/probe.rs` | what an address and a key are good for |
 | `ui/src-tauri/src/connection_commands.rs` | the commands; none returns a key |
 | `ui/src/lib/connections.ts` | the page's half: switching, wording of test results |
@@ -501,8 +512,8 @@ sequenceDiagram
 
 | When things go wrong | Cause | Fix |
 |---|---|---|
-| "Nothing answers at this address" | the daemon listens on loopback only, or a firewall is in between | `bind_address = "0.0.0.0"` in its `config.toml`, restart it; open port 11430 |
-| "does not trust its certificate" | a proxy with its own certificate authority | install its `root.crt` ([REMOTE_ACCESS.md](./REMOTE_ACCESS.md)) and restart the app |
+| "Nothing answers at this address" | the daemon listens on loopback only, or a firewall is in between | `[tls]` or `bind_address = "0.0.0.0"` in its `config.toml`, restart it; open port 11443 or 11430 |
+| "does not trust its certificate" | the engine made it itself, or a proxy has its own certificate authority | compare the fingerprint with `lmforge tls`; for a proxy, install its `root.crt` ([REMOTE_ACCESS.md](./REMOTE_ACCESS.md)) and restart the app |
 | "does not know this host name" | the daemon accepts only names it knows from clients without a key | its IP address, a key, or `allowed_hosts` |
 | The key is asked for after every start | no key store (Linux without a Secret Service), or the user refused it | the message after typing the key gives the reason of the store |
 | "The list of connections was damaged" on the page "Engines" | `connections.json` is damaged | it was kept as `connections.damaged-N.json`; add the engines again |
@@ -613,6 +624,9 @@ finds it there.
 | The desktop app starts and stops only the daemon on its own computer, also through a tunnel | `only_the_engine_on_this_computer_is_started_and_stopped` (`ui/src-tauri/src/lib.rs`), `can be started only if it is the one on this computer, not a tunnel` (`ui/src/lib/connections.test.ts`) |
 | The desktop app says when it and the daemon are of different versions, and what to update | `ui/src/lib/version.test.ts`, `warns, can be dismissed, and comes back when the engine changed` (`VersionBanner.test.ts`) |
 | "Test connection" names a refused certificate and a proxy that does not reach the daemon | `a_refused_certificate_is_told_apart_from_no_answer`, `an_engine_that_is_not_ready_is_no_proxy_without_an_engine` (`probe.rs`) |
+| https works with a client that trusts the certificate, which then counts by its own address; a silent client blocks nobody | `answers_a_client_that_trusts_the_certificate_and_knows_its_address`, `a_client_that_says_nothing_does_not_keep_others_waiting` (`tests/tls.rs`) |
+| The app accepts only the certificate the user compared, and warns when it changes | `only_the_certificate_the_user_compared_is_accepted` (`certificate.rs`), `trusts a certificate only after the user compared its fingerprint`, `warns when the certificate is not the trusted one any more` (`ui/src/routes/connections/page.test.ts`) |
+| The key of a certificate LMForge made is readable by its owner only | `the_certificate_stays_until_it_is_renewed_and_its_key_is_private` (`tests/tls.rs`) |
 | A damaged list of engines is kept and named, not overwritten | `a_damaged_file_is_kept_aside_and_named` (`connections.rs`) |
 | The desktop app finds `lmforge` when it was not opened from a shell | `the_install_folders_follow_the_path_of_the_user`, `the_service_names_the_binary_it_starts` (`ui/src-tauri/src/lib.rs`) |
 | The tray counts the loaded models, and a refusal is not taken for a status | `the_tooltip_counts_the_loaded_models` (`tray.rs`), `a_refusal_or_failure_is_not_taken_for_a_status` (`ui/src-tauri/src/lib.rs`) |
@@ -653,12 +667,12 @@ finds it there.
 | A request through a proxy has an unknown address and is not trusted by it | [ADR-011, amendment](../architecture/ADR-011-api-authorization-tiers.md#amendment-requests-through-a-proxy-2026-12-28) |
 | An optional admin key; `api_key` then only runs models | [ADR-014](../architecture/ADR-014-scoped-api-keys.md) |
 | Memory limits lower what admission sees as free, for llama.cpp only | [ADR-015](../architecture/ADR-015-memory-limits.md) |
+| https has a port of its own; the app trusts a certificate the engine made after the user compared its fingerprint | [ADR-016](../architecture/ADR-016-built-in-https.md) |
 | Versions are pinned and recorded; upgrades are separate changes | [versions.md](../versions.md) |
 
 **Open decisions**
 
 - An Apple developer signature for the desktop app; without one macOS asks for the login password after each update.
-- Built-in TLS. For now a reverse proxy or a tunnel is documented ([REMOTE_ACCESS.md](./REMOTE_ACCESS.md)).
 
 ## 9. Gotchas and runbook
 
@@ -678,6 +692,7 @@ finds it there.
 | `/ui` answers 404 | the daemon was built without the feature `dashboard` and finds no `ui/build-web` in its checkout, or `LMFORGE_UI_DIR` is set but empty; the startup log says so | `npm run build:web` in `ui/`, then `cargo build --features dashboard` |
 | UI code works on `localhost` and fails from another machine | a page opened as `http://<address>` is not a secure context: `crypto.randomUUID`, `navigator.clipboard` and others do not exist there | avoid them or fall back; the remote browser tests run on such a page |
 | A request to a closed port of the same machine takes two seconds on Windows | Windows tries to connect again before it reports the refusal | give connecting a limit of its own (`src/cli/daemon_client.rs`); a timeout alone does not mean that something listens |
+| https works on the engine's machine and times out from others, on macOS | the firewall holds back connections to a new or changed unsigned binary until somebody answers its question; the port accepts, and nothing follows | allow `lmforge` under Network → Firewall; test over the network with a Linux engine |
 | `cargo test` and `cargo clippy` say nothing about the desktop app | the workspace has two members, and without `-p` cargo takes only the root one | add `-p lmforge-ui`; CI does so in the job "Desktop app" |
 | The desktop app panics with "state not managed" at start | Tauri opens the windows of `tauri.conf.json` before it calls `setup`, and the page asks for the connections at once | manage state between `build()` and `run()`, as `connect` in `ui/src-tauri/src/lib.rs` does |
 | An action of the desktop app works after installing it and fails later | the installer opens the app from a shell with a full `PATH`; the Dock, Finder and desktop menus do not (macOS gives `/usr/bin:/bin:/usr/sbin:/sbin`), so `lmforge` and Homebrew's oMLX are not found | start programs through `lmforge_command` (`ui/src-tauri/src/lib.rs`), which adds the install folders; test by opening the app from Finder or a menu |
@@ -697,6 +712,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-31 | PR-21 | https on a second port (`[tls]`), with the user's certificate or one LMForge makes; `lmforge tls` shows its fingerprint, and the desktop app trusts it after a comparison |
 | 2026-12-31 | PR-20a | `service stop` and `restart` take seconds also while the dashboard or the app is open |
 | 2026-12-31 | PR-20 | Saving settings changes their lines in `config.toml` and keeps comments and edits by hand |
 | 2026-12-31 | PR-19 | Text in the UI has a contrast of at least 4.5:1, and the accessibility test has no exceptions left; Node 26 everywhere; development dependencies without critical findings; the release workflow takes its text from `docs/releases/` and refuses a tag without it |

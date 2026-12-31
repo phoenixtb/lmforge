@@ -116,6 +116,8 @@ VOLUME ["/root/.lmforge"]
 
 # 11430: API server. Map it to another host port with `docker run -p`.
 EXPOSE 11430
+# 11443: the same with https, when [tls] is enabled in config.toml.
+EXPOSE 11443
 
 # Bind 0.0.0.0 so requests from outside the container reach the daemon.
 # Auth defaults still apply: trusted_networks covers RFC1918 + loopback,

@@ -6,11 +6,12 @@ yours alone, encrypts the way there. The rules behind it are in the [HTTP contra
 | You want | Use | Encrypted |
 |---|---|---|
 | Your machines on a home or office network you trust | [the network directly](#1-the-network-directly) | no |
-| Your own devices, also from outside | [a tunnel](#2-a-tunnel-wireguard-or-a-tailnet) | yes |
-| A name with `https`, for browsers and apps of several people | [a reverse proxy](#3-a-reverse-proxy-with-https) | yes |
+| The same with encryption, or a network you share with others | [https](#2-https) | yes |
+| Your own devices, also from outside | [a tunnel](#3-a-tunnel-wireguard-or-a-tailnet) | yes |
+| A name with a certificate that browsers accept, for several people | [a reverse proxy](#4-a-reverse-proxy) | yes |
 
 Without encryption, everyone on the network path can read the key and the chats. Do not forward port 11430 from the
-internet.
+internet; port 11443 only with keys and `trusted_networks = []`.
 
 Once the engine can be reached, [add it in the desktop app](#add-the-engine-in-the-desktop-app).
 
@@ -41,7 +42,57 @@ What others may do:
 
 To ask for a key on the private network too, set `trusted_networks = ["127.0.0.0/8", "::1/128"]`.
 
-## 2. A tunnel (WireGuard or a tailnet)
+## 2. https
+
+```toml
+api_key = "…"
+admin_key = "…"      # optional: then api_key only runs models
+
+[tls]
+enabled = true
+```
+
+`bind_address` stays at its default, `127.0.0.1`: programs on the engine's machine keep using plain `http`, and everyone else
+gets `https` only. Open port 11443 in the firewall and restart, then let the engine tell how to reach it:
+
+```console
+$ lmforge service restart
+$ lmforge tls
+Addresses:
+  https://192.168.1.20:11443
+Certificate:
+  /home/me/.lmforge/tls/cert.pem
+SHA-256 fingerprint, to compare with the one the desktop app shows:
+  D1:DA:19:98:20:AD:4E:30:…
+```
+
+LMForge makes the certificate at the first start. No authority vouches for it, so each client has to get to know it once:
+
+- **Desktop app:** [add the engine](#add-the-engine-in-the-desktop-app) with the `https` address. **Test connection** shows the
+  fingerprint of the certificate. If it is the one `lmforge tls` shows, click **Trust this certificate**. From then on the app
+  accepts no other certificate for this engine.
+- **Other programs:** copy the certificate file, which is not secret, and name it to them: `curl --cacert cert.pem …`,
+  `NODE_EXTRA_CA_CERTS=cert.pem`, `SSL_CERT_FILE=cert.pem` for the OpenAI client in Python. The addresses in it are those the
+  machine had when the certificate was made; after a change of address run `lmforge tls --renew`.
+- **Browsers** warn about such a certificate. For the dashboard on other machines use a certificate they know, with your own
+  files here or with a [reverse proxy](#4-a-reverse-proxy).
+
+Who may do what is the same as in section 1. To use your own certificate:
+
+```toml
+[tls]
+enabled = true
+cert_file = "/etc/ssl/engine.pem"      # with the intermediate certificates
+key_file = "/etc/ssl/private/engine.key"
+```
+
+The files are read when the daemon starts, so restart it after a renewal. A public name also goes into `allowed_hosts` if
+clients without a key use it.
+
+`lmforge tls --renew` makes a new certificate. The app then says that it is not the one you trusted, and asks you to compare
+again.
+
+## 3. A tunnel (WireGuard or a tailnet)
 
 The tunnel encrypts and decides which devices get in; LMForge needs no certificate. This example uses WireGuard with
 the daemon at `10.8.0.1`. Once the tunnel works, set `bind_address` and the keys as in section 1, and open the port on
@@ -66,7 +117,7 @@ The address for clients is `http://10.8.0.1:11430`.
 - A daemon reached by a DNS name, such as `gpu.example.ts.net`, needs that name in `allowed_hosts` for clients without
   a key. Clients that send a key may use any name.
 
-## 3. A reverse proxy with https
+## 4. A reverse proxy
 
 The proxy runs on the daemon's machine, takes the `https` requests, and passes them on over loopback. The daemon stays
 invisible to the network.
@@ -136,7 +187,7 @@ it from `config.toml`; the desktop app asks for it once.
 
 ## Add the engine in the desktop app
 
-First set up the engine's machine as in section 1, 2 or 3. For a network at home: `bind_address`, a key, a restart, and
+First set up the engine's machine as in one of the sections above. For a network at home: `bind_address`, a key, a restart, and
 the open port. `lmforge status` there shows that it runs again:
 
 ```bash
@@ -152,7 +203,7 @@ Then, in the desktop app on your own computer:
 
    | Field | Enter |
    |---|---|
-   | Address | the IP address, such as `192.168.1.20`; the port is 11430 unless you add another. For a proxy, the whole address: `https://engine.home.arpa` |
+   | Address | the IP address, such as `192.168.1.20`; the port is 11430 unless you add another. For `https`, the address that `lmforge tls` shows, such as `https://192.168.1.20:11443`, or that of the proxy: `https://engine.home.arpa` |
    | Name | what the app shows. Optional |
    | Key | `admin_key` to manage the engine, `api_key` to run models only. If the engine has no `admin_key`, `api_key` does both. Empty if you only run models on a network the engine trusts |
 
@@ -171,6 +222,8 @@ What **Test connection** can say:
 | Works. … you can run models without a key, but managing the engine takes one | the same, with `admin_key`, or `api_key` if there is no admin key |
 | It needs a key | enter `api_key` or `admin_key` from the `config.toml` on its machine |
 | It did not accept the key | compare the key with `config.toml`; after a change there, restart the engine |
+| This computer does not trust its certificate | compare the fingerprint below the answer with `lmforge tls` on the engine's machine, and click **Trust this certificate** if it is the same. For a proxy, see [When it does not work](#when-it-does-not-work) |
+| This is not the certificate you trusted before | somebody ran `lmforge tls --renew` there, or another machine answers. Compare again |
 | Nothing answers at this address | see [When it does not work](#when-it-does-not-work) |
 | It does not know this host name | use the IP address, enter a key, or add the name to `allowed_hosts` |
 
@@ -193,7 +246,7 @@ curl -H "Authorization: Bearer $ADMIN_KEY" https://engine.home.arpa/lf/logs/list
 ```
 
 The second line matters most. If it shows a list of logs, the daemon takes the proxy for a local program: see the box in
-section 3.
+section 4.
 
 Then connect a client:
 
@@ -205,8 +258,9 @@ Then connect a client:
 
 | What you see | Reason | Fix |
 |---|---|---|
-| Nothing answers | the daemon listens on loopback only, or the firewall blocks the port | `bind_address`, firewall; on macOS, allow the app to find devices on the local network |
+| Nothing answers | the daemon listens on loopback only, or the firewall blocks the port | `bind_address` or `[tls]`, firewall; on macOS, allow the app to find devices on the local network |
 | The certificate is not trusted | the client does not know Caddy's authority, or the address has another name than the Caddyfile | install `root.crt`; use the name from the Caddyfile |
+| macOS on the engine's machine: works there, but others get no answer | the firewall waits for your permission | allow `lmforge` in System Settings → Network → Firewall |
 | HTTP 502, "does not reach the engine" | the proxy runs, the daemon does not | `lmforge status` on its machine |
 | 401 `missing_or_invalid_api_key` | no key, or a wrong one, from an address that is not trusted or through a proxy | send `api_key` or `admin_key` |
 | 401 `management_key_required`, 403 `admin_key_required` | the request changes the daemon or reads its logs | send `admin_key`; without one, `api_key` |

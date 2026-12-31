@@ -193,8 +193,9 @@ answers of the test.
   the like on Linux. On Linux without one, the app asks again after each start.
 - macOS asks for your login password when an updated app reads the key for the first time. Choose **Always Allow**.
 - macOS asks once whether the app may find devices on your local network. Without that permission no other engine answers.
-- With plain `http`, others on the network path can read the key and your chats. Use it on networks you trust, or
-  follow [Use LMForge from other machines](docs/dev/REMOTE_ACCESS.md) for a tunnel or `https`.
+- With plain `http`, others on the network path can read the key and your chats. For `https`, put `enabled = true` under
+  `[tls]` instead of changing `bind_address`, open port 11443, and add the address that `lmforge tls` shows. The app asks you
+  once to compare the certificate's fingerprint ([guide](docs/dev/REMOTE_ACCESS.md#2-https)).
 
 ### Uninstall
 
@@ -347,6 +348,7 @@ lmforge <command> [options]
 | `lmforge start` | Start the daemon, through the service when one is installed (Linux, macOS). Safe to call when it already runs |
 | `lmforge stop` | Stop the daemon until `lmforge start` or the next login or boot. The service restarts it only after a crash |
 | `lmforge status` | Show engine status, loaded models, and VRAM usage |
+| `lmforge tls [--renew]` | Show the `https` addresses and the certificate's fingerprint; `--renew` makes a new certificate |
 | `lmforge pull <model>` | Download a model (catalog shortcut, HF repo, or local path) |
 | `lmforge run <model>` | Interactive REPL with a model |
 | `lmforge catalog` | List all model shortcuts |
@@ -897,6 +899,13 @@ cors_allowed_origins = []     # web apps on other origins that may call the API
 allowed_hosts        = []     # DNS names the daemon is reached by
 # unsafe_disable_auth = false # dev escape hatch — opens the daemon completely
 
+[tls]                         # https on a second port, for other machines
+enabled      = false
+port         = 11443
+bind_address = "0.0.0.0"
+# cert_file  = "..."          # your own certificate (PEM); otherwise LMForge makes one
+# key_file   = "..."
+
 [resources]
 # max_gpu_memory_gb      = 12.0   # most GPU memory all loaded models may take together (llama.cpp only)
 # max_system_memory_gb   = 24.0   # the same for models, or parts of them, in system memory
@@ -1114,6 +1123,9 @@ For anything beyond a single-host home setup:
   allow the host without a key, mount a `config.toml` with that network added,
   for example `management_networks = ["127.0.0.0/8", "::1/128", "172.17.0.0/16"]`.
   `docker exec lmforge lmforge …` is not affected.
+- For `https`, put `enabled = true` under `[tls]` in the volume's `config.toml` and publish port 11443 instead of
+  11430 (`-p 11443:11443`). `docker exec lmforge lmforge tls` shows the fingerprint; the address is that of
+  the Docker host.
 - Set `LMFORGE_REFUSE_UNSAFE_BIND=1` to refuse startup if no key/CIDR is
   configured. Treat this as the default for production.
 
