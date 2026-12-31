@@ -292,6 +292,37 @@ fn load_error_response(status: axum::http::StatusCode, message: &str) -> Respons
         .expect("static status and header are valid")
 }
 
+/// Serve the API until `stop` completes. Requests that still run then have
+/// `grace` to finish.
+pub async fn serve(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    stop: impl Future<Output = ()> + Send + 'static,
+    grace: std::time::Duration,
+) -> std::io::Result<()> {
+    let (stopping, stopped) = tokio::sync::oneshot::channel();
+    let service = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let server = axum::serve(listener, service).with_graceful_shutdown(async {
+        stop.await;
+        let _ = stopping.send(());
+    });
+    let too_late = async {
+        // Never sent if the server ends by itself, which the other branch sees.
+        if stopped.await.is_ok() {
+            tokio::time::sleep(grace).await;
+        } else {
+            std::future::pending().await
+        }
+    };
+    tokio::select! {
+        served = server => served,
+        () = too_late => {
+            info!("Closing connections that are still open");
+            Ok(())
+        }
+    }
+}
+
 /// Build the full axum Router with all routes.
 ///
 /// `auth_policy` is enforced by a middleware layer on every route, according to

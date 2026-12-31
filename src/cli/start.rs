@@ -5,6 +5,10 @@ use crate::config::LmForgeConfig;
 use crate::engine;
 use crate::engine::keepalive::{self, KeepAlive};
 
+/// How long answers may still run after the daemon was told to stop. An open
+/// dashboard or app holds a live stream that never ends by itself.
+const CONNECTION_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// All knobs for `lmforge start`. Grouped into a struct so we don't have to
 /// thread eight positional arguments through `dispatch` → `start::run` →
 /// Tauri embed; new flags drop in without churning every call site.
@@ -431,15 +435,11 @@ pub async fn run(
 
     // ConnectInfo<SocketAddr> is required by the auth middleware to extract the
     // client IP for trusted_networks matching.
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown(async {
+    let stop = async {
         shutdown_signal().await;
         println!("\n⚙ Shutting down...");
-    })
-    .await?;
+    };
+    crate::server::serve(listener, app, stop, CONNECTION_GRACE).await?;
 
     // Stop engines through the manager (graceful per-adapter stop), bounded.
     // Aborting the supervisor alone only drops the engine handles.

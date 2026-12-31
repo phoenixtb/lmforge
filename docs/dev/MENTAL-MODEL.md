@@ -324,7 +324,9 @@ sequenceDiagram
    `service install` or an upgrade writes them anew.
 5. The installers, `service status` and the desktop app ask the address of the configuration (`LmForgeConfig::local_url`) and accept only
    an answer that is LMForge's.
-6. Uninstall leaves linger on (a per-user flag other services may use) and prints `loginctl disable-linger`.
+6. On SIGTERM the daemon gives running answers 3 seconds, stops its engines and exits (`serve` in `src/server/mod.rs`). The dashboard and
+   the app hold a status stream that never ends, so waiting for all connections would last until the service manager kills the daemon.
+7. Uninstall leaves linger on (a per-user flag other services may use) and prints `loginctl disable-linger`.
 
 | File | Role |
 |---|---|
@@ -622,6 +624,7 @@ finds it there.
 | Models are not deleted while their engine runs | `models_stay_when_their_engine_does_not_stop` (`tests/storage_apply.rs`) |
 | An error shows what the engine wrote in this start, not in an earlier one | `the_stderr_tail_leaves_out_earlier_starts` (`src/logging/rotation.rs`) |
 | The container does not run as root, and a volume of an older image can be handed over | `scripts/util/test-docker-image.sh` |
+| Stopping the daemon does not wait for live streams, but for answers on their way | `an_open_live_stream_does_not_keep_the_daemon_from_stopping`, `an_answer_on_its_way_is_finished_first` (`tests/shutdown.rs`) |
 | No page has a serious accessibility violation | `no page has a serious accessibility violation` (`ui/e2e/dashboard.spec.ts`), `the banner and the dialog are accessible` (`ui/e2e/remote.spec.ts`) |
 | A release text has every install, upgrade and uninstall command | `scripts/util/release-notes.sh`, run by the release workflow before it builds anything |
 | Saving a setting keeps comments and edits by hand | `only_the_changed_line_differs`, `a_value_edited_by_hand_since_the_start_stays` (`src/config/edit.rs`) |
@@ -694,6 +697,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-31 | PR-20a | `service stop` and `restart` take seconds also while the dashboard or the app is open |
 | 2026-12-31 | PR-20 | Saving settings changes their lines in `config.toml` and keeps comments and edits by hand |
 | 2026-12-31 | PR-19 | Text in the UI has a contrast of at least 4.5:1, and the accessibility test has no exceptions left; Node 26 everywhere; development dependencies without critical findings; the release workflow takes its text from `docs/releases/` and refuses a tag without it |
 | 2026-12-31 | PR-18 | `lmforge stop` lasts when a service is installed, and `start` uses the service; status and installers follow `port` and `bind_address`; unloading answers when the memory is free; the container runs without root; clearer messages for missing CA certificates, TLS alerts and early engine exits; the daemon's log is one stream, `main` |
