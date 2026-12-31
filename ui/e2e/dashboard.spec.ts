@@ -70,7 +70,7 @@ test('a memory limit is saved, waits for a restart, and can be removed', async (
   await field.fill('');
   await save.click();
   await expect(waits).toBeHidden();
-  expect(readFileSync(configFile('local'), 'utf8')).not.toContain('max_system_memory_gb');
+  expect(readFileSync(configFile('local'), 'utf8')).not.toMatch(/^max_system_memory_gb/m);
   expect(problems).toEqual([]);
 });
 

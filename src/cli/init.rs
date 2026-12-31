@@ -237,7 +237,7 @@ fn ensure_config_file(config: &LmForgeConfig) -> Result<()> {
         let mut persisted = config.clone();
         persisted.data_dir = data_dir;
         persisted
-            .save()
+            .save(config)
             .context("Failed to persist install-time data_dir to config")?;
         info!(path = %path.display(), "Pinned install-time data_dir into config.toml");
     }

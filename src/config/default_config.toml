@@ -2,8 +2,7 @@
 #
 # Every setting below shows its default. To change one, remove the leading `#` and edit the value, then restart
 # the daemon. Settings left commented out keep following the defaults of the installed version.
-# Saving settings in the UI, or `lmforge init --data-dir` on an existing file, rewrites it with every value filled
-# in and without these comments.
+# Saving settings in the UI, or `lmforge init --data-dir` on an existing file, changes only the lines of those settings.
 #
 # Reference: https://github.com/phoenixtb/lmforge#configuration
 

@@ -20,7 +20,7 @@ pub fn load(path: &Path) -> Result<LmForgeConfig> {
 }
 
 /// Commented default `config.toml`. Settings are `#key = value` lines and prose
-/// is `# text`; `pin_setting` and the drift tests below rely on that.
+/// is `# text`; `edit::set` and the drift tests below rely on that.
 const DEFAULT_CONFIG: &str = include_str!("default_config.toml");
 
 /// Write the commented default config to `path` unless something is already
@@ -32,7 +32,8 @@ const DEFAULT_CONFIG: &str = include_str!("default_config.toml");
 pub fn write_default_if_absent(path: &Path, pins: &[(&str, &str)]) -> Result<bool> {
     let mut content = DEFAULT_CONFIG.to_string();
     for (key, value) in pins {
-        content = pin_setting(&content, key, value)?;
+        let value = toml::Value::from(*value).to_string();
+        content = super::edit::set(&content, (None, key), Some(&value))?;
     }
 
     if let Some(parent) = path.parent() {
@@ -76,20 +77,18 @@ fn write_owner_only(path: &Path, content: &str) -> std::io::Result<()> {
     file.write_all(content.as_bytes())
 }
 
-/// Replace the commented `#key = …` line of the template by an active one.
-fn pin_setting(template: &str, key: &str, value: &str) -> Result<String> {
-    let commented = format!("#{key} = ");
-    let line = template
-        .lines()
-        .find(|line| line.starts_with(&commented))
-        .with_context(|| format!("default config has no setting '{key}'"))?;
-    let active = format!("{key} = {}", toml::Value::from(value));
-    Ok(template.replacen(line, &active, 1))
-}
-
-/// Save the full config to a TOML file, replacing it atomically
-pub fn save(path: &Path, config: &LmForgeConfig) -> Result<()> {
-    let content = toml::to_string_pretty(config).context("Failed to serialize config to TOML")?;
+/// Write what differs between two configs into the file, or into the commented
+/// default when there is none, and replace it atomically.
+pub fn save(path: &Path, before: &LmForgeConfig, after: &LmForgeConfig) -> Result<()> {
+    let current = match std::fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => DEFAULT_CONFIG.to_string(),
+        Err(e) => {
+            return Err(e)
+                .with_context(|| format!("Failed to read config file: {}", path.display()));
+        }
+    };
+    let content = super::edit::apply(&current, before, after)?;
 
     // Atomic write: write to temp file then rename
     let temp_path = path.with_extension("toml.tmp");
@@ -186,9 +185,18 @@ mod tests {
             std::fs::write(existing, "port = 9000").unwrap();
             std::fs::set_permissions(existing, PermissionsExt::from_mode(0o644)).unwrap();
         }
-        save(&saved, &LmForgeConfig::default()).unwrap();
+        let before = LmForgeConfig::default();
+        let mut after = before.clone();
+        after.port = 9100;
+        save(&saved, &before, &after).unwrap();
         assert_eq!(mode(&saved), 0o600);
-        assert_eq!(load(&saved).unwrap().port, LmForgeConfig::default().port);
+        assert_eq!(load(&saved).unwrap().port, 9100);
+
+        let missing = dir.path().join("missing.toml");
+        save(&missing, &before, &after).unwrap();
+        let written = std::fs::read_to_string(&missing).unwrap();
+        assert!(written.contains("\nport = 9100\n"), "{written}");
+        assert!(written.contains("\n#keep_alive = "), "{written}");
     }
 
     #[test]

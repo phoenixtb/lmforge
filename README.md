@@ -870,8 +870,8 @@ lmforge pull bartowski/Qwen3-8B-GGUF
 
 Global config file: `~/.lmforge/config.toml`. `lmforge init` creates it when it is missing, with every setting
 commented out at its default and a line on what it does; uncomment the ones to change and restart the daemon.
-Settings left commented out follow the defaults of the installed version. Saving settings in the UI rewrites the
-file with every value filled in and without the comments. An uncommented example:
+Settings left commented out follow the defaults of the installed version. Saving settings in the UI changes only the
+lines of those settings. An uncommented example:
 
 ```toml
 schema_version = 2
@@ -999,7 +999,7 @@ docker run -d --name lmforge \
 
 | Path | Contents |
 |---|---|
-| `/root/.lmforge/config.toml` | Daemon config, if you mount one; the daemon runs on built-in defaults without it |
+| `/root/.lmforge/config.toml` | Daemon config. Missing at first: the daemon runs on built-in defaults, and the first setting saved in the dashboard creates the file |
 | `/root/.lmforge/models/` | Downloaded model weights (multi-GB; size the volume accordingly) |
 | `/root/.lmforge/models.json` | Model index + capability cache |
 | `/root/.lmforge/engines/` | Engine PID files. The engine itself is in the image (`/opt/llamacpp`), so a new image brings its own version |
