@@ -2,6 +2,7 @@ pub mod auth;
 pub mod catalog;
 pub mod concurrency;
 mod dashboard;
+pub mod discovery;
 pub mod health;
 pub mod image_preflight;
 pub mod logs_api;

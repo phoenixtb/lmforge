@@ -1,6 +1,7 @@
 mod certificate;
 mod connection_commands;
 mod connections;
+mod discovery;
 mod engine_client;
 mod keys;
 mod probe;
@@ -73,6 +74,7 @@ pub fn run() {
             connection_commands::use_connection,
             connection_commands::test_connection,
             connection_commands::save_key,
+            discovery::find_engines,
             start_engine,
             restart_engine,
             get_service_status,

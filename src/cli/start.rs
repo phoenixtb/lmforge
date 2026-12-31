@@ -449,6 +449,10 @@ pub async fn run(
 
     info!(addr = %addr, "API server listening");
 
+    let announce =
+        config.tls.enabled && config.tls.announce && !is_loopback_bind(&config.tls.bind_address);
+    let _announced = announce.then(|| crate::server::discovery::announce(&config.tls));
+
     let stop = async {
         shutdown_signal().await;
         println!("\n⚙ Shutting down...");
