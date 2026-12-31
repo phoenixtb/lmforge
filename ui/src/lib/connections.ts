@@ -7,6 +7,8 @@ import { versionMismatch } from '$lib/version';
 export interface Connection {
   name: string;
   address: string;
+  /** Fingerprint of the only certificate to accept, if the engine made it itself. */
+  certificate?: string | null;
 }
 
 export interface Overview {
@@ -21,7 +23,8 @@ export interface Overview {
 
 /** What an address and a key are good for. */
 export type Probe =
-  | { result: 'unreachable' | 'certificate_refused' | 'no_certificate_for_name'; reason: string }
+  | { result: 'unreachable' | 'no_certificate_for_name'; reason: string }
+  | { result: 'certificate_refused'; reason: string; fingerprint: string | null }
   | { result: 'engine_behind_proxy_down' }
   | { result: 'not_lmforge' | 'host_not_allowed' | 'key_needed' | 'key_refused' }
   | { result: 'works_without_key' | 'runs_models' | 'manages'; version: string }
@@ -46,8 +49,10 @@ export const removeConnection = (address: string): Promise<void> =>
   invoke('remove_connection', { address });
 
 /** Try an address. Without a key, the one saved for this address is used. */
-export const testConnection = (address: string, key: string | null): Promise<Probe> =>
-  invoke('test_connection', { address, key });
+export const testConnection = (
+  { address, certificate = null }: Pick<Connection, 'address' | 'certificate'>,
+  key: string | null,
+): Promise<Probe> => invoke('test_connection', { address, key, certificate });
 
 /** Hand a key over. Resolves to why it lasts only until the app closes, or null if it is stored. */
 export async function saveKey(address: string, key: string): Promise<string | null> {
@@ -67,7 +72,7 @@ export function startOver(): void {
 }
 
 /** What to tell the user. `appVersion` adds a hint when the engine is of another version. */
-export function describeProbe(probe: Probe, appVersion = ''): { ok: boolean; text: string } {
+export function describeProbe(probe: Probe, appVersion = ''): { ok: boolean; text: string; fingerprint?: string | null } {
   const mismatch = 'version' in probe && versionMismatch(appVersion, probe.version);
   const hint = mismatch
     ? ` It is ${mismatch === 'engine_older' ? 'older' : 'newer'} than this app (${appVersion}); update the older one if something does not work.`
@@ -90,13 +95,16 @@ export function describeProbe(probe: Probe, appVersion = ''): { ok: boolean; tex
     case 'not_lmforge':
       return fails('Something answers at this address, but it is not an LMForge engine.');
     case 'certificate_refused':
-      return fails(`Something answers at this address, but this computer does not trust its certificate. Install the certificate authority of the engine's proxy here, or check the name in the address. (${probe.reason})`);
+      return {
+        ...fails(`Something answers at this address, but this computer does not trust its certificate. If a proxy answers, check the name in the address, or install the certificate authority of the proxy here. (${probe.reason})`),
+        fingerprint: probe.fingerprint,
+      };
     case 'no_certificate_for_name':
       return fails(`Something answers at this address, but it ended the secure connection. A proxy does so when it has no certificate for this name: check the name in the address and the proxy's configuration. (${probe.reason})`);
     case 'engine_behind_proxy_down':
       return fails('A proxy answers at this address, but it does not reach the engine. Is the engine running?');
     case 'unreachable':
-      return fails(`Nothing answers at this address. The engine must be running, with bind_address = "0.0.0.0" in its config.toml. (${probe.reason})`);
+      return fails(`Nothing answers at this address. The engine must be running and open to the network: "enabled = true" under [tls], or bind_address = "0.0.0.0", in its config.toml. (${probe.reason})`);
     case 'unclear':
       return fails(`The engine gave an unexpected answer: HTTP ${probe.status}.`);
   }

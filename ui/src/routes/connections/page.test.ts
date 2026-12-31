@@ -62,7 +62,7 @@ it('tests with the saved key and says what came of it', async () => {
   probe = { result: 'key_refused' };
   show();
   await click('Test', entry('nas'));
-  expect(calls).toEqual([['test_connection', { address: NAS.address, key: null }]]);
+  expect(calls).toEqual([['test_connection', { address: NAS.address, key: null, certificate: null }]]);
   expect(entry('nas').getByRole('status')).toHaveTextContent('did not accept the key');
 });
 
@@ -72,10 +72,10 @@ it('adds an engine and hands its key over apart from the address', async () => {
   await user.type(screen.getByLabelText('Address'), 'new:11430');
   await user.type(screen.getByLabelText('Key'), 's3cret');
   await click('Test connection');
-  expect(calls.pop()).toEqual(['test_connection', { address: 'new:11430', key: 's3cret' }]);
+  expect(calls.pop()).toEqual(['test_connection', { address: 'new:11430', key: 's3cret', certificate: null }]);
   await click('Save');
   expect(calls).toEqual([
-    ['save_connection', { previous: null, name: '', address: 'new:11430' }],
+    ['save_connection', { previous: null, name: '', address: 'new:11430', certificate: null }],
     ['save_key', { address: 'http://new:11430', key: 's3cret' }],
   ]);
   expect(screen.queryByLabelText('Address')).not.toBeInTheDocument();
@@ -98,8 +98,44 @@ it('never shows a saved key, and keeps it when only the name changes', async () 
   expect(screen.getByLabelText('Key')).toHaveValue('');
   await user.type(screen.getByLabelText('Name'), ' 2');
   await click('Save');
-  expect(calls).toEqual([['save_connection', { previous: GPU.address, name: 'gpu box 2', address: GPU.address }]]);
+  expect(calls).toEqual([['save_connection', { previous: GPU.address, name: 'gpu box 2', address: GPU.address, certificate: null }]]);
   expect(assign).not.toHaveBeenCalled();
+});
+
+it('trusts a certificate only after the user compared its fingerprint', async () => {
+  probe = { result: 'certificate_refused', reason: 'UnknownIssuer', fingerprint: 'AB:CD' };
+  show();
+  await click('Add an engine…');
+  await user.type(screen.getByLabelText('Address'), 'https://new:11443');
+  await click('Test connection');
+  expect(screen.getByText('AB:CD')).toBeInTheDocument();
+  expect(screen.getByText('lmforge tls')).toBeInTheDocument();
+
+  probe = { result: 'manages', version: '0.3.1' };
+  await click('Trust this certificate');
+  const trusted = { address: 'https://new:11443', key: null, certificate: 'AB:CD' };
+  expect(calls.at(-1)).toEqual(['test_connection', trusted]);
+  expect(screen.queryByText('AB:CD')).not.toBeInTheDocument();
+
+  await user.type(screen.getByLabelText('Address'), '1');
+  await click('Save');
+  expect(calls.at(-1)).toEqual([
+    'save_connection',
+    { previous: null, name: '', address: 'https://new:114431', certificate: null },
+  ]);
+});
+
+it('warns when the certificate is not the trusted one any more', async () => {
+  const secure = { name: 'secure', address: 'https://secure:11443', certificate: 'AB:CD' };
+  probe = { result: 'certificate_refused', reason: 'not the one', fingerprint: 'EF:01' };
+  show({ ...overview(), all: [LOCAL, GPU, secure] });
+  await click('Test', entry('secure'));
+  expect(entry('secure').getByText(/not the certificate you trusted before/)).toBeInTheDocument();
+  await click('Trust this certificate', entry('secure'));
+  expect(calls).toContainEqual([
+    'save_connection',
+    { previous: secure.address, name: 'secure', address: secure.address, certificate: 'EF:01' },
+  ]);
 });
 
 it('starts over when the engine in use gets another address or is removed', async () => {

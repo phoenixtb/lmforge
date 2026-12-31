@@ -65,6 +65,20 @@ schema_version = 2
 # error, warn, info, debug or trace. `--log-level` wins, then RUST_LOG.
 #log_level = "info"
 
+# ── HTTPS for other machines ────────────────────────────────────────────────
+
+[tls]
+# Listen on a second port with https. Plain http stays on `bind_address`, so leave that at "127.0.0.1" and let the
+# network use https only. The keys and networks above apply in the same way. `lmforge tls` shows the addresses.
+#enabled = false
+#port = 11443
+#bind_address = "0.0.0.0"
+
+# Your own certificate and key, as PEM files. Unset: LMForge makes a certificate, which the desktop app asks you to
+# confirm once by its fingerprint.
+#cert_file = "/etc/ssl/engine.crt"
+#key_file = "/etc/ssl/private/engine.key"
+
 # ── Request limits ──────────────────────────────────────────────────────────
 
 [resources]

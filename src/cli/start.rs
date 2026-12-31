@@ -4,6 +4,7 @@ use tracing::{info, warn};
 use crate::config::LmForgeConfig;
 use crate::engine;
 use crate::engine::keepalive::{self, KeepAlive};
+use crate::server::tls;
 
 /// All knobs for `lmforge start`. Grouped into a struct so we don't have to
 /// thread eight positional arguments through `dispatch` → `start::run` →
@@ -343,7 +344,10 @@ pub async fn run(
         println!(
             "⚠ unsafe_disable_auth=true — daemon is fully open. Disable in config.toml for any non-dev use."
         );
-    } else if !is_loopback_bind(&bind_addr) && !has_any_key && config.trusted_networks.is_empty() {
+    } else if let Some(open_bind) = network_bind(&bind_addr, config)
+        && !has_any_key
+        && config.trusted_networks.is_empty()
+    {
         // No coverage at all: bind public, no token, no allowlist. By default
         // we just warn (every request will 401, daemon stays up). Opt-in
         // strict mode via env refuses startup so misconfigured prod boxes
@@ -353,13 +357,13 @@ pub async fn run(
             .map(|v| matches!(v.as_str(), "1" | "true" | "yes"))
             .unwrap_or(false);
         let msg = format!(
-            "Bind {bind_addr} has no api_key and no trusted_networks — external requests will 401. \
+            "Bind {open_bind} has no api_key and no trusted_networks — external requests will 401. \
              Add a CIDR to trusted_networks (e.g. 192.168.0.0/16) or set api_key in config.toml."
         );
         if refuse {
             anyhow::bail!("{msg} Refusing to start because LMFORGE_REFUSE_UNSAFE_BIND is set.");
         }
-        warn!(bind = %bind_addr, "{msg}");
+        warn!(bind = %open_bind, "{msg}");
         println!("⚠ {msg}");
     }
 
@@ -421,6 +425,18 @@ pub async fn run(
     let max_body_bytes =
         crate::server::resolve_max_body_bytes(config.resources.max_request_body_mb);
     let app = crate::server::build_router(app_state, auth_policy, concurrency, max_body_bytes);
+    // Before anything listens: a certificate that does not work stops the start.
+    let tls = if config.tls.enabled {
+        let certificate = tls::Certificate::ensure(config)?;
+        let address = format!("{}:{}", config.tls.bind_address, config.tls.port);
+        let listener = tls::TlsListener::bind(&address, &certificate).await?;
+        let fingerprint = certificate.fingerprint()?;
+        info!(addr = %address, %fingerprint, "API server listening with https");
+        println!("✓ https on {address}, for other machines (`lmforge tls` shows how to connect)");
+        Some(listener)
+    } else {
+        None
+    };
     let addr = format!("{}:{}", bind_addr, api_port);
     // Port was verified free in startup_cleanup — bind must succeed now.
     let listener = tokio::net::TcpListener::bind(&addr)
@@ -431,15 +447,28 @@ pub async fn run(
 
     // ConnectInfo<SocketAddr> is required by the auth middleware to extract the
     // client IP for trusted_networks matching.
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown(async {
-        shutdown_signal().await;
-        println!("\n⚙ Shutting down...");
-    })
-    .await?;
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let https_app = app.clone();
+    let https = async {
+        let Some(listener) = tls else { return Ok(()) };
+        let stop = async {
+            let _ = stopped.await;
+        };
+        tls::serve(listener, https_app, stop).await
+    };
+    let http = async {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(async {
+            shutdown_signal().await;
+            println!("\n⚙ Shutting down...");
+            let _ = stop.send(());
+        })
+        .await
+    };
+    tokio::try_join!(http, https)?;
 
     // Stop engines through the manager (graceful per-adapter stop), bounded.
     // Aborting the supervisor alone only drops the engine handles.
@@ -907,8 +936,19 @@ async fn is_port_free(port: u16) -> bool {
         .is_ok()
 }
 
+/// The listener other machines can reach, if there is one.
+fn network_bind<'a>(bind: &'a str, config: &'a LmForgeConfig) -> Option<&'a str> {
+    let https = config
+        .tls
+        .enabled
+        .then_some(config.tls.bind_address.as_str());
+    [Some(bind), https]
+        .into_iter()
+        .flatten()
+        .find(|bind| !is_loopback_bind(bind))
+}
+
 /// True when the bind address is a loopback address.
-/// Used at startup to decide whether to print the non-loopback auth warning.
 fn is_loopback_bind(bind: &str) -> bool {
     matches!(bind, "127.0.0.1" | "localhost" | "::1")
         || bind

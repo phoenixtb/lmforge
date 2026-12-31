@@ -8,7 +8,8 @@ use reqwest::{Method, Response};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::engine_client::EngineClient;
+use crate::certificate::fingerprint_at;
+use crate::engine_client::Target;
 
 const TIMEOUT: Duration = Duration::from_secs(8);
 /// Needs the right to manage the engine, and changes nothing.
@@ -23,9 +24,12 @@ pub enum Probe {
     Unreachable {
         reason: String,
     },
-    /// The certificate is not for this name, or of an authority this computer does not know.
+    /// The certificate is not for this name, or of an authority this computer does not know,
+    /// or not the one the user trusted.
     CertificateRefused {
         reason: String,
+        /// What the user can compare and then trust.
+        fingerprint: Option<String>,
     },
     /// A proxy answers that it does not reach the engine.
     EngineBehindProxyDown,
@@ -52,10 +56,20 @@ pub enum Probe {
     },
 }
 
-pub async fn probe(engine: &EngineClient, address: &str, key: Option<&str>) -> Probe {
+pub async fn probe(engine: &Target) -> Probe {
+    match ask(engine).await {
+        Probe::CertificateRefused { reason, .. } => Probe::CertificateRefused {
+            reason,
+            fingerprint: fingerprint_at(engine.address(), TIMEOUT).await,
+        },
+        probe => probe,
+    }
+}
+
+async fn ask(engine: &Target) -> Probe {
     // Without the key: it should not go to something that is no engine.
-    let health = engine.request_to(address, None, Method::GET, "/health", TIMEOUT);
-    let health = match health.await {
+    let keyless = engine.without_key();
+    let health = match keyless.request(Method::GET, "/health", TIMEOUT).await {
         Err(reason) => return no_answer(reason),
         Ok(res) => res,
     };
@@ -67,7 +81,7 @@ pub async fn probe(engine: &EngineClient, address: &str, key: Option<&str>) -> P
             _ => Probe::NotLmforge,
         };
     };
-    let read = engine.request_to(address, key, Method::GET, MANAGEMENT_READ, TIMEOUT);
+    let read = engine.request(Method::GET, MANAGEMENT_READ, TIMEOUT);
     let res = match read.await {
         Err(reason) => return no_answer(reason),
         Ok(res) => res,
@@ -80,7 +94,7 @@ pub async fn probe(engine: &EngineClient, address: &str, key: Option<&str>) -> P
         Some("host_not_allowed") => Probe::HostNotAllowed,
         Some("admin_key_required") => Probe::RunsModels { version },
         // The engine treats a key it does not know like no key.
-        Some("management_key_required" | "missing_or_invalid_api_key") if key.is_some() => {
+        Some("management_key_required" | "missing_or_invalid_api_key") if engine.has_key() => {
             Probe::KeyRefused
         }
         Some("management_key_required") => Probe::WorksWithoutKey { version },
@@ -95,7 +109,10 @@ pub async fn probe(engine: &EngineClient, address: &str, key: Option<&str>) -> P
 /// side ending the handshake, as a proxy does that has no certificate for the name.
 fn no_answer(reason: String) -> Probe {
     if reason.contains("invalid peer certificate") {
-        Probe::CertificateRefused { reason }
+        Probe::CertificateRefused {
+            reason,
+            fingerprint: None,
+        }
     } else if reason.contains("received fatal alert") {
         Probe::NoCertificateForName { reason }
     } else {
@@ -113,14 +130,18 @@ mod tests {
     use super::*;
     use crate::engine_client::tests::{answer, engine, response};
 
+    fn target(address: &str, key: Option<&str>) -> Target {
+        Target::new(address, None, key.map(str::to_string)).unwrap()
+    }
+
     const HEALTH: &str = r#"{"status":"ok","version":"0.3.1"}"#;
 
     /// The result for an engine that answers the management read like this.
     async fn probe_with(key: Option<&str>, status: &str, code: &str) -> Probe {
         let (listener, client) = engine().await;
-        let address = client.address();
+        let target = target(&client.address(), key);
         let refusal = format!(r#"{{"error":{{"message":"…","code":"{code}"}}}}"#);
-        let (result, ()) = tokio::join!(probe(&client, &address, key), async {
+        let (result, ()) = tokio::join!(probe(&target), async {
             let health = answer(&listener, &response("200 OK", HEALTH)).await;
             assert!(health.starts_with("GET /health ") && !health.contains("authorization"));
             let read = answer(&listener, &response(status, &refusal)).await;
@@ -174,9 +195,9 @@ mod tests {
     async fn something_else_at_the_address_never_gets_the_key() {
         for body in ["<html>router</html>", r#"{"status":"ok"}"#] {
             let (listener, client) = engine().await;
-            let address = client.address();
+            let target = target(&client.address(), Some("s3cret"));
             let page = response("200 OK", body);
-            let probing = probe(&client, &address, Some("s3cret"));
+            let probing = probe(&target);
             let (result, sent) = tokio::join!(probing, answer(&listener, &page));
             assert_eq!(result, Probe::NotLmforge);
             assert!(!sent.contains("s3cret"));
@@ -190,9 +211,9 @@ mod tests {
             ("503 Service Unavailable", HEALTH, Probe::KeyNeeded),
         ] {
             let (listener, client) = engine().await;
-            let address = client.address();
+            let target = target(&client.address(), None);
             let refusal = r#"{"error":{"code":"missing_or_invalid_api_key"}}"#;
-            let (result, ()) = tokio::join!(probe(&client, &address, None), async {
+            let (result, ()) = tokio::join!(probe(&target), async {
                 answer(&listener, &response(status, body)).await;
                 if expected == Probe::KeyNeeded {
                     answer(&listener, &response("401 Unauthorized", refusal)).await;
@@ -225,7 +246,7 @@ mod tests {
     async fn an_address_where_nothing_listens_is_unreachable() {
         let (listener, client) = engine().await;
         drop(listener);
-        let result = probe(&client, &client.address(), None).await;
+        let result = probe(&target(&client.address(), None)).await;
         assert!(matches!(result, Probe::Unreachable { .. }), "{result:?}");
     }
 }

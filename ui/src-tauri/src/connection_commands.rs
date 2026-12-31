@@ -10,7 +10,7 @@ use tauri::State;
 
 use crate::Engine;
 use crate::connections::{Connection, Connections, LOCAL_ENGINE, normalize};
-use crate::engine_client::EngineClient;
+use crate::engine_client::{EngineClient, Target};
 use crate::keys::Keys;
 use crate::probe::{Probe, probe};
 
@@ -43,6 +43,10 @@ async fn with_keys<T: Send + 'static>(
         .map_err(|e| e.to_string())
 }
 
+fn target(connection: &Connection, key: Option<String>) -> Result<Target, String> {
+    Target::new(&connection.address, connection.certificate.as_deref(), key)
+}
+
 #[tauri::command]
 pub fn connections(connections: State<'_, Connections>, engine: Engine<'_>) -> Overview {
     Overview {
@@ -63,12 +67,16 @@ pub async fn save_connection(
     previous: Option<String>,
     name: String,
     address: String,
+    certificate: Option<String>,
 ) -> Result<Connection, String> {
-    let saved = connections.save(previous.as_deref(), &name, &address)?;
+    let saved = connections.save(previous.as_deref(), &name, &address, certificate)?;
+    if engine.address() == saved.address {
+        engine.accept_certificate(saved.certificate.as_deref())?;
+    }
     if let Some(previous) = previous.filter(|previous| *previous != saved.address) {
         forget_key(&keys, previous.clone()).await?;
         if engine.address() == previous {
-            engine.connect(&saved.address, None);
+            engine.connect(target(&saved, None)?);
         }
     }
     Ok(saved)
@@ -84,7 +92,7 @@ pub async fn remove_connection(
     connections.remove(&address)?;
     if engine.address() == address && address != LOCAL_ENGINE {
         let key = with_keys(&keys, |keys| keys.get(LOCAL_ENGINE)).await?;
-        engine.connect(LOCAL_ENGINE, key);
+        engine.connect(Target::new(LOCAL_ENGINE, None, key)?);
     }
     forget_key(&keys, address).await
 }
@@ -104,12 +112,12 @@ pub async fn use_connection(
     engine: Engine<'_>,
     address: String,
 ) -> Result<(), String> {
-    let address = connections.activate(&address)?.address;
+    let connection = connections.activate(&address)?;
     let of = address.clone();
     let key = with_keys(&keys, move |keys| keys.get(&of)).await?;
     // The store may have waited for the user, who may have switched again meanwhile.
     if connections.active().address == address {
-        engine.connect(&address, key);
+        engine.connect(target(&connection, key)?);
     }
     Ok(())
 }
@@ -118,9 +126,9 @@ pub async fn use_connection(
 #[tauri::command]
 pub async fn test_connection(
     keys: State<'_, Arc<Keys>>,
-    engine: Engine<'_>,
     address: String,
     key: Option<String>,
+    certificate: Option<String>,
 ) -> Result<Probe, String> {
     let address = normalize(&address)?;
     let of = address.clone();
@@ -128,7 +136,7 @@ pub async fn test_connection(
         Some(key) => Some(key),
         None => with_keys(&keys, move |keys| keys.get(&of)).await?,
     };
-    Ok(probe(&engine, &address, key.as_deref()).await)
+    Ok(probe(&Target::new(&address, certificate.as_deref(), key)?).await)
 }
 
 /// Keep the key of the engine at this address, and use it if that engine is in use.

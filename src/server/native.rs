@@ -981,6 +981,7 @@ const FILE_ONLY_SETTINGS: &[&str] = &[
     "bind_address",
     "cors_allowed_origins",
     "allowed_hosts",
+    "tls",
     "data_dir",
 ];
 

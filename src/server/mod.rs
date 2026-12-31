@@ -16,6 +16,7 @@ pub mod rerank;
 pub mod responses;
 pub mod sysinfo;
 pub mod thinking;
+pub mod tls;
 
 use axum::{
     Router,

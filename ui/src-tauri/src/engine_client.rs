@@ -13,6 +13,8 @@ use serde_json::json;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::sync::oneshot;
 
+use crate::certificate;
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longest silence inside a request. Loading a large model sends nothing for minutes.
 const READ_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -40,16 +42,74 @@ pub struct ResponseHead {
     pub headers: Vec<(String, String)>,
 }
 
-/// The engine in use.
+/// An engine and how to reach it.
 #[derive(Clone)]
-struct Target {
+pub struct Target {
     /// Without a trailing slash.
     address: String,
     key: Option<String>,
+    http: reqwest::Client,
+}
+
+impl Target {
+    /// `certificate`: fingerprint of the only one to accept.
+    pub fn new(
+        address: &str,
+        certificate: Option<&str>,
+        key: Option<String>,
+    ) -> Result<Self, String> {
+        let mut http = reqwest::Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .read_timeout(READ_TIMEOUT)
+            .tcp_keepalive(KEEPALIVE)
+            // A redirect could lead the key to another host.
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy();
+        if let Some(fingerprint) = certificate {
+            http = http.use_preconfigured_tls(certificate::accept_only(fingerprint)?);
+        }
+        Ok(Self {
+            address: address.to_string(),
+            key,
+            http: http.build().map_err(|e| describe(&e))?,
+        })
+    }
+
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    pub fn has_key(&self) -> bool {
+        self.key.is_some()
+    }
+
+    pub fn without_key(&self) -> Self {
+        Self {
+            key: None,
+            ..self.clone()
+        }
+    }
+
+    /// A request of the app itself.
+    pub async fn request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        timeout: Duration,
+    ) -> Result<reqwest::Response, String> {
+        let mut request = self
+            .http
+            .request(method, url(&self.address, path)?)
+            .timeout(timeout);
+        if let Some(key) = &self.key {
+            request = request.bearer_auth(key);
+        }
+        request.send().await.map_err(|e| describe(&e))
+    }
 }
 
 pub struct EngineClient {
-    http: reqwest::Client,
+    /// The engine in use.
     target: Mutex<Target>,
     /// Another engine is in use now.
     pub switched: tokio::sync::Notify,
@@ -58,32 +118,17 @@ pub struct EngineClient {
 }
 
 impl EngineClient {
-    pub fn new(address: &str) -> reqwest::Result<Self> {
-        let http = reqwest::Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .read_timeout(READ_TIMEOUT)
-            .tcp_keepalive(KEEPALIVE)
-            // A redirect could lead the key to another host.
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .build()?;
-        Ok(Self {
-            http,
-            target: Mutex::new(Target {
-                address: address.to_string(),
-                key: None,
-            }),
+    pub fn new(target: Target) -> Self {
+        Self {
+            target: Mutex::new(target),
             switched: tokio::sync::Notify::new(),
             running: Mutex::default(),
-        })
+        }
     }
 
     /// Use another engine from now on. What the page still waits for is cancelled.
-    pub fn connect(&self, address: &str, key: Option<String>) {
-        *self.target() = Target {
-            address: address.to_string(),
-            key,
-        };
+    pub fn connect(&self, target: Target) {
+        *self.target() = target;
         self.cancel_all();
         self.switched.notify_one();
     }
@@ -104,6 +149,13 @@ impl EngineClient {
         }
     }
 
+    /// Accept another certificate of the engine in use.
+    pub fn accept_certificate(&self, fingerprint: Option<&str>) -> Result<(), String> {
+        let mut target = self.target();
+        *target = Target::new(&target.address, fingerprint, target.key.clone())?;
+        Ok(())
+    }
+
     /// Whether the engine answers `/health` with success.
     pub async fn is_healthy(&self, timeout: Duration) -> bool {
         self.own_request(reqwest::Method::GET, "/health", timeout)
@@ -118,28 +170,8 @@ impl EngineClient {
         path: &str,
         timeout: Duration,
     ) -> Result<reqwest::Response, String> {
-        let Target { address, key } = self.target().clone();
-        self.request_to(&address, key.as_deref(), method, path, timeout)
-            .await
-    }
-
-    /// A request to an engine that need not be the one in use.
-    pub async fn request_to(
-        &self,
-        address: &str,
-        key: Option<&str>,
-        method: reqwest::Method,
-        path: &str,
-        timeout: Duration,
-    ) -> Result<reqwest::Response, String> {
-        let mut request = self
-            .http
-            .request(method, url(address, path)?)
-            .timeout(timeout);
-        if let Some(key) = key {
-            request = request.bearer_auth(key);
-        }
-        request.send().await.map_err(|e| describe(&e))
+        let target = self.target().clone();
+        target.request(method, path, timeout).await
     }
 
     /// Send a request of the page. Returns when the engine has answered; the body
@@ -199,14 +231,14 @@ impl EngineClient {
     }
 
     async fn send(&self, request: PageRequest) -> Result<reqwest::Response, String> {
-        let Target { address, key } = self.target().clone();
+        let Target { address, key, http } = self.target().clone();
         // Sent just before the user switched: it must not reach the other engine.
         if request.engine != address {
             return Err("another engine is in use now".into());
         }
         let method = reqwest::Method::from_bytes(request.method.as_bytes())
             .map_err(|_| format!("not an HTTP method: {}", request.method))?;
-        let mut out = self.http.request(method, url(&address, &request.path)?);
+        let mut out = http.request(method, url(&address, &request.path)?);
         for (name, value) in request.headers {
             out = out.header(name, value);
         }
@@ -265,11 +297,15 @@ pub(crate) mod tests {
 
     const PATIENCE: Duration = Duration::from_secs(10);
 
+    pub(crate) fn target(address: &str) -> Target {
+        Target::new(address, None, None).unwrap()
+    }
+
     /// A listener and a client for it.
     pub(crate) async fn engine() -> (TcpListener, Arc<EngineClient>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
-        (listener, Arc::new(EngineClient::new(&address).unwrap()))
+        (listener, Arc::new(EngineClient::new(target(&address))))
     }
 
     /// Accept one request and return it as text. Requests of these tests fit into the head.
@@ -508,7 +544,7 @@ pub(crate) mod tests {
         let waiting = client.start(get(&client, "/slow"), chunks);
         let (waiting, ()) = tokio::join!(waiting, async {
             let (_stream, _) = accept(&old).await;
-            client.connect(&other.address(), None);
+            client.connect(target(&other.address()));
         });
         assert_eq!(waiting.unwrap_err(), "cancelled");
         assert!(!client.has_key(), "the key stays with its engine");

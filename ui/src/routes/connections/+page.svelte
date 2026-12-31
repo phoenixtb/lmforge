@@ -16,49 +16,75 @@
   let { data }: { data: { connections: Overview | null } } = $props();
   const overview = $derived(data.connections);
 
-  type Result = { ok: boolean; text: string };
+  type Result = ReturnType<typeof describeProbe>;
   /** Test results by address. */
   let results = $state<Record<string, Result>>({});
   let testing = $state<string | null>(null);
   let removing = $state<Connection | null>(null);
 
-  let form = $state<{ previous: Connection | null; name: string; address: string; key: string } | null>(null);
+  let form = $state<{ previous: Connection | null; name: string; address: string; key: string; certificate: string | null } | null>(null);
   let formResult = $state<Result | null>(null);
   let busy = $state(false);
 
   function edit(previous: Connection | null) {
-    form = { previous, name: previous?.name ?? '', address: previous?.address ?? '', key: '' };
+    form = {
+      previous, name: previous?.name ?? '', address: previous?.address ?? '', key: '',
+      certificate: previous?.certificate ?? null,
+    };
     formResult = null;
   }
 
-  const probe = (address: string, key: string | null): Promise<Result> =>
-    testConnection(address, key).then(
+  const probe = (at: Pick<Connection, 'address' | 'certificate'>, key: string | null): Promise<Result> =>
+    testConnection(at, key).then(
       async (result) => describeProbe(result, await getVersion()),
       (e) => ({ ok: false, text: String(e) }),
     );
 
-  async function test({ address }: Connection) {
+  async function test(connection: Connection) {
+    const { address } = connection;
     testing = address;
-    results[address] = await probe(address, null);
+    results[address] = await probe(connection, null);
     testing = null;
+  }
+
+  async function trust(connection: Connection, certificate: string) {
+    try {
+      const saved = await saveConnection({ ...connection, certificate }, connection.address);
+      await invalidateAll();
+      await test(saved);
+    } catch (e) {
+      results[connection.address] = { ok: false, text: String(e) };
+    }
   }
 
   async function testForm() {
     if (!form) return;
     busy = true;
-    formResult = await probe(form.address, form.key.trim() || null);
+    formResult = await probe(form, form.key.trim() || null);
     busy = false;
+  }
+
+  /** What was trusted and found out belongs to the address before. */
+  function newAddress() {
+    if (form) form.certificate = null;
+    formResult = null;
+  }
+
+  function trustInForm(certificate: string) {
+    if (!form) return;
+    form.certificate = certificate;
+    return testForm();
   }
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
     if (!form || busy || !overview) return;
-    const { previous, name, address } = form;
+    const { previous, name, address, certificate } = form;
     const key = form.key.trim();
     const inUse = previous?.address === overview.active.address;
     busy = true;
     try {
-      const saved = await saveConnection({ name, address }, previous?.address);
+      const saved = await saveConnection({ name, address, certificate }, previous?.address);
       const moved = previous !== null && previous.address !== saved.address;
       if (key && inUse && !moved) {
         await setKey(key);
@@ -95,6 +121,21 @@
     switchTo(address).catch((e) => toast.error(`Could not switch: ${e}`));
 </script>
 
+{#snippet compare(fingerprint: string, known: boolean, accept: (fingerprint: string) => unknown)}
+  <div class="compare">
+    <p>
+      {#if known}
+        This is not the certificate you trusted before. If nobody renewed it on the engine's machine, somebody else may be answering.
+      {:else}
+        An engine that made its certificate itself is trusted by comparing the fingerprint.
+      {/if}
+      Run <code>lmforge tls</code> on the engine's machine. Trust the certificate only if it shows the same:
+    </p>
+    <p class="mono fingerprint">{fingerprint}</p>
+    <button type="button" class="btn btn--ghost btn--sm" onclick={() => accept(fingerprint)}>Trust this certificate</button>
+  </div>
+{/snippet}
+
 <div class="page">
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="toolbar" data-tauri-drag-region onpointerdown={dragOnEmpty}><h1>Engines</h1></div>
@@ -129,6 +170,9 @@
               {/if}
             </div>
             <p class="result" class:ok={result?.ok} role="status">{result?.text ?? ''}</p>
+            {#if result?.fingerprint && address !== overview.local}
+              {@render compare(result.fingerprint, !!connection.certificate, (it) => trust(connection, it))}
+            {/if}
           </li>
         {/each}
       </ul>
@@ -138,7 +182,7 @@
           <h2>{form.previous ? `Edit ${form.previous.name}` : 'Add an engine'}</h2>
           <label for="c-address">Address</label>
           <!-- svelte-ignore a11y_autofocus -->
-          <input id="c-address" class="mono" bind:value={form.address} placeholder="192.168.1.20 or https://engine.example.com" required autofocus autocomplete="off" spellcheck="false" />
+          <input id="c-address" class="mono" bind:value={form.address} oninput={newAddress} placeholder="192.168.1.20 or https://engine.example.com" required autofocus autocomplete="off" spellcheck="false" />
           <label for="c-name">Name</label>
           <input id="c-name" bind:value={form.name} placeholder="Optional" autocomplete="off" />
           <label for="c-key">Key</label>
@@ -148,6 +192,9 @@
             It goes to the key store of this computer.
           </p>
           <p class="result" class:ok={formResult?.ok} role="status">{formResult?.text ?? ''}</p>
+          {#if formResult?.fingerprint}
+            {@render compare(formResult.fingerprint, !!form.certificate, trustInForm)}
+          {/if}
           <div class="actions">
             <button type="button" class="btn btn--ghost btn--sm" onclick={testForm} disabled={busy || !form.address.trim()}>Test connection</button>
             <span class="gap"></span>
@@ -195,6 +242,9 @@
   .result { margin: 6px 0 0; font-size: 12px; line-height: 1.5; color: color-mix(in srgb, var(--danger) 75%, white); user-select: text; }
   .result.ok { color: var(--success); }
   .result:empty { display: none; }
+  .compare { margin-top: 8px; font-size: 12px; line-height: 1.5; color: var(--text-2); }
+  .compare p { margin: 0 0 6px; }
+  .fingerprint { color: var(--text); overflow-wrap: anywhere; user-select: text; }
   form { display: flex; flex-direction: column; gap: 6px; }
   label { font-size: 12px; color: var(--text-2); margin-top: 4px; }
   input {
