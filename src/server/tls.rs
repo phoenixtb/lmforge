@@ -5,7 +5,7 @@
 //! by its fingerprint.
 
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -63,14 +63,19 @@ impl Certificate {
 
     /// Make a new certificate and key. Clients that trust the old one refuse it.
     pub fn create(&self) -> Result<()> {
-        let mut names = vec!["localhost".to_string()];
+        // Windows does not list the loopback addresses among those of the machine.
+        let mut names = ["localhost", "127.0.0.1", "::1"].map(String::from).to_vec();
         if let Some(host) = sysinfo::System::host_name() {
             let short = host.split('.').next().unwrap_or(&host).to_string();
             names.extend([format!("{short}.local"), short, host]);
         }
         let networks = sysinfo::Networks::new_with_refreshed_list();
         let addresses = networks.values().flat_map(|network| network.ip_networks());
-        names.extend(addresses.map(|network| network.addr.to_string()));
+        let reachable = addresses.filter(|network| match network.addr {
+            IpAddr::V4(ip) => !ip.is_link_local(),
+            IpAddr::V6(ip) => !ip.is_unicast_link_local(),
+        });
+        names.extend(reachable.map(|network| network.addr.to_string()));
         names.sort();
         names.dedup();
 
@@ -123,10 +128,7 @@ impl Certificate {
 /// Addresses to give to other machines, for this port.
 pub fn addresses(bind: &str, port: u16) -> Vec<String> {
     let host = bind.trim_matches(['[', ']']);
-    if host
-        .parse::<std::net::IpAddr>()
-        .is_ok_and(|ip| !ip.is_unspecified())
-    {
+    if host.parse::<IpAddr>().is_ok_and(|ip| !ip.is_unspecified()) {
         return vec![crate::config::url("https", bind, port)];
     }
     let networks = sysinfo::Networks::new_with_refreshed_list();
