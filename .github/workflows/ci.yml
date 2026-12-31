@@ -85,6 +85,38 @@ jobs:
       - name: CUDA bundle dependency gate self-test
         run: bash scripts/llamacpp-cuda/test-check-bundle-deps.sh
 
+  # ── Known vulnerabilities in what ships ───────────────────────────────────
+  audit:
+    name: Known vulnerabilities
+    runs-on: ubuntu-latest
+    env:
+      CARGO_AUDIT_VERSION: "0.23.0"
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/cache@v5
+        id: tool
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: ${{ runner.os }}-cargo-audit-${{ env.CARGO_AUDIT_VERSION }}
+
+      - name: Install cargo-audit
+        if: steps.tool.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install --no-self-update
+          cargo install --locked cargo-audit@${{ env.CARGO_AUDIT_VERSION }}
+
+      - name: Rust crates (daemon and desktop app)
+        run: cargo audit
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "26"
+
+      - name: npm packages that ship
+        working-directory: ui
+        run: npm audit --omit=dev
+
   # ── Dashboard: types, component tests, and both bundles ───────────────────
   dashboard:
     name: Dashboard
