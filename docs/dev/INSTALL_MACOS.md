@@ -44,8 +44,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 . "$HOME/.cargo/env"
 
 # Node LTS (Tauri UI)
-brew install node@26
-brew link --force --overwrite node@26
+brew install node
 
 # Tauri CLI
 cargo install tauri-cli --version "^2" --locked
