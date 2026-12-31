@@ -1,3 +1,4 @@
+mod edit;
 pub mod global;
 pub mod schema;
 
@@ -436,24 +437,23 @@ impl LmForgeConfig {
         self
     }
 
-    /// Save current configuration to the bootstrap config path.
+    /// Save what differs from `before` to the bootstrap config path. The rest of
+    /// the file, comments and later edits by hand included, stays as it is.
     ///
     /// The path is always `~/.lmforge/config.toml` (or `--config` / `LMFORGE_CONFIG`
     /// override) — never inside `data_dir`. This ensures that after a `data_dir`
     /// change the new settings are found on next startup.
-    pub fn save(&self) -> Result<()> {
+    pub fn save(&self, before: &LmForgeConfig) -> Result<()> {
         let path = self.config_path();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| {
                 anyhow::anyhow!("Cannot create config directory {}: {}", parent.display(), e)
             })?;
         }
-        crate::config::global::save(&path, self)
+        crate::config::global::save(&path, before, self)
     }
 }
 
-/// Load configuration with full precedence chain:
-/// CLI flags > config.toml > built-in defaults
 fn local_url(bind: &str, port: u16) -> String {
     use std::net::IpAddr;
     let host = match bind.trim_matches(['[', ']']).parse::<IpAddr>() {
@@ -465,6 +465,8 @@ fn local_url(bind: &str, port: u16) -> String {
     format!("http://{host}:{port}")
 }
 
+/// Load configuration with full precedence chain:
+/// CLI flags > config.toml > built-in defaults
 pub fn load(cli: &Cli) -> Result<LmForgeConfig> {
     // Start with defaults
     let mut config = LmForgeConfig::default();
@@ -716,7 +718,7 @@ mod tests {
             assert_eq!(named.count(), 1, "{name}");
         }
 
-        config.save().unwrap();
+        config.save(&config).unwrap();
         assert!(ignored_settings(&config, None).is_empty());
     }
 

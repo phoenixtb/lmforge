@@ -139,8 +139,8 @@ after that, because the file says what to log and where.
 | Who writes the file | What it writes |
 |---|---|
 | `lmforge init`, file missing | the template: only `schema_version` is active, every other setting is commented out, so defaults keep following the binary. `--data-dir` (with `--models-dir`, `--catalogs-dir`) activates those lines |
-| `lmforge init --data-dir`, file present and naming another directory | the full merged config: every value filled in, comments lost |
-| `POST /lf/config` and `POST /lf/storage/apply` (UI settings) | the same full rewrite |
+| `lmforge init --data-dir`, file present and naming another directory | the line `data_dir`, after a warning |
+| `POST /lf/config` and `POST /lf/storage/apply` (UI settings) | the lines of the settings that differ from what the daemon runs with. A setting that is removed is commented out, so its default applies again. Comments, order and what the user edited by hand since the start stay; a file that is not valid TOML is an error and stays as well |
 
 The daemon reads the file once at start. The exception is `[speculative]`, which the llama.cpp adapter re-reads from
 the same path on each model load. A models folder or memory limit saved over the API therefore waits for a restart:
@@ -150,7 +150,8 @@ the saved ones. A new setting that the UI offers and that is read at the start o
 | File | Role |
 |---|---|
 | `src/config/default_config.toml` | the template; `#key = value` is a setting, `# text` is prose |
-| `src/config/global.rs` | `load`, `save` (full rewrite, atomic), `write_default_if_absent` (never overwrites); both write the file readable by its owner only |
+| `src/config/edit.rs` | `apply`, `set`: change settings in the text of the file |
+| `src/config/global.rs` | `load`, `save` (atomic), `write_default_if_absent` (never overwrites); both write the file readable by its owner only |
 | `src/server/native.rs` | `config_get`, `config_update`, `restart_required` |
 | `ui/src/lib/memory.ts`, `ui/src/lib/components/MemoryLimits.svelte` | Settings → Memory: the limits, what they leave for other programs, when they cannot work (engine other than llama.cpp, or older than v0.3.1), and the restart. `gpuUse` splits the GPU memory on the Overview into models, other programs and free |
 | `src/config/mod.rs` | `LmForgeConfig`, defaults, `bootstrap_config_path`, `load` precedence |
@@ -623,6 +624,7 @@ finds it there.
 | The container does not run as root, and a volume of an older image can be handed over | `scripts/util/test-docker-image.sh` |
 | No page has a serious accessibility violation | `no page has a serious accessibility violation` (`ui/e2e/dashboard.spec.ts`), `the banner and the dialog are accessible` (`ui/e2e/remote.spec.ts`) |
 | A release text has every install, upgrade and uninstall command | `scripts/util/release-notes.sh`, run by the release workflow before it builds anything |
+| Saving a setting keeps comments and edits by hand | `only_the_changed_line_differs`, `a_value_edited_by_hand_since_the_start_stays` (`src/config/edit.rs`) |
 | `/ui` can be turned off | `an_empty_setting_turns_the_dashboard_off`, `scripts/util/test-docker-image.sh` |
 | Saving settings writes to the config file the daemon loaded | `config_round_trip_changes_the_setting_and_keeps_the_keys` |
 
@@ -692,6 +694,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-31 | PR-20 | Saving settings changes their lines in `config.toml` and keeps comments and edits by hand |
 | 2026-12-31 | PR-19 | Text in the UI has a contrast of at least 4.5:1, and the accessibility test has no exceptions left; Node 26 everywhere; development dependencies without critical findings; the release workflow takes its text from `docs/releases/` and refuses a tag without it |
 | 2026-12-31 | PR-18 | `lmforge stop` lasts when a service is installed, and `start` uses the service; status and installers follow `port` and `bind_address`; unloading answers when the memory is free; the container runs without root; clearer messages for missing CA certificates, TLS alerts and early engine exits; the daemon's log is one stream, `main` |
 | 2026-12-31 | PR-17 | Split GGUF models load; `:f16` and `:6bit` fetch one file; `keep_alive` 0 unloads and -1 keeps; models without an index are found at start; a request right after boot waits for the GPU driver |

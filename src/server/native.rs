@@ -1047,23 +1047,17 @@ pub async fn config_update(
 
     let req = req.with_paths_of(&*state.config.read().await);
 
-    // Update in-memory state
+    // The file first: memory must not have what a restart would lose.
     {
         let mut config = state.config.write().await;
-        *config = req.clone();
-
-        // Persist to disk natively
-        if let Err(e) = config.save() {
+        if let Err(e) = req.save(&config) {
             error!(error = %e, "Failed to persist LMForgeConfig disk after update");
-            return Response::builder()
-                .status(StatusCode::INTERNAL_SERVER_ERROR)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(format!(
-                    r#"{{"error":"Failed to save configuration: {}"}}"#,
-                    e
-                )))
-                .unwrap();
+            return apply_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("Failed to save configuration: {e:#}"),
+            );
         }
+        *config = req.clone();
     }
 
     // The new models_dir is used after a restart. Create and check it now, so that
@@ -1375,14 +1369,16 @@ pub async fn storage_apply(
     // `data_dir` is left untouched — it is fixed at install time.
     {
         let mut config = state.config.write().await;
-        config.models_dir = new_models_field.clone();
-        if let Err(e) = config.save() {
+        let mut changed = config.clone();
+        changed.models_dir = new_models_field.clone();
+        if let Err(e) = changed.save(&config) {
             error!(error = %e, "Failed to save config after storage apply");
             return apply_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("Failed to save config: {e}"),
+                &format!("Failed to save config: {e:#}"),
             );
         }
+        *config = changed;
     }
 
     info!(

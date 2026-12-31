@@ -27,6 +27,7 @@ updates this file in the same commit. The lockfiles are authoritative for everyt
 | reqwest | 0.13 | 0.13.2 | outbound HTTP (downloads, engine proxy) |
 | serde / serde_json | 1.0 / 1.0 | 1.0.228 / 1.0.149 | serialisation |
 | toml | 1.1 | 1.1.0 | `config.toml`, `engines.toml` |
+| toml_edit | 0.25 | 0.25.8 | changes settings in `config.toml` and keeps its comments |
 | clap | 4.6 | 4.6.0 | CLI |
 | tracing / tracing-subscriber | 0.1 / 0.3 | 0.1.43 / 0.3.23 | structured logs |
 | metrics / metrics-exporter-prometheus | 0.24 / 0.18 | 0.24.5 / 0.18.3 | `/metrics` |
