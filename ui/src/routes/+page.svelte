@@ -475,7 +475,7 @@
   .metric.warn .mv { color: var(--warn); }
   .mv { font-size: 20px; font-weight: 600; color: var(--text); letter-spacing: -0.6px; line-height: 1.1; }
   .ml { font-size: 10px; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.5px; margin-top: 2px; }
-  .ms { font-size: 9.5px; color: var(--text-3); opacity: 0.7; }
+  .ms { font-size: 9.5px; color: var(--text-3); }
   .metric--dim { opacity: 0.4; pointer-events: none; }
 
   /* ── Layout panels ───────────────────────────────────────────────────────── */
@@ -576,7 +576,7 @@
   .mem-legend { display: flex; flex-direction: column; gap: 3px; }
   .hw-k { font-size: 10.5px; color: var(--text-3); }
   .hw-v { font-size: 11.5px; color: var(--text); font-weight: 500; }
-  .hw-note { font-size: 9.5px; color: var(--text-3); opacity: 0.8; font-style: italic; line-height: 1.4; margin-top: 2px; }
+  .hw-note { font-size: 9.5px; color: var(--text-3); font-style: italic; line-height: 1.4; margin-top: 2px; }
 
   /* Skeleton */
   .sk-block { display: flex; flex-direction: column; }

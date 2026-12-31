@@ -8,7 +8,7 @@
  */
 
 import { errorFrom, request } from '$lib/http';
-import { follow, readEvents } from '$lib/sse';
+import { events, follow } from '$lib/sse';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -503,77 +503,64 @@ export function pullModel(
       // Emit a synthetic "connecting" progress immediately so the UI shows activity.
       onProgress({ file: 'Resolving model…', downloaded_bytes: 0, total_bytes: 0, speed_bps: 0, done: false });
 
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = '';
+      for await (const { data } of events(res.body)) {
+        if (cancelled) return;
+        let payload: Record<string, unknown>;
+        try {
+          payload = JSON.parse(data);
+        } catch {
+          continue;
+        }
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done || cancelled) break;
+        // ── Rust enum variant dispatch ────────────────────────────────────
+        if ('Started' in payload) {
+          const v = payload['Started'] as { repo: string; files: number };
+          onProgress({
+            file: `Preparing ${v.files} file${v.files === 1 ? '' : 's'} from ${v.repo}…`,
+            downloaded_bytes: 0, total_bytes: 0, speed_bps: 0, done: false
+          });
 
-        buf += decoder.decode(value, { stream: true });
-        const lines = buf.split('\n');
-        buf = lines.pop() ?? '';
+        } else if ('FileProgress' in payload) {
+          const v = payload['FileProgress'] as { file: string; downloaded: number; total: number };
+          currentFile = v.file;
+          currentTotal = v.total;
 
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue;
-          let payload: Record<string, unknown>;
-          try {
-            payload = JSON.parse(line.slice(6));
-          } catch {
-            continue;
+          // Compute speed
+          const now = Date.now();
+          const dt = (now - lastTime) / 1000;
+          if (dt > 0.1) {
+            currentSpeed = Math.max(0, (v.downloaded - lastBytes) / dt);
+            lastBytes = v.downloaded;
+            lastTime = now;
           }
 
-          // ── Rust enum variant dispatch ────────────────────────────────────
-          if ('Started' in payload) {
-            const v = payload['Started'] as { repo: string; files: number };
-            onProgress({
-              file: `Preparing ${v.files} file${v.files === 1 ? '' : 's'} from ${v.repo}…`,
-              downloaded_bytes: 0, total_bytes: 0, speed_bps: 0, done: false
-            });
+          onProgress({
+            file: v.file,
+            downloaded_bytes: v.downloaded,
+            total_bytes: v.total,
+            speed_bps: currentSpeed,
+            done: false,
+          });
 
-          } else if ('FileProgress' in payload) {
-            const v = payload['FileProgress'] as { file: string; downloaded: number; total: number };
-            currentFile = v.file;
-            currentTotal = v.total;
+        } else if ('FileCompleted' in payload) {
+          const v = payload['FileCompleted'] as { file: string };
+          onProgress({
+            file: `✓ ${v.file}`,
+            downloaded_bytes: currentTotal,
+            total_bytes: currentTotal,
+            speed_bps: 0,
+            done: false,
+          });
+          lastBytes = 0; lastTime = Date.now();
 
-            // Compute speed
-            const now = Date.now();
-            const dt = (now - lastTime) / 1000;
-            if (dt > 0.1) {
-              currentSpeed = Math.max(0, (v.downloaded - lastBytes) / dt);
-              lastBytes = v.downloaded;
-              lastTime = now;
-            }
+        } else if ('Completed' in payload) {
+          onDone();
+          return;
 
-            onProgress({
-              file: v.file,
-              downloaded_bytes: v.downloaded,
-              total_bytes: v.total,
-              speed_bps: currentSpeed,
-              done: false,
-            });
-
-          } else if ('FileCompleted' in payload) {
-            const v = payload['FileCompleted'] as { file: string };
-            onProgress({
-              file: `✓ ${v.file}`,
-              downloaded_bytes: currentTotal,
-              total_bytes: currentTotal,
-              speed_bps: 0,
-              done: false,
-            });
-            lastBytes = 0; lastTime = Date.now();
-
-          } else if ('Completed' in payload) {
-            onDone();
-            return;
-
-          } else if ('Failed' in payload) {
-            const v = payload['Failed'] as { error: string };
-            onError(v.error);
-            return;
-          }
+        } else if ('Failed' in payload) {
+          const v = payload['Failed'] as { error: string };
+          onError(v.error);
+          return;
         }
       }
     } catch (e) {
@@ -701,38 +688,25 @@ export async function streamChat(
 
   if (!res.ok || !res.body) throw await errorFrom(res);
 
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buf = '';
   let finishReason: string | null = null;
   let contentChars = 0;
   let reasoningChars = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    const lines = buf.split('\n');
-    buf = lines.pop() ?? '';
-    for (const line of lines) {
-      const t = line.trim();
-      if (!t.startsWith('data:')) continue;
-      const payload = t.slice(5).trim();
-      if (payload === '[DONE]') return { finishReason, contentChars, reasoningChars };
-      try {
-        const choice = JSON.parse(payload)?.choices?.[0];
-        const delta = choice?.delta;
-        if (typeof choice?.finish_reason === 'string') finishReason = choice.finish_reason;
-        if (typeof delta?.content === 'string' && delta.content) {
-          contentChars += delta.content.length;
-          onDelta(delta.content, 'content');
-        }
-        if (typeof delta?.reasoning_content === 'string' && delta.reasoning_content) {
-          reasoningChars += delta.reasoning_content.length;
-          onDelta(delta.reasoning_content, 'reasoning');
-        }
-      } catch {
-        /* keepalive / partial frame — ignore */
+  for await (const { data } of events(res.body)) {
+    if (data === '[DONE]') break;
+    try {
+      const choice = JSON.parse(data)?.choices?.[0];
+      const delta = choice?.delta;
+      if (typeof choice?.finish_reason === 'string') finishReason = choice.finish_reason;
+      if (typeof delta?.content === 'string' && delta.content) {
+        contentChars += delta.content.length;
+        onDelta(delta.content, 'content');
       }
+      if (typeof delta?.reasoning_content === 'string' && delta.reasoning_content) {
+        reasoningChars += delta.reasoning_content.length;
+        onDelta(delta.reasoning_content, 'reasoning');
+      }
+    } catch {
+      /* not JSON: skip this event */
     }
   }
   return { finishReason, contentChars, reasoningChars };
@@ -1061,7 +1035,7 @@ export function streamLog(
         onError((await errorFrom(res)).message);
         return;
       }
-      await readEvents(res.body, ({ data }) => {
+      for await (const { data } of events(res.body)) {
         if (cancelled) return;
         try {
           const { line } = JSON.parse(data); // heartbeats are `{}`
@@ -1069,7 +1043,7 @@ export function streamLog(
         } catch {
           // ignore malformed events
         }
-      });
+      }
     } catch (e) {
       if (!cancelled) onError(String(e));
     }

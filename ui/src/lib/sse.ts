@@ -46,18 +46,24 @@ export class SseParser {
   }
 }
 
-/** Read events until the stream ends or its request is aborted. */
-export async function readEvents(
+/**
+ * The events until the stream ends or its request is aborted. Leaving the loop
+ * early closes the connection.
+ */
+export async function* events(
   body: ReadableStream<Uint8Array>,
-  onMessage: (message: SseMessage) => void,
   parser = new SseParser(),
-): Promise<void> {
+): AsyncGenerator<SseMessage, void, void> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return;
-    for (const message of parser.push(decoder.decode(value, { stream: true }))) onMessage(message);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      yield* parser.push(decoder.decode(value, { stream: true }));
+    }
+  } finally {
+    reader.cancel().catch(() => {}); // rejects when the stream has failed already
   }
 }
 
@@ -97,16 +103,12 @@ export function follow(
       refused = res.status === 401;
       if (res.ok && res.body) {
         const parser = new SseParser();
-        await readEvents(
-          res.body,
-          (message) => {
-            failures = 0;
-            parserRetry.ms = parser.retry ?? parserRetry.ms;
-            watchdog();
-            if (!closed) onMessage(message);
-          },
-          parser,
-        );
+        for await (const message of events(res.body, parser)) {
+          failures = 0;
+          parserRetry.ms = parser.retry ?? parserRetry.ms;
+          watchdog();
+          if (!closed) onMessage(message);
+        }
       }
     } catch {
       // Unreachable, broken off or aborted by the watchdog: reconnect below.

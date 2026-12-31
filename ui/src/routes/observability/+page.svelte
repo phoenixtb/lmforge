@@ -259,7 +259,7 @@
       <header class="panel-hd log-hd">
         <h2>Logs</h2>
         <div class="log-controls">
-          <select bind:value={selectedComponent} onchange={onComponentChange}>
+          <select aria-label="Log of" bind:value={selectedComponent} onchange={onComponentChange}>
             {#if logIndex.components.length === 0}
               <option value="">no logs found</option>
             {/if}
@@ -267,7 +267,7 @@
               <option value={c.component}>{c.component}</option>
             {/each}
           </select>
-          <select bind:value={selectedStream} onchange={onStreamChange}>
+          <select aria-label="Stream" bind:value={selectedStream} onchange={onStreamChange}>
             {#each availableStreams as s}
               <option value={s}>{s}</option>
             {/each}
@@ -287,7 +287,8 @@
       {#if logError}
         <div class="error-strip">{logError}</div>
       {/if}
-      <pre bind:this={logScroll} class="log-pre">{logText || (selectedComponent ? '(empty)' : 'Pick a component to view its log.')}</pre>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex (scrolls with the keyboard) -->
+      <pre bind:this={logScroll} class="log-pre" tabindex="0" aria-label="Log lines">{logText || (selectedComponent ? '(empty)' : 'Pick a component to view its log.')}</pre>
     </section>
   </div>
 </div>
@@ -327,7 +328,7 @@
   .metric:hover { border-color: var(--border-2); }
   .mv { font-size: 22px; font-weight: 600; color: var(--text); letter-spacing: -0.6px; line-height: 1.1; }
   .ml { font-size: 10px; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.5px; margin-top: 2px; }
-  .ms { font-size: 9.5px; color: var(--text-3); opacity: 0.7; }
+  .ms { font-size: 9.5px; color: var(--text-3); }
   .util-unit { font-size: 12px; font-weight: 400; letter-spacing: 0; }
 
   /* ── Panels ─────────────────────────────────────────────────────────── */

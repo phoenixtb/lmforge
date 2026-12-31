@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { registerPrompt, setKey } from './auth';
 import { setDesktopEngine } from './connection';
 import { checkKey, errorFrom, request } from './http';
-import { readEvents } from './sse';
+import { events } from './sse';
 
 interface Sent {
   request: { engine: string; method: string; path: string; headers: [string, string][]; body: string | null; key: string | null };
@@ -81,14 +81,16 @@ describe('a request in the desktop app', () => {
   it('streams the body in order, also when parts arrive out of order', async () => {
     const res = await request('/lf/status/stream');
     expect(res.headers.get('Content-Type')).toBe('text/event-stream');
-    const events: string[] = [];
-    const reading = readEvents(res.body!, ({ data }) => events.push(data));
+    const received: string[] = [];
+    const reading = (async () => {
+      for await (const { data } of events(res.body!)) received.push(data);
+    })();
     deliver('data: 1\n\nda', 0);
     deliver('data: 3\n\n', 2);
     deliver('ta: 2\n\n', 1);
     deliver({ error: null }, 3);
     await reading;
-    expect(events).toEqual(['1', '2', '3']);
+    expect(received).toEqual(['1', '2', '3']);
   });
 
   it('keeps what arrives before the answer itself', async () => {
