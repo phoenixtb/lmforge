@@ -367,7 +367,19 @@ function Resolve-E2ePython {
     $sysUv = Get-Command uv -ErrorAction SilentlyContinue
     if ($sysUv) { $candidates += $sysUv.Source }
     foreach ($c in $candidates) {
-        if (Test-Path $c) { return @($c, "run", "--no-project", "--") }
+        if (-not (Test-Path $c)) { continue }
+        & $c run --no-project -- python -c "import sys" 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { return @($c, "run", "--no-project", "--") }
+        # uv reaches its Python through a junction, which Windows refuses to follow
+        # in an SSH session (os error 448). The folder it points to works.
+        $real = Get-ChildItem (& $c python dir) -Directory -ErrorAction SilentlyContinue |
+            Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }
+        foreach ($folder in $real) {
+            $python = Join-Path $folder.FullName "python.exe"
+            if (-not (Test-Path $python)) { continue }
+            & $python -c "import sys" 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { return @($python) }
+        }
     }
     return $null
 }

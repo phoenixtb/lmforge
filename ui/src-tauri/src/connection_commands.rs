@@ -8,11 +8,11 @@ use std::sync::Arc;
 use serde::Serialize;
 use tauri::State;
 
-use crate::connections::{normalize, Connection, Connections, LOCAL_ENGINE};
+use crate::Engine;
+use crate::connections::{Connection, Connections, LOCAL_ENGINE, normalize};
 use crate::engine_client::EngineClient;
 use crate::keys::Keys;
-use crate::probe::{probe, Probe};
-use crate::Engine;
+use crate::probe::{Probe, probe};
 
 #[derive(Serialize)]
 pub struct Overview {

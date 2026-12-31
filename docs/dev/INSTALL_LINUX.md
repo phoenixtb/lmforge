@@ -119,8 +119,8 @@ clone never touches system pip.
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 . "$HOME/.cargo/env"
 
-# Node 20 (Tauri UI)
-curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+# Node LTS (Tauri UI)
+curl -fsSL https://deb.nodesource.com/setup_26.x | sudo -E bash -
 sudo apt-get install -y nodejs
 
 # Tauri CLI

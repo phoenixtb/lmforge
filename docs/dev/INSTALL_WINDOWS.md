@@ -46,7 +46,7 @@ winget install --id curl.curl -e   # Win11 already ships curl; skip if present
 # WebView2 runtime (Tauri UI). Win11 ships it preinstalled; idempotent on Win10:
 winget install --id Microsoft.EdgeWebView2Runtime -e
 
-# Node 20 (Tauri UI)
+# Node LTS (Tauri UI)
 winget install --id OpenJS.NodeJS.LTS -e
 ```
 

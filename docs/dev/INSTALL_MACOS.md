@@ -43,9 +43,8 @@ engine — which, on Darwin, is never auto-selectable.
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 . "$HOME/.cargo/env"
 
-# Node 20 (Tauri UI)
-brew install node@20
-brew link --force --overwrite node@20
+# Node LTS (Tauri UI)
+brew install node
 
 # Tauri CLI
 cargo install tauri-cli --version "^2" --locked

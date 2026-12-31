@@ -168,23 +168,19 @@ fn aggregate_by_model(rows: Vec<(String, f32)>) -> Vec<ModelProcMem> {
 // ── GPU probe (macOS) ─────────────────────────────────────────────────────────
 
 #[cfg(target_os = "macos")]
-const PROBE_BIN_NAME: &str = "lmforge-gpu-probe-aarch64-apple-darwin";
+const PROBE_BIN_NAME: &str = if cfg!(target_arch = "aarch64") {
+    "lmforge-gpu-probe-aarch64-apple-darwin"
+} else {
+    "lmforge-gpu-probe-x86_64-apple-darwin"
+};
 
-/// Returns the embedded Swift GPU probe bytes, or `None` if the probe was not
-/// compiled (swiftc unavailable, non-macOS CI, etc.).
-///
-/// `include_bytes!` requires a string literal known at compile time, so we use
-/// `option_env!` to detect whether the path was baked in by `build.rs`, and
-/// `include_bytes!` is only reached when the env var is present.
+/// The Swift GPU probe, or `None` when `build.rs` could not compile it.
 #[cfg(target_os = "macos")]
 fn probe_bytes() -> Option<&'static [u8]> {
-    // LMFORGE_GPU_PROBE_PATH is emitted by build.rs via `cargo:rustc-env=…`
-    // only when `swiftc` succeeds. When absent, `option_env!` returns None and
-    // the `include_bytes!` arm is never compiled (dead code elimination).
-    option_env!("LMFORGE_GPU_PROBE_PATH")?;
-    // Safety: the `is_none()` guard above ensures the env var is present, so
-    // `env!` cannot panic here.
-    Some(include_bytes!(env!("LMFORGE_GPU_PROBE_PATH")))
+    #[cfg(gpu_probe)]
+    return Some(include_bytes!(env!("LMFORGE_GPU_PROBE_PATH")));
+    #[cfg(not(gpu_probe))]
+    None
 }
 
 /// Ensure the embedded probe binary is written to `~/.lmforge/bin/` and is

@@ -1199,7 +1199,7 @@ lmforge start --port 8080 --log-level debug
 
 ## Building from Source
 
-**Requirements:** Rust 1.78+, Node.js 20+ (UI only)
+**Requirements:** Rust (rustup installs the version of `rust-toolchain.toml`), Node.js 22.12+ (UI only)
 
 The quick-start below works on every supported OS. For platform-specific
 notes (CUDA toolkit when needed, WSL2 vs native Windows, Apple Silicon
@@ -1237,8 +1237,8 @@ This section covers everything you need to develop, debug, and fully clean up a 
 
 | Tool | Min version | Purpose |
 |---|---|---|
-| Rust | 1.78 | Core daemon + CLI |
-| Node.js | 20 | Desktop UI (SvelteKit) |
+| Rust | as in `rust-toolchain.toml` | Core daemon + CLI |
+| Node.js | 22.12 | Desktop UI (SvelteKit) |
 | npm | 10 | UI package manager |
 | Tauri CLI | 2.x | Desktop UI bundler |
 | Homebrew | any | macOS: oMLX engine install |

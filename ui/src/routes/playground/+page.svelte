@@ -735,7 +735,7 @@
     font-size: 13px; line-height: 1.55;
     animation: fade-in 120ms ease;
   }
-  .row.user .bubble { background: var(--accent); color: #fff; border-bottom-right-radius: var(--radius-xs); }
+  .row.user .bubble { background: var(--accent-fill); color: #fff; border-bottom-right-radius: var(--radius-xs); }
   .row.assistant .bubble {
     background: var(--surface-2); color: var(--text);
     border: 1px solid hsla(252, 87%, 67%, 0.4);

@@ -4,17 +4,6 @@ import { readFileSync } from 'node:fs';
 import { configFile, DAEMONS } from './daemons';
 import { navItem, PAGES, watch } from './support';
 
-/** Accessibility rules the dashboard broke before this test existed. Only remove entries. */
-const KNOWN_VIOLATIONS = [
-  '/ui/ color-contrast',
-  '/ui/models color-contrast',
-  '/ui/playground color-contrast',
-  '/ui/observability color-contrast',
-  '/ui/observability scrollable-region-focusable',
-  '/ui/observability select-name',
-  '/ui/settings color-contrast',
-];
-
 test.describe('every page opens from its own URL', () => {
   for (const { path, nav } of PAGES) {
     test(path, async ({ page }) => {
@@ -105,7 +94,7 @@ test('the overview tells what models and other programs take of the GPU memory',
   expect(problems).toEqual([]);
 });
 
-test('no page adds a serious accessibility violation', async ({ page }) => {
+test('no page has a serious accessibility violation', async ({ page }) => {
   await watch(page, DAEMONS.local.url);
   const found = new Set<string>();
   for (const { path, nav } of PAGES.slice(1)) {
@@ -113,8 +102,8 @@ test('no page adds a serious accessibility violation', async ({ page }) => {
     await expect(navItem(page, nav)).toHaveClass(/active/);
     const { violations } = await new AxeBuilder({ page }).analyze();
     for (const v of violations) {
-      if (v.impact === 'serious' || v.impact === 'critical') found.add(`${path} ${v.id}`);
+      if (v.impact === 'serious' || v.impact === 'critical') v.nodes.forEach((n) => found.add(`${path} ${v.id} ${n.target} ${n.failureSummary?.split('\n')[1]}`));
     }
   }
-  expect([...found].filter((v) => !KNOWN_VIOLATIONS.includes(v))).toEqual([]);
+  expect([...found]).toEqual([]);
 });

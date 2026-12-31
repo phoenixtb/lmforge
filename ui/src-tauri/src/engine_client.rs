@@ -336,9 +336,10 @@ pub(crate) mod tests {
             });
         let head = head.unwrap();
         assert_eq!(head.status, 200);
-        assert!(head
-            .headers
-            .contains(&("content-type".into(), "text/event-stream".into())));
+        assert!(
+            head.headers
+                .contains(&("content-type".into(), "text/event-stream".into()))
+        );
 
         for i in 0..50 {
             let event = format!("data: {i}\n\n");

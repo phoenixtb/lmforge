@@ -145,7 +145,7 @@
   <!-- Must work without an engine: this is where a wrong address is corrected. -->
   <div class="app-shell">
     <Sidebar connections={data.connections} />
-    <div class="content-region"><slot /></div>
+    <main class="content-region"><slot /></main>
     <ToastContainer />
   </div>
 
@@ -204,12 +204,12 @@
   <!-- ── Normal app shell ── -->
   <div class="app-shell">
     <Sidebar connections={data.connections} />
-    <div class="content-region">
+    <main class="content-region">
       <KeyBanner />
       <VersionBanner />
       <MigrationBanner />
       <slot />
-    </div>
+    </main>
     <ToastContainer />
   </div>
 {/if}

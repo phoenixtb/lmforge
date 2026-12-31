@@ -1,8 +1,9 @@
 /// LMForge core build script.
 ///
 /// On macOS: compiles `gpu_probe/main.swift` → `gpu_probe_bin/lmforge-gpu-probe-{triple}`
-/// and emits `LMFORGE_GPU_PROBE_PATH` so that `server/sysinfo.rs` can embed the bytes
-/// at compile time via `include_bytes!(env!("LMFORGE_GPU_PROBE_PATH"))`.
+/// and sets the cfg `gpu_probe` and `LMFORGE_GPU_PROBE_PATH`, with which
+/// `server/sysinfo.rs` embeds the bytes. Without `swiftc` the build goes on and
+/// the daemon has no GPU figures.
 ///
 /// On other platforms: no-op (Linux/Windows use nvidia-smi / rocm-smi at runtime).
 fn main() {
@@ -12,6 +13,7 @@ fn main() {
         check_dashboard_bundle();
     }
 
+    println!("cargo::rustc-check-cfg=cfg(gpu_probe)");
     #[cfg(target_os = "macos")]
     compile_gpu_probe();
 
@@ -143,11 +145,8 @@ fn compile_gpu_probe() {
     }
 
     // Target triple for the binary name (Tauri sidecar naming convention).
-    let arch = if cfg!(target_arch = "aarch64") {
-        "aarch64"
-    } else {
-        "x86_64"
-    };
+    // `cfg!` in a build script is about the machine that builds.
+    let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap();
     let bin_name = format!("lmforge-gpu-probe-{arch}-apple-darwin");
     let out_path = format!("{out_dir}/{bin_name}");
 
@@ -184,6 +183,7 @@ fn compile_gpu_probe() {
             println!("cargo:warning=lmforge-gpu-probe compiled → {out_path}");
             // Expose the absolute path so sysinfo.rs can embed the bytes at compile time.
             println!("cargo:rustc-env=LMFORGE_GPU_PROBE_PATH={out_path}");
+            println!("cargo:rustc-cfg=gpu_probe");
         }
         Ok(s) => {
             println!("cargo:warning=swiftc exited {s} — GPU probe will be unavailable");

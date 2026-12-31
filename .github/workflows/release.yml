@@ -40,9 +40,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      # Here, so that a release without its text fails in the first minute.
+      - name: Check the release notes
+        run: scripts/util/release-notes.sh "$GITHUB_REF_NAME" > /dev/null
+
       - uses: actions/setup-node@v6
         with:
-          node-version: "22"
+          node-version: "26"
           cache: "npm"
           cache-dependency-path: ui/package-lock.json
 
@@ -217,7 +221,7 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          node-version: "26"
           cache: "npm"
           cache-dependency-path: ui/package-lock.json
 
@@ -226,8 +230,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            ui/src-tauri/target
-          key: ${{ runner.os }}-${{ matrix.target }}-ui-${{ hashFiles('ui/src-tauri/Cargo.lock') }}
+            target
+          key: ${{ runner.os }}-${{ matrix.target }}-ui-${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ runner.os }}-${{ matrix.target }}-ui-
 
       - name: Install Linux deps (Tauri)
@@ -476,6 +480,9 @@ jobs:
       - name: List artifacts
         run: ls -lah artifacts/
 
+      - name: Take the release notes from docs/releases
+        run: scripts/util/release-notes.sh "$GITHUB_REF_NAME" > release-notes.md
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
@@ -483,71 +490,7 @@ jobs:
           draft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
-          body: |
-            ## Install
-
-            ### Core (daemon + CLI)
-
-            **macOS / Linux:**
-            ```bash
-            curl -fsSL https://github.com/${{ env.REPO }}/releases/latest/download/install-core.sh | bash
-            ```
-
-            **Windows (PowerShell):**
-            ```powershell
-            irm https://github.com/${{ env.REPO }}/releases/latest/download/install-core.ps1 | iex
-            ```
-
-            ### UI (desktop app) — install Core first
-
-            **macOS / Linux:**
-            ```bash
-            curl -fsSL https://github.com/${{ env.REPO }}/releases/latest/download/install-ui.sh | bash
-            ```
-
-            **Windows (PowerShell):**
-            ```powershell
-            irm https://github.com/${{ env.REPO }}/releases/latest/download/install-ui.ps1 | iex
-            ```
-
-            ### Uninstall
-
-            **macOS / Linux:**
-            ```bash
-            # Remove UI only (daemon keeps running)
-            curl -fsSL https://github.com/${{ env.REPO }}/releases/latest/download/uninstall-ui.sh | bash
-
-            # Remove Core (stops daemon; keeps models)
-            curl -fsSL https://github.com/${{ env.REPO }}/releases/latest/download/uninstall-core.sh | bash
-
-            # Remove everything including models
-            curl -fsSL https://github.com/${{ env.REPO }}/releases/latest/download/uninstall-core.sh | bash -s -- --purge
-            ```
-
-            **Windows (PowerShell):**
-            ```powershell
-            # Remove UI only (daemon keeps running)
-            irm https://github.com/${{ env.REPO }}/releases/latest/download/uninstall-ui.ps1 | iex
-
-            # Remove Core (stops daemon; keeps models)
-            irm https://github.com/${{ env.REPO }}/releases/latest/download/uninstall-core.ps1 | iex
-
-            # Remove everything including models
-            $env:LMFORGE_PURGE = "1"; irm https://github.com/${{ env.REPO }}/releases/latest/download/uninstall-core.ps1 | iex
-            ```
-
-            ### Install / uninstall scripts (also attached as release assets)
-
-            | Script | Platform |
-            |--------|----------|
-            | `install-core.sh` | macOS / Linux |
-            | `install-core.ps1` | Windows |
-            | `install-ui.sh` | macOS / Linux |
-            | `install-ui.ps1` | Windows |
-            | `uninstall-core.sh` | macOS / Linux |
-            | `uninstall-core.ps1` | Windows |
-            | `uninstall-ui.sh` | macOS / Linux |
-            | `uninstall-ui.ps1` | Windows |
+          body_path: release-notes.md
           files: |
             artifacts/*
             scripts/install-core.sh
