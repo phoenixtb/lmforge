@@ -86,7 +86,7 @@ it('describes every test result, and only working ones as good', () => {
   ];
   const bad: Probe[] = [
     { result: 'unreachable', reason: 'connection refused' },
-    { result: 'certificate_refused', reason: 'UnknownIssuer' },
+    { result: 'certificate_refused', reason: 'UnknownIssuer', fingerprint: 'AB:CD' },
     { result: 'engine_behind_proxy_down' },
     { result: 'not_lmforge' },
     { result: 'host_not_allowed' },

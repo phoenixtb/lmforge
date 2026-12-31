@@ -42,7 +42,7 @@ async fn start(
     let stopped = async {
         let _ = stopped.await;
     };
-    let server = tokio::spawn(serve(listener, app, stopped, grace));
+    let server = tokio::spawn(serve(listener, None, app, stopped, grace));
     (address, stop, server)
 }
 

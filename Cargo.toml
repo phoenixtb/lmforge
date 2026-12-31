@@ -80,6 +80,8 @@ base64 = "0.22"
 
 # The dashboard's files inside the binary (feature `dashboard`)
 rust-embed = { version = "8.14", features = ["debug-embed", "mime-guess"], optional = true }
+rcgen = { version = "0.14", default-features = false, features = ["pem", "aws_lc_rs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "logging", "tls12"] }
 
 [dev-dependencies]
 tempfile = "3.19"

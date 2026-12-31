@@ -127,6 +127,7 @@ mod tests {
         Connection {
             name: "gpu box".into(),
             address: address.into(),
+            certificate: None,
         }
     }
 

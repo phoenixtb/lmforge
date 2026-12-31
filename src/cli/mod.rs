@@ -13,6 +13,7 @@ pub mod service;
 pub mod start;
 pub mod status;
 pub mod stop;
+pub mod tls;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -103,6 +104,13 @@ pub enum Command {
 
     /// Show engine and model status
     Status,
+
+    /// Show the https addresses of this engine and the fingerprint of its certificate
+    Tls {
+        /// Make a new certificate. Apps that trust the old one ask again.
+        #[arg(long)]
+        renew: bool,
+    },
 
     /// Download a model
     Pull {
@@ -346,6 +354,7 @@ pub async fn dispatch(cli: Cli, config: LmForgeConfig) -> Result<()> {
         }
         Command::Stop => stop::run(&config).await,
         Command::Status => status::run(&config).await,
+        Command::Tls { renew } => tls::run(&config, renew),
         Command::Pull {
             model,
             engine,

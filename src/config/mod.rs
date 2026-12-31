@@ -82,6 +82,9 @@ pub struct LmForgeConfig {
     pub unsafe_disable_auth: bool,
 
     #[serde(default)]
+    pub tls: TlsConfig,
+
+    #[serde(default)]
     pub resources: ResourceConfig,
 
     #[serde(default)]
@@ -147,6 +150,30 @@ impl ResourceConfig {
             gpu_gb: self.max_gpu_memory_gb,
             system_gb: self.max_system_memory_gb,
         })
+    }
+}
+
+/// HTTPS on a port of its own, for other machines (`server::tls`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TlsConfig {
+    pub enabled: bool,
+    pub port: u16,
+    pub bind_address: String,
+    /// PEM files. Unset: LMForge makes a certificate in `<data_dir>/tls`.
+    pub cert_file: Option<String>,
+    pub key_file: Option<String>,
+}
+
+impl Default for TlsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: 11443,
+            bind_address: "0.0.0.0".to_string(),
+            cert_file: None,
+            key_file: None,
+        }
     }
 }
 
@@ -320,6 +347,7 @@ impl Default for LmForgeConfig {
             cors_allowed_origins: Vec::new(),
             allowed_hosts: Vec::new(),
             unsafe_disable_auth: false,
+            tls: TlsConfig::default(),
             resources: ResourceConfig::default(),
             orchestrator: OrchestratorConfig::default(),
             speculative: crate::engine::speculative::SpeculativeConfig::default(),
@@ -357,7 +385,8 @@ impl LmForgeConfig {
     pub fn local_url(&self) -> String {
         let bind = std::env::var("LMFORGE_BIND").ok();
         let bind = bind.filter(|bind| !bind.is_empty());
-        local_url(bind.as_deref().unwrap_or(&self.bind_address), self.port)
+        let bind = bind.as_deref().unwrap_or(&self.bind_address);
+        url("http", bind, self.port)
     }
 
     pub fn data_dir_override(&self) -> Option<&std::path::Path> {
@@ -454,7 +483,8 @@ impl LmForgeConfig {
     }
 }
 
-fn local_url(bind: &str, port: u16) -> String {
+/// The address of a listener on `bind`, for a program on this machine.
+pub fn url(scheme: &str, bind: &str, port: u16) -> String {
     use std::net::IpAddr;
     let host = match bind.trim_matches(['[', ']']).parse::<IpAddr>() {
         Ok(IpAddr::V6(ip)) if !ip.is_unspecified() => format!("[{ip}]"),
@@ -462,7 +492,7 @@ fn local_url(bind: &str, port: u16) -> String {
         Ok(_) => "127.0.0.1".to_string(),
         Err(_) => bind.to_string(),
     };
-    format!("http://{host}:{port}")
+    format!("{scheme}://{host}:{port}")
 }
 
 /// Load configuration with full precedence chain:
@@ -604,6 +634,7 @@ fn merge_config(base: LmForgeConfig, overlay: LmForgeConfig) -> LmForgeConfig {
             overlay.allowed_hosts
         },
         unsafe_disable_auth: overlay.unsafe_disable_auth || base.unsafe_disable_auth,
+        tls: overlay.tls,
         resources: ResourceConfig {
             max_request_body_mb: if overlay.resources.max_request_body_mb
                 == default_max_request_body_mb()
@@ -650,7 +681,7 @@ mod tests {
 
     #[test]
     fn the_local_address_follows_bind_address_and_port() {
-        for (bind, url) in [
+        for (bind, expected) in [
             ("127.0.0.1", "http://127.0.0.1:11450"),
             ("0.0.0.0", "http://127.0.0.1:11450"),
             ("::", "http://127.0.0.1:11450"),
@@ -658,7 +689,7 @@ mod tests {
             ("192.168.1.5", "http://192.168.1.5:11450"),
             ("localhost", "http://localhost:11450"),
         ] {
-            assert_eq!(local_url(bind, 11450), url, "{bind}");
+            assert_eq!(url("http", bind, 11450), expected, "{bind}");
         }
     }
 

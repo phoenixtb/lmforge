@@ -16,6 +16,7 @@ pub mod rerank;
 pub mod responses;
 pub mod sysinfo;
 pub mod thinking;
+pub mod tls;
 
 use axum::{
     Router,
@@ -23,7 +24,7 @@ use axum::{
     response::Response,
     routing::{delete, get, post},
 };
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use tokio::sync::RwLock;
@@ -295,27 +296,30 @@ fn load_error_response(status: axum::http::StatusCode, message: &str) -> Respons
 /// Serve the API until `stop` completes. Requests that still run then have
 /// `grace` to finish.
 pub async fn serve(
-    listener: tokio::net::TcpListener,
+    http: tokio::net::TcpListener,
+    https: Option<tls::TlsListener>,
     app: Router,
     stop: impl Future<Output = ()> + Send + 'static,
     grace: std::time::Duration,
 ) -> std::io::Result<()> {
-    let (stopping, stopped) = tokio::sync::oneshot::channel();
-    let service = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
-    let server = axum::serve(listener, service).with_graceful_shutdown(async {
-        stop.await;
-        let _ = stopping.send(());
-    });
-    let too_late = async {
-        // Never sent if the server ends by itself, which the other branch sees.
-        if stopped.await.is_ok() {
-            tokio::time::sleep(grace).await;
-        } else {
-            std::future::pending().await
+    let stop = stop.shared();
+    // The auth middleware takes the client's address from `ConnectInfo`.
+    let service = app
+        .clone()
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let http = axum::serve(http, service).with_graceful_shutdown(stop.clone());
+    let https = async {
+        match https {
+            Some(listener) => tls::serve(listener, app, stop.clone()).await,
+            None => Ok(()),
         }
     };
+    let too_late = async {
+        stop.clone().await;
+        tokio::time::sleep(grace).await;
+    };
     tokio::select! {
-        served = server => served,
+        served = async { tokio::try_join!(http.into_future(), https) } => served.map(|_| ()),
         () = too_late => {
             info!("Closing connections that are still open");
             Ok(())

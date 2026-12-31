@@ -1,3 +1,4 @@
+mod certificate;
 mod connection_commands;
 mod connections;
 mod engine_client;
@@ -8,8 +9,8 @@ mod tray;
 use std::sync::Arc;
 use std::time::Duration;
 
-use connections::{Connections, LOCAL_ENGINE};
-use engine_client::{EngineClient, PageRequest, ResponseHead};
+use connections::{Connection, Connections, LOCAL_ENGINE};
+use engine_client::{EngineClient, PageRequest, ResponseHead, Target};
 use keys::{Keys, SystemStore};
 use tauri::ipc::Channel;
 use tauri::webview::PageLoadEvent;
@@ -88,8 +89,12 @@ fn connect(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let connections = Connections::load(app.path().app_config_dir()?.join("connections.json"));
     let service = app.config().identifier.clone();
     let keys = Arc::new(Keys::new(SystemStore { service }));
-    let address = connections.active().address;
-    let engine = EngineClient::new(&address)?;
+    let Connection {
+        address,
+        certificate,
+        ..
+    } = connections.active();
+    let engine = EngineClient::new(Target::new(&address, certificate.as_deref(), None)?);
     app.manage(connections);
     app.manage(Arc::clone(&keys));
     app.manage(Arc::new(engine));
@@ -542,7 +547,7 @@ fn find_lmforge_binary() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine_client::tests::{answer, engine, response};
+    use engine_client::tests::{answer, engine, response, target};
 
     #[cfg(not(windows))]
     #[test]
@@ -625,7 +630,7 @@ mod tests {
     async fn only_the_engine_on_this_computer_is_started_and_stopped() {
         let (_, tunnel) = engine().await; // another port of this computer
         assert!(local_only(&tunnel).is_err());
-        tunnel.connect(LOCAL_ENGINE, None);
+        tunnel.connect(target(LOCAL_ENGINE));
         assert!(local_only(&tunnel).is_ok());
     }
 }

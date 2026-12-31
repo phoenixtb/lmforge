@@ -12,12 +12,17 @@ use serde::{Deserialize, Serialize};
 pub const LOCAL_ENGINE: &str = "http://127.0.0.1:11430";
 const LOCAL_NAME: &str = "This computer";
 const DEFAULT_PORT: u16 = 11430;
+const HTTPS_PORT: u16 = 11443;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Connection {
     pub name: String,
     /// Normalized, see [`normalize`].
     pub address: String,
+    /// Fingerprint of the only certificate to accept. Without one, the
+    /// certificate must be of an authority this computer trusts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<String>,
 }
 
 /// The content of `connections.json`. The engine on this computer is not in it.
@@ -81,6 +86,7 @@ impl Connections {
         previous: Option<&str>,
         name: &str,
         address: &str,
+        certificate: Option<String>,
     ) -> Result<Connection, String> {
         let address = normalize(address)?;
         let name = name.trim();
@@ -90,6 +96,7 @@ impl Connections {
             } else {
                 name.to_string()
             },
+            certificate: certificate.filter(|_| address.starts_with("https:")),
             address,
         };
         let taken = |c: &Connection| {
@@ -158,6 +165,7 @@ fn local() -> Connection {
     Connection {
         name: LOCAL_NAME.to_string(),
         address: LOCAL_ENGINE.to_string(),
+        certificate: None,
     }
 }
 
@@ -213,6 +221,9 @@ pub fn normalize(input: &str) -> Result<String, String> {
     if url.query().is_some() || url.fragment().is_some() {
         return Err("Leave out everything after ? or #.".into());
     }
+    if !has_scheme && url.port() == Some(HTTPS_PORT) {
+        let _ = url.set_scheme("https");
+    }
     // Only without a scheme: "https://engine.example.com" means port 443.
     if !has_scheme && url.port().is_none() {
         let _ = url.set_port(Some(DEFAULT_PORT));
@@ -263,8 +274,12 @@ mod tests {
         let folder = Folder::new("restart");
         let connections = folder.load();
         assert_eq!(connections.active(), local());
-        connections.save(None, " Server ", "192.168.1.20 ").unwrap();
-        connections.save(None, "", "https://gpu.lan/").unwrap();
+        connections
+            .save(None, " Server ", "192.168.1.20 ", None)
+            .unwrap();
+        connections
+            .save(None, "", "https://gpu.lan/", None)
+            .unwrap();
         connections.activate(SERVER).unwrap();
 
         let again = folder.load();
@@ -278,8 +293,12 @@ mod tests {
         let folder = Folder::new("local");
         let connections = folder.load();
         connections.remove(LOCAL_ENGINE).unwrap();
-        assert!(connections.save(Some(LOCAL_ENGINE), "x", "other").is_err());
-        assert!(connections.save(None, "again", "127.0.0.1").is_err());
+        assert!(
+            connections
+                .save(Some(LOCAL_ENGINE), "x", "other", None)
+                .is_err()
+        );
+        assert!(connections.save(None, "again", "127.0.0.1", None).is_err());
         assert_eq!(names(&connections), ["This computer"]);
     }
 
@@ -287,13 +306,13 @@ mod tests {
     fn removing_the_engine_in_use_goes_back_to_this_computer() {
         let folder = Folder::new("remove");
         let connections = folder.load();
-        connections.save(None, "Server", SERVER).unwrap();
+        connections.save(None, "Server", SERVER, None).unwrap();
         connections.activate(SERVER).unwrap();
         connections.remove(SERVER).unwrap();
         assert_eq!(connections.active(), local());
         assert!(connections.activate(SERVER).is_err());
         // Added again, it is not in use by itself.
-        connections.save(None, "Server", SERVER).unwrap();
+        connections.save(None, "Server", SERVER, None).unwrap();
         assert_eq!(folder.load().active(), local());
     }
 
@@ -301,14 +320,26 @@ mod tests {
     fn an_edited_connection_stays_in_its_place_and_in_use() {
         let folder = Folder::new("edit");
         let connections = folder.load();
-        connections.save(None, "Server", SERVER).unwrap();
-        connections.save(None, "Other", "other").unwrap();
+        connections.save(None, "Server", SERVER, None).unwrap();
+        connections.save(None, "Other", "other", None).unwrap();
         connections.activate(SERVER).unwrap();
-        connections.save(Some(SERVER), "Big", "big").unwrap();
+        connections.save(Some(SERVER), "Big", "big", None).unwrap();
         assert_eq!(names(&connections), ["This computer", "Big", "Other"]);
         assert_eq!(connections.active().address, "http://big:11430");
-        let taken = connections.save(Some("http://big:11430"), "Big", "other");
+        let taken = connections.save(Some("http://big:11430"), "Big", "other", None);
         assert_eq!(taken.unwrap_err(), "\"Other\" already has this address.");
+    }
+
+    #[test]
+    fn a_trusted_certificate_survives_a_restart_and_belongs_to_https() {
+        let folder = Folder::new("certificate");
+        let connections = folder.load();
+        let certificate = Some("AB:CD".to_string());
+        for (address, kept) in [("https://gpu:11443", true), ("http://gpu:11430", false)] {
+            let saved = connections.save(None, "", address, certificate.clone());
+            assert_eq!(saved.unwrap().certificate.is_some(), kept);
+        }
+        assert_eq!(folder.load().list()[1].certificate, certificate);
     }
 
     #[test]
@@ -331,7 +362,7 @@ mod tests {
         let folder = Folder::new("unwritable");
         std::fs::write(&folder.0, "a file where the folder should be").unwrap();
         let connections = folder.load();
-        assert!(connections.save(None, "Server", SERVER).is_err());
+        assert!(connections.save(None, "Server", SERVER, None).is_err());
         assert_eq!(names(&connections), ["This computer"]);
         std::fs::remove_file(&folder.0).unwrap();
     }
@@ -349,6 +380,7 @@ mod tests {
                 "https://example.com/lmforge",
             ),
             ("[fd00::2]", "http://[fd00::2]:11430"),
+            ("192.168.1.20:11443", "https://192.168.1.20:11443"),
             ("HTTP://Server:11430", "http://server:11430"),
         ] {
             assert_eq!(normalize(typed).as_deref(), Ok(address), "{typed}");

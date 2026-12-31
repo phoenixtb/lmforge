@@ -69,7 +69,7 @@ fn owner_only() -> std::fs::OpenOptions {
     options
 }
 
-fn write_owner_only(path: &Path, content: &str) -> std::io::Result<()> {
+pub fn write_owner_only(path: &Path, content: &str) -> std::io::Result<()> {
     let mut file = owner_only().create(true).truncate(true).open(path)?;
     // The mode above does not apply to a file left behind by an earlier save.
     #[cfg(unix)]
