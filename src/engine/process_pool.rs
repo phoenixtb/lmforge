@@ -1047,6 +1047,15 @@ impl ProcessPoolResidency {
             }
             state.clear_error(model_id);
         }
+        if on_gpu && ngl > 0 && fell_back_to_cpu(&self.logs_dir, model_id) {
+            let warning = anyhow::anyhow!(
+                "The model runs on the CPU and is slow: the engine found no usable GPU, although this machine has one. \
+                 Check the GPU driver, then unload the model and load it again."
+            );
+            warn!(model_id, "{warning}");
+            self.record_load_failure(model_id, &warning, LoadErrorSeverity::EngineBug)
+                .await;
+        }
 
         self.notify().await;
         crate::server::metrics::observe_model_load(
@@ -1262,6 +1271,18 @@ fn early_exit_error(
             log.display()
         ),
     }
+}
+
+/// llama-server only warns when it ignores `--gpu-layers`, for example because the
+/// driver does not answer, and then serves the model from the CPU.
+fn fell_back_to_cpu(logs_dir: &std::path::Path, model_id: &str) -> bool {
+    crate::logging::rotation::read_stderr_tail_with_limits(
+        logs_dir,
+        model_id,
+        usize::MAX,
+        usize::MAX,
+    )
+    .is_some_and(|log| log.contains("no usable GPU found"))
 }
 
 #[cfg(test)]
@@ -1686,5 +1707,21 @@ mod tests {
             0,
             "gauge must reflect the post-crash-reap slot count"
         );
+    }
+
+    #[test]
+    fn a_model_the_engine_serves_from_the_cpu_is_noticed_for_this_start_only() {
+        let logs = tempfile::tempdir().unwrap();
+        let log = crate::logging::rotation::engine_log_path(logs.path(), "m", "stderr");
+        assert!(!fell_back_to_cpu(logs.path(), "m"));
+        let warned = "[lmforge] engine start 1\nwarning: no usable GPU found, --gpu-layers option will be ignored\n";
+        std::fs::write(&log, format!("{warned}{}", "more\n".repeat(100))).unwrap();
+        assert!(fell_back_to_cpu(logs.path(), "m"));
+        std::fs::write(
+            &log,
+            format!("{warned}[lmforge] engine start 2\nmain: fine\n"),
+        )
+        .unwrap();
+        assert!(!fell_back_to_cpu(logs.path(), "m"));
     }
 }
