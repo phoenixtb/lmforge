@@ -30,6 +30,8 @@ function Err     { param($m) Write-Host "  [x] $m" -ForegroundColor Red; throw "
 # binary does not say, and then it is the default.
 function Get-LmforgeUrl {
     param([string]$Binary)
+    # Windows PowerShell takes a line on stderr, such as a log line, for an error.
+    $ErrorActionPreference = "Continue"
     try {
         $match = [regex]::Match("$(& $Binary service status 2>$null)", 'https?://[^\s)]+')
         if ($match.Success) { return $match.Value }
@@ -105,6 +107,8 @@ function Show-SecuritySoftwareNotice {
 # Stop the daemon/service so the (locked) .exe can be overwritten on reinstall.
 function Stop-LmforgeForInstall {
     param([string]$Binary)
+    # Windows PowerShell takes a line on stderr, such as a log line, for an error.
+    $ErrorActionPreference = "Continue"
     $Url = Get-LmforgeUrl $Binary
     try { if (Test-Path $Binary) { & $Binary service stop 2>$null; & $Binary stop 2>$null } } catch {}
     try {

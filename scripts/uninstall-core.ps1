@@ -78,10 +78,16 @@ if ($LmforgeCmd) { $CoreBin = $LmforgeCmd.Source }
 elseif (Test-Path "$InstallDir\$Binary") { $CoreBin = "$InstallDir\$Binary" }
 elseif (Test-Path "$LegacyInstallDir\$Binary") { $CoreBin = "$LegacyInstallDir\$Binary" }
 
+function Invoke-Lmforge {
+    # Windows PowerShell takes a line on stderr, such as a log line, for an error.
+    $ErrorActionPreference = "Continue"
+    & $CoreBin @args 2>$null | Out-Null
+}
+
 if ($CoreBin) {
-    & $CoreBin stop               2>$null | Out-Null
-    & $CoreBin service stop       2>$null | Out-Null
-    & $CoreBin service uninstall  2>$null | Out-Null
+    Invoke-Lmforge stop
+    Invoke-Lmforge service stop
+    Invoke-Lmforge service uninstall
     Info "Service unregistered via lmforge CLI"
 }
 

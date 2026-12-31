@@ -111,6 +111,8 @@ Info "Core $CoreVer >= $MinCoreVersion (compatible)"
 # binary does not say, and then it is the default.
 function Get-LmforgeUrl {
     param([string]$Binary)
+    # Windows PowerShell takes a line on stderr, such as a log line, for an error.
+    $ErrorActionPreference = "Continue"
     try {
         $match = [regex]::Match("$(& $Binary service status 2>$null)", 'https?://[^\s)]+')
         if ($match.Success) { return $match.Value }
