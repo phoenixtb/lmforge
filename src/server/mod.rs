@@ -256,7 +256,11 @@ impl AppState {
 fn requested_keep_alive(request: &serde_json::Value) -> Result<Option<KeepAlive>, Response> {
     let value = match request.get("keep_alive") {
         Some(serde_json::Value::String(duration)) => duration.clone(),
-        Some(serde_json::Value::Number(seconds)) => seconds.to_string(),
+        // Ollama's Python client sends whole numbers as `300.0`.
+        Some(serde_json::Value::Number(seconds)) => match seconds.as_f64() {
+            Some(whole) if whole.fract() == 0.0 => format!("{whole:.0}"),
+            _ => seconds.to_string(),
+        },
         _ => return Ok(None),
     };
     KeepAlive::parse(&value)
