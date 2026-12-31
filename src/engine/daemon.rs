@@ -75,7 +75,7 @@ pub fn is_daemon_running(data_dir: &std::path::Path) -> bool {
 
 /// Check if the daemon is reachable via health endpoint
 pub async fn is_daemon_healthy(port: u16) -> bool {
-    let client = reqwest::Client::builder()
+    let client = crate::util::net::local_client()
         .timeout(std::time::Duration::from_secs(2))
         .build()
         .unwrap();
@@ -134,7 +134,7 @@ pub async fn ensure_daemon_running(
 
     // Poll health with a live counter so the user sees progress.
     // Poll every 500ms up to timeout_secs.
-    let client = reqwest::Client::builder()
+    let client = crate::util::net::local_client()
         .timeout(std::time::Duration::from_secs(2))
         .build()?;
 

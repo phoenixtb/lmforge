@@ -1031,9 +1031,9 @@ async fn download_file(url: &str, dest: &std::path::Path) -> Result<()> {
     use futures::StreamExt;
     use indicatif::{ProgressBar, ProgressStyle};
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(600))
-        .build()?;
+    let client = crate::util::net::internet_client(
+        reqwest::Client::builder().timeout(std::time::Duration::from_secs(600)),
+    )?;
 
     let resp = client
         .get(url)
@@ -2003,10 +2003,11 @@ async fn download_with_sha256(url: &str, dest: &std::path::Path, expected_hex: &
     use sha2::{Digest, Sha256};
     use std::io::Write;
 
-    let client = reqwest::Client::builder()
-        .user_agent(format!("lmforge/{}", env!("CARGO_PKG_VERSION")))
-        .timeout(std::time::Duration::from_secs(1800))
-        .build()?;
+    let client = crate::util::net::internet_client(
+        reqwest::Client::builder()
+            .user_agent(format!("lmforge/{}", env!("CARGO_PKG_VERSION")))
+            .timeout(std::time::Duration::from_secs(1800)),
+    )?;
 
     let resp = client
         .get(url)

@@ -15,14 +15,14 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 /// `trusted_networks = []` does not trust its own machine either.
 pub struct DaemonClient {
     http: reqwest::Client,
-    port: u16,
+    base: String,
     key: Option<String>,
 }
 
 impl DaemonClient {
     /// `timeout` covers a whole request; pass `None` for one that streams.
     pub fn new(config: &LmForgeConfig, timeout: Option<Duration>) -> Result<Self> {
-        let mut http = reqwest::Client::builder()
+        let mut http = crate::util::net::local_client()
             .no_proxy()
             .connect_timeout(CONNECT_TIMEOUT);
         if let Some(timeout) = timeout {
@@ -31,7 +31,7 @@ impl DaemonClient {
         let (api_key, admin_key) = config.keys();
         Ok(Self {
             http: http.build()?,
-            port: config.port,
+            base: config.local_url(),
             key: admin_key.or(api_key),
         })
     }
@@ -45,7 +45,7 @@ impl DaemonClient {
     }
 
     fn url(&self, path: &str) -> String {
-        format!("http://127.0.0.1:{}{path}", self.port)
+        format!("{}{path}", self.base)
     }
 
     fn authorized(&self, request: RequestBuilder) -> RequestBuilder {

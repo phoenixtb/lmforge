@@ -17,6 +17,9 @@ const MANAGEMENT_READ: &str = "/lf/logs/list";
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Probe {
+    NoCertificateForName {
+        reason: String,
+    },
     Unreachable {
         reason: String,
     },
@@ -88,10 +91,13 @@ pub async fn probe(engine: &EngineClient, address: &str, key: Option<&str>) -> P
     }
 }
 
-/// `reason` is the chain of causes. rustls words every refused certificate like this.
+/// `reason` is the chain of causes, in the words of rustls. An alert is the other
+/// side ending the handshake, as a proxy does that has no certificate for the name.
 fn no_answer(reason: String) -> Probe {
     if reason.contains("invalid peer certificate") {
         Probe::CertificateRefused { reason }
+    } else if reason.contains("received fatal alert") {
+        Probe::NoCertificateForName { reason }
     } else {
         Probe::Unreachable { reason }
     }
@@ -199,10 +205,15 @@ mod tests {
     #[test]
     fn a_refused_certificate_is_told_apart_from_no_answer() {
         let refused = "client error (Connect): invalid peer certificate: UnknownIssuer";
+        let alert = "client error (Connect): received fatal alert: InternalError";
         let closed = "client error (Connect): tcp connect error: Connection refused";
         assert!(matches!(
             no_answer(refused.into()),
             Probe::CertificateRefused { .. }
+        ));
+        assert!(matches!(
+            no_answer(alert.into()),
+            Probe::NoCertificateForName { .. }
         ));
         assert!(matches!(
             no_answer(closed.into()),

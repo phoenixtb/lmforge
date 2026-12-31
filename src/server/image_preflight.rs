@@ -51,11 +51,11 @@ pub async fn normalise_image_urls(body: &mut serde_json::Value) -> Result<(), Re
         return Ok(());
     };
 
-    let client = match reqwest::Client::builder()
-        .user_agent(PREFLIGHT_UA)
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-    {
+    let client = match crate::util::net::internet_client(
+        reqwest::Client::builder()
+            .user_agent(PREFLIGHT_UA)
+            .timeout(std::time::Duration::from_secs(15)),
+    ) {
         Ok(c) => c,
         Err(e) => {
             return Err(error_response(

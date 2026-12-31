@@ -58,6 +58,10 @@ docker run -d --name "$NAME" -p 127.0.0.1::11430 -v "$NAME:/root/.lmforge" -e LM
 wait_healthy
 url="http://$(docker port "$NAME" 11430/tcp)"
 
+step "runs without root, also what it starts"
+users=$(docker exec "$NAME" ps -eo user= | sort -u)
+[[ "$users" == *lmforge* && "$users" != *root* ]] || fail "processes run as: $users"
+
 step "the dashboard and its files load"
 expect 200 "$url/ui/"
 page=$(curl -s "$url/ui/")
@@ -82,5 +86,21 @@ docker start "$NAME" >/dev/null
 wait_healthy
 models=$(docker exec "$NAME" lmforge models list)
 [[ "$models" == *"$MODEL"* ]] || fail "the model is gone after a restart"
+
+step "a volume of an earlier image, which belongs to root, is refused until it is handed over"
+in_volume() { docker run --rm --user root --entrypoint "$1" -v "$NAME:/root/.lmforge" "$IMAGE" "${@:2}"; }
+docker stop -t 30 "$NAME" >/dev/null
+in_volume chown -R root:root /root/.lmforge
+docker start "$NAME" >/dev/null
+for _ in $(seq 1 20); do
+    [ "$(docker inspect -f '{{.State.Status}}' "$NAME")" = exited ] && break
+    sleep 1
+done
+docker logs --tail 5 "$NAME" 2>&1 | grep -qi "permission denied" || fail "no word about the permissions"
+in_volume chown -R lmforge:lmforge /root/.lmforge
+docker start "$NAME" >/dev/null
+wait_healthy
+models=$(docker exec "$NAME" lmforge models list)
+[[ "$models" == *"$MODEL"* ]] || fail "the model is gone after the volume was handed over"
 
 echo "OK: $IMAGE ($(docker image inspect -f '{{.Size}}' "$IMAGE" | awk '{printf "%d MB", $1/1e6}'))"

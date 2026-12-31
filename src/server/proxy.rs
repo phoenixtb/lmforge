@@ -18,7 +18,7 @@ const THINKING_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(
 
 /// Shared HTTP client for proxying to the engine backend
 pub fn build_proxy_client() -> Client {
-    Client::builder()
+    crate::util::net::local_client()
         .timeout(NON_STREAM_TIMEOUT)
         .pool_max_idle_per_host(10)
         // llama-server (cpp-httplib) drops idle keep-alive sockets after 5 s;

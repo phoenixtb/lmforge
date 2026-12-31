@@ -68,6 +68,7 @@ fi
 section "Stopping daemon and removing service..."
 if command -v "$BINARY_NAME" &>/dev/null; then
     "$BINARY_NAME" service stop    2>/dev/null || true
+    "$BINARY_NAME" stop            2>/dev/null || true
     "$BINARY_NAME" service uninstall 2>/dev/null || true
     info "Service unregistered via lmforge CLI"
 fi
@@ -93,13 +94,8 @@ if [[ -f "$SYSTEMD_UNIT" ]]; then
     fi
 fi
 
-# ── 4. Stop daemon via API (graceful), then force-kill ───────────────────────
+# ── 4. Force-kill what is left ───────────────────────────────────────────────
 section "Stopping any running daemon process..."
-if curl -sf --max-time 3 http://127.0.0.1:11430/health >/dev/null 2>&1; then
-    curl -sf -X POST http://127.0.0.1:11430/lf/shutdown >/dev/null 2>&1 || true
-    sleep 1
-    info "Daemon shutdown via API"
-fi
 pkill -x "$BINARY_NAME" 2>/dev/null || true
 sleep 1
 pkill -9 -x "$BINARY_NAME" 2>/dev/null || true

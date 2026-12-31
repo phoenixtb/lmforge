@@ -384,10 +384,10 @@ pub async fn dispatch(cli: Cli, config: LmForgeConfig) -> Result<()> {
         Command::Service { action } => match action {
             ServiceAction::Install => service::install(&config),
             ServiceAction::Uninstall => service::uninstall(),
-            ServiceAction::Start => service::service_start(),
+            ServiceAction::Start => service::service_start(&config),
             ServiceAction::Stop => service::service_stop(),
-            ServiceAction::Restart => service::service_restart(),
-            ServiceAction::Status => service::service_status(),
+            ServiceAction::Restart => service::service_restart(&config),
+            ServiceAction::Status => service::service_status(&config),
         },
         Command::Logs {
             follow,

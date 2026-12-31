@@ -118,9 +118,9 @@ async fn resolve_hf_repo(
     };
     info!(repo = %repo_base, revision = ?revision, "Resolving HuggingFace repo");
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()?;
+    let client = crate::util::net::internet_client(
+        reqwest::Client::builder().timeout(std::time::Duration::from_secs(30)),
+    )?;
 
     let resp = client
         .get(&api_url)

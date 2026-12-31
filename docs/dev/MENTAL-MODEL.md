@@ -317,12 +317,18 @@ sequenceDiagram
 2. `--no-ask-password` keeps `curl | bash` from hanging on a polkit prompt. Ubuntu 26.04's default polkit lets a
    user enable its own linger over SSH; stricter policies refuse, and the install prints the admin command.
 3. `service status`, `lmforge doctor` and the installer's closing message all report the same state.
-4. Uninstall leaves linger on (a per-user flag other services may use) and prints `loginctl disable-linger`.
+4. The service manager starts the daemon again after a crash only (`Restart=on-failure`; `KeepAlive.SuccessfulExit = false` on macOS), so
+   `lmforge stop` and `POST /lf/shutdown` last. `lmforge start` starts the installed service, not a second kind of process, as long as the
+   configuration is the default one that the service uses (`service_runs`). Units written by v0.3.2 and earlier restart always, until
+   `service install` or an upgrade writes them anew.
+5. The installers, `service status` and the desktop app ask the address of the configuration (`LmForgeConfig::local_url`) and accept only
+   an answer that is LMForge's.
+6. Uninstall leaves linger on (a per-user flag other services may use) and prints `loginctl disable-linger`.
 
 | File | Role |
 |---|---|
 | `src/cli/linger.rs` | state parsing, outcome decision, messages, `loginctl` calls |
-| `src/cli/service.rs` | `install_systemd`, `service_status`, `uninstall_systemd` |
+| `src/cli/service.rs` | `install_systemd`, `service_status`, `uninstall_systemd`, `service_runs`, `daemon_answers`; `systemctl_user` tries twice, because systemd drops its connections when it updates itself |
 | `src/cli/doctor.rs` | `print_service` block |
 | `scripts/install-core.sh`, `scripts/uninstall-core.sh` | closing message, linger note on uninstall |
 
@@ -526,6 +532,9 @@ A model in an old folder stays there until `lmforge models scan` finds other qua
 | `src/model/folders.rs` | `PullTarget`: folder and files of a pull, for the CLI and the daemon; `mixed` and `separate`: which files have to move, and moving them |
 | `src/cli/models.rs` | the scan: asks the daemon what is loaded, separates, rebuilds the index; the notice of `start` and `doctor` |
 
+Whoever removes or moves weights unloads first and waits for the answer (`manager::unload`): it comes when the engine process has ended. If it
+does not come within 15 s, usually because the model is still loading, nothing is touched.
+
 The weights are renamed before the index is saved, so an interruption leaves an entry whose file is in the sibling folder. The next scan
 finds it there.
 
@@ -602,11 +611,16 @@ finds it there.
 | The desktop app says when it and the daemon are of different versions, and what to update | `ui/src/lib/version.test.ts`, `warns, can be dismissed, and comes back when the engine changed` (`VersionBanner.test.ts`) |
 | "Test connection" names a refused certificate and a proxy that does not reach the daemon | `a_refused_certificate_is_told_apart_from_no_answer`, `an_engine_that_is_not_ready_is_no_proxy_without_an_engine` (`probe.rs`) |
 | A damaged list of engines is kept and named, not overwritten | `a_damaged_file_is_kept_aside_and_named` (`connections.rs`) |
-| The desktop app finds `lmforge` when it was not opened from a shell | `the_install_folders_follow_the_path_of_the_user` (`ui/src-tauri/src/lib.rs`) |
+| The desktop app finds `lmforge` when it was not opened from a shell | `the_install_folders_follow_the_path_of_the_user`, `the_service_names_the_binary_it_starts` (`ui/src-tauri/src/lib.rs`) |
 | The tray counts the loaded models, and a refusal is not taken for a status | `the_tooltip_counts_the_loaded_models` (`tray.rs`), `a_refusal_or_failure_is_not_taken_for_a_status` (`ui/src-tauri/src/lib.rs`) |
 | Other sites cannot put the dashboard in a frame; a missing script is a 404, not a page | `a_folder_serves_the_dashboard`, `the_binary_serves_the_dashboard` |
 | Every install has the dashboard, from the binary alone | step "dashboard" in `scripts/util/e2e-core.{sh,ps1}`; the E2E workflow deletes the bundle folder first |
 | After an upgrade the browser shows the new dashboard | `an_unchanged_file_is_not_sent_again` (every page is checked by `ETag`; only files with a hash in their name are kept) |
+| `lmforge stop` lasts although a service is installed, and `lmforge start` works after it, on Windows in a pipe as well | steps "stop lasts" and "start again" in `scripts/util/e2e-core.{sh,ps1}` |
+| Another program on the port is not taken for the daemon | `only_an_lmforge_daemon_counts_as_an_answer` (`src/cli/service.rs`) |
+| Models are not deleted while their engine runs | `models_stay_when_their_engine_does_not_stop` (`tests/storage_apply.rs`) |
+| An error shows what the engine wrote in this start, not in an earlier one | `the_stderr_tail_leaves_out_earlier_starts` (`src/logging/rotation.rs`) |
+| The container does not run as root, and a volume of an older image can be handed over | `scripts/util/test-docker-image.sh` |
 | `/ui` can be turned off | `an_empty_setting_turns_the_dashboard_off`, `scripts/util/test-docker-image.sh` |
 | Saving settings writes to the config file the daemon loaded | `config_round_trip_changes_the_setting_and_keeps_the_keys` |
 
@@ -648,6 +662,9 @@ finds it there.
 | `swiftc` ignores `MACOSX_DEPLOYMENT_TARGET` | it targets the build host's OS unless given `-target`, so the GPU probe silently required the build machine's macOS | `build.rs` derives `-target` from the variable (default 12.0, the probe's API floor); check with `vtool -show-build` |
 | A headless Linux host has no API after reboot | the user unit runs only while the user's service manager does, which needs a login session unless linger is on | `lmforge service status` shows `Linger`; run the printed `sudo loginctl enable-linger <user>` |
 | A container exits right after "LMForge started" | `lmforge start` detaches, and a container ends with its first process | always pass `--foreground` when overriding the image's command |
+| A container stops with "Permission denied" after an upgrade | the image runs as user 10001; volumes of images up to v0.3.2 belong to root | hand the volume over once (README, "Docker") |
+| `lmforge start \| Out-Null` never returns on Windows | a pipe ends when its last holder closes it, and `Command::spawn` gives a child every inheritable handle, so the daemon held the pipe. Up to v0.3.2 | start detached processes through `spawn_detached` (`src/util/subprocess.rs`) |
+| "No CA certificates were loaded from the system" | the TLS library refuses to build a client without them, even for plain HTTP | install `ca-certificates`. In code: `local_client` for this machine, `internet_client` for downloads (`src/util/net.rs`) |
 | An old binary gives `api_key` full rights again | v0.3.0 and earlier do not know `admin_key` and ignore it | change `api_key` before a downgrade |
 | Behind nginx on the same machine everyone may manage the daemon | its requests come from loopback, and unlike most proxies nginx adds no header that gives it away unless configured to | `trusted_networks = []`, and check that `/lf/logs/list` without a key gives 401 ([REMOTE_ACCESS.md](./REMOTE_ACCESS.md)) |
 | `/ui` is a blank page | SvelteKit writes absolute URLs into a single-page bundle, so one built for the desktop app asks the daemon for `/_app/…` | build with `npm run build:web`; the daemon warns at startup about the wrong bundle. In UI code, wrap links in `resolve()` and static files in `asset()` from `$app/paths`, and compare `page.route.id`, not the URL |
@@ -673,6 +690,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-31 | PR-18 | `lmforge stop` lasts when a service is installed, and `start` uses the service; status and installers follow `port` and `bind_address`; unloading answers when the memory is free; the container runs without root; clearer messages for missing CA certificates, TLS alerts and early engine exits; the daemon's log is one stream, `main` |
 | 2026-12-31 | PR-17 | Split GGUF models load; `:f16` and `:6bit` fetch one file; `keep_alive` 0 unloads and -1 keeps; models without an index are found at start; a request right after boot waits for the GPU driver |
 | 2026-12-31 | PR-16 | On Linux and macOS the app waits for the restarted daemon before it reads the settings again |
 | 2026-12-30 | PR-15 | v0.3.2 release notes |

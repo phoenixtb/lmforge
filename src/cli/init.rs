@@ -231,6 +231,9 @@ fn ensure_config_file(config: &LmForgeConfig) -> Result<()> {
     }
 
     if data_dir.is_some() && config.data_dir != data_dir {
+        if let Some(warning) = moved_data_dir(config, &path) {
+            println!("⚠ {warning}");
+        }
         let mut persisted = config.clone();
         persisted.data_dir = data_dir;
         persisted
@@ -239,6 +242,17 @@ fn ensure_config_file(config: &LmForgeConfig) -> Result<()> {
         info!(path = %path.display(), "Pinned install-time data_dir into config.toml");
     }
     Ok(())
+}
+
+/// The config file belongs to every LMForge of this user, so a new data folder
+/// moves the one that already runs.
+fn moved_data_dir(config: &LmForgeConfig, path: &std::path::Path) -> Option<String> {
+    let old = config.data_dir.as_deref()?;
+    Some(format!(
+        "{} used the data folder {old}; it now uses the new one. For a second, separate \
+         LMForge, set it back and give this command its own file with --config.",
+        path.display()
+    ))
 }
 
 #[cfg(test)]
@@ -294,5 +308,17 @@ mod tests {
         let config = load(&path, &[]);
         assert_eq!(config.data_dir.as_deref(), Some("/srv/lmforge"));
         assert_eq!(config.port, 9000);
+    }
+
+    #[test]
+    fn replacing_a_data_dir_names_the_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "data_dir = \"/srv/old\"\n").unwrap();
+        let config = load(&path, &["--data-dir", "/srv/new"]);
+        assert!(moved_data_dir(&config, &path).unwrap().contains("/srv/old"));
+
+        std::fs::write(&path, "port = 9000\n").unwrap();
+        assert_eq!(moved_data_dir(&load(&path, &[]), &path), None);
     }
 }

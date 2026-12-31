@@ -141,7 +141,9 @@ fn spawn_fake_manager(port_map: HashMap<String, u16>, mut cmd_rx: mpsc::Receiver
                         });
                     let _ = reply.send(result);
                 }
-                ManagerCommand::UnloadModel(_) | ManagerCommand::UnloadAll => {}
+                ManagerCommand::UnloadModel(_, done) | ManagerCommand::UnloadAll(done) => {
+                    let _ = done.send(());
+                }
             }
         }
     });

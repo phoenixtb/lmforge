@@ -26,10 +26,23 @@ function Warn    { param($m) Write-Host "  [!] $m" -ForegroundColor Yellow }
 # and still yields exit code 1 when run via `powershell -File`.
 function Err     { param($m) Write-Host "  [x] $m" -ForegroundColor Red; throw "install-core failed: $m" }
 
+# Where the daemon answers: another port or address may be configured. An older
+# binary does not say, and then it is the default.
+function Get-LmforgeUrl {
+    param([string]$Binary)
+    try {
+        $match = [regex]::Match("$(& $Binary service status 2>$null)", 'https?://[^\s)]+')
+        if ($match.Success) { return $match.Value }
+    } catch {}
+    return "http://127.0.0.1:11430"
+}
+
+$DaemonUrl = "http://127.0.0.1:11430"
+
 function Test-LmforgeHealth {
     param([int]$TimeoutSec = 3)
     try {
-        Invoke-WebRequest -Uri "http://127.0.0.1:11430/health" -UseBasicParsing -TimeoutSec $TimeoutSec | Out-Null
+        Invoke-WebRequest -Uri "$script:DaemonUrl/health" -UseBasicParsing -TimeoutSec $TimeoutSec | Out-Null
         return $true
     } catch {
         return $false
@@ -50,14 +63,15 @@ function Wait-LmforgeHealth {
 # must not report success on $false.
 function Ensure-LmforgeDaemon {
     param([string]$Binary)
+    $script:DaemonUrl = Get-LmforgeUrl $Binary
     if (Test-LmforgeHealth -TimeoutSec 3) {
-        Info "Daemon is running at http://127.0.0.1:11430"
+        Info "Daemon is running at $script:DaemonUrl"
         return $true
     }
     Warn "Daemon not reachable yet. Starting engine..."
     & $Binary start
     if (Wait-LmforgeHealth -TimeoutSec 120) {
-        Success "Daemon is running at http://127.0.0.1:11430"
+        Success "Daemon is running at $script:DaemonUrl"
         return $true
     }
     Warn "Daemon still not reachable after 120s."
@@ -91,9 +105,10 @@ function Show-SecuritySoftwareNotice {
 # Stop the daemon/service so the (locked) .exe can be overwritten on reinstall.
 function Stop-LmforgeForInstall {
     param([string]$Binary)
+    $Url = Get-LmforgeUrl $Binary
     try { if (Test-Path $Binary) { & $Binary service stop 2>$null; & $Binary stop 2>$null } } catch {}
     try {
-        Invoke-WebRequest -Uri "http://127.0.0.1:11430/lf/shutdown" -Method Post -TimeoutSec 3 -UseBasicParsing | Out-Null
+        Invoke-WebRequest -Uri "$Url/lf/shutdown" -Method Post -TimeoutSec 3 -UseBasicParsing | Out-Null
     } catch {}
     Start-Sleep -Seconds 1
     # Only the daemon process ("lmforge"), not the UI ("lmforge-ui").
@@ -219,12 +234,13 @@ if ($AlreadyInstalled -and -not $IsLocal -and -not $IsUpgrade) {
     $CoreVerMatch = [regex]::Match("$CoreVerRaw", '(\d+\.\d+\.\d+)')
     $CoreVer = if ($CoreVerMatch.Success) { $CoreVerMatch.Groups[1].Value } else { "unknown" }
     Warn "lmforge $CoreVer is already installed at $CoreBin"
+    $script:DaemonUrl = Get-LmforgeUrl $CoreBin
     if (-not (Test-LmforgeHealth -TimeoutSec 3)) {
         Warn "Daemon is not running - repairing service and starting engine..."
         & $CoreBin service install
         $null = Ensure-LmforgeDaemon $CoreBin
     } else {
-        Info "Daemon is running at http://127.0.0.1:11430"
+        Info "Daemon is running at $script:DaemonUrl"
     }
     Warn "Use 'lmforge service status' to check the daemon."
     Warn "To upgrade in place: `$env:LMFORGE_UPGRADE = '1'; irm https://github.com/$Repo/releases/latest/download/install-core.ps1 | iex"
@@ -373,8 +389,8 @@ if ($InitOk -and $DaemonUp) {
         Write-Host "  The daemon is running now. Auto-start at logon was NOT registered." -ForegroundColor Yellow
         Write-Host "  Retry: lmforge service install" -ForegroundColor Yellow
     }
-    Write-Host "  API:  http://127.0.0.1:11430" -ForegroundColor White
-    Write-Host "  Dashboard: http://127.0.0.1:11430/ui" -ForegroundColor White
+    Write-Host "  API:  $script:DaemonUrl" -ForegroundColor White
+    Write-Host "  Dashboard: $script:DaemonUrl/ui" -ForegroundColor White
 } else {
     Warn "LMForge $Version installed WITH PROBLEMS - it is not usable yet:"
     Write-Host ""
@@ -390,7 +406,7 @@ if ($InitOk -and $DaemonUp) {
         Write-Host "    Autostart         : FAILED - retry: lmforge service install" -ForegroundColor Red
     }
     if ($DaemonUp) {
-        Write-Host "    Daemon            : running at http://127.0.0.1:11430" -ForegroundColor White
+        Write-Host "    Daemon            : running at $script:DaemonUrl" -ForegroundColor White
     } elseif ($InitOk) {
         Write-Host "    Daemon            : NOT reachable - log: $env:USERPROFILE\.lmforge\logs\daemon.out.log" -ForegroundColor Red
         Write-Host "                        debug: lmforge start --foreground" -ForegroundColor Red

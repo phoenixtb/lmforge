@@ -1,7 +1,7 @@
 use anyhow::Result;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, mpsc, oneshot};
 
 use crate::engine::adapter::EngineAdapterInstance;
 use crate::engine::keepalive::KeepAlive;
@@ -233,8 +233,28 @@ pub enum ManagerCommand {
         for_request: bool,
         reply: tokio::sync::oneshot::Sender<Result<ModelHandle>>,
     },
-    UnloadModel(String),
-    UnloadAll,
+    /// `done` is told when the models are gone.
+    UnloadModel(String, oneshot::Sender<()>),
+    UnloadAll(oneshot::Sender<()>),
+}
+
+/// How long a caller waits for engines to stop. Stopping one takes well under a
+/// second, but a load that is under way is finished first.
+const UNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Unload one model, or all, and wait until its engine has stopped and its files
+/// are free. False when the manager is gone or needs too long.
+pub async fn unload(commands: &mpsc::Sender<ManagerCommand>, model: Option<String>) -> bool {
+    let (done, stopped) = oneshot::channel();
+    let command = match model {
+        Some(model) => ManagerCommand::UnloadModel(model, done),
+        None => ManagerCommand::UnloadAll(done),
+    };
+    if commands.send(command).await.is_err() {
+        return false;
+    }
+    let stopped = tokio::time::timeout(UNLOAD_TIMEOUT, stopped).await;
+    matches!(stopped, Ok(Ok(())))
 }
 
 // ── Residency instance (static enum dispatch) ────────────────────────────────
@@ -430,11 +450,13 @@ impl EngineManager {
                             let res = self.residency.ensure_model(&model_id, keep_alive_override, for_request).await;
                             let _ = reply.send(res);
                         }
-                        Some(ManagerCommand::UnloadModel(model_id)) => {
+                        Some(ManagerCommand::UnloadModel(model_id, done)) => {
                             self.residency.unload_model(&model_id).await;
+                            let _ = done.send(()); // nobody waits any more: fine
                         }
-                        Some(ManagerCommand::UnloadAll) => {
+                        Some(ManagerCommand::UnloadAll(done)) => {
                             self.residency.unload_all().await;
+                            let _ = done.send(()); // nobody waits any more: fine
                         }
                         None => break,
                     }

@@ -5,6 +5,7 @@ use axum::response::IntoResponse;
 use tracing::{error, info, warn};
 
 use super::AppState;
+use crate::engine::manager::unload;
 
 /// `GET /lf/status/stream` — Persistent SSE stream of EngineState snapshots.
 ///
@@ -335,17 +336,15 @@ pub async fn shutdown(State(state): State<AppState>) -> impl IntoResponse {
     tokio::spawn(async move {
         // Best-effort drain: ask the manager to stop every active slot
         // (which calls `adapter.stop()` → killpg on the engine's process
-        // group). Cap the wait at 15s so a wedged adapter can't hold the
+        // group). The wait is capped so a wedged adapter can't hold the
         // shutdown forever; if it times out we still hard-exit and any
         // surviving children get reaped by `kill_on_drop` on the daemon's
         // own `Child` handles.
-        if let Err(e) = cmd_tx
-            .send(crate::engine::manager::ManagerCommand::UnloadAll)
-            .await
-        {
-            warn!(error = %e, "Could not send UnloadAll to manager during shutdown");
+        if !unload(&cmd_tx, None).await {
+            warn!("Engines still running at shutdown; exiting");
         }
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        // Let the answer to this request out first.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         std::process::exit(0);
     });
 
@@ -780,23 +779,9 @@ pub async fn model_unload(
         target_model = m.to_string();
     }
 
-    let cmd = if unload_all {
-        info!("API request to unload all engines from VRAM");
-        crate::engine::manager::ManagerCommand::UnloadAll
-    } else {
-        info!(model = %target_model, "API request to unload specific engine from VRAM");
-        crate::engine::manager::ManagerCommand::UnloadModel(target_model.clone())
-    };
-
-    if let Err(e) = state.command_tx.send(cmd).await {
-        error!(error = %e, "Failed to send Unload to Orchestrator Control Plane");
-        return Response::builder()
-            .status(StatusCode::INTERNAL_SERVER_ERROR)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(
-                r#"{"error":"Orchestrator Control Plane is dead"}"#,
-            ))
-            .unwrap();
+    info!(model = %target_model, unload_all, "API request to unload from VRAM");
+    if !unload(&state.command_tx, (!unload_all).then_some(target_model)).await {
+        return still_in_use();
     }
 
     let msg = if matches!(
@@ -804,12 +789,12 @@ pub async fn model_unload(
         crate::engine::ResidencyKind::SharedServer
     ) {
         if unload_all {
-            r#"{"status":"unloading","message":"oMLX shared server will be stopped. Memory is managed natively by oMLX; models will reload on next request."}"#
+            r#"{"status":"unloading","message":"oMLX shared server stopped. Memory is managed natively by oMLX; models will reload on next request."}"#
         } else {
             r#"{"status":"advisory","message":"oMLX manages its own memory via native LRU. The model has been removed from LMForge status view; oMLX will evict it when memory pressure requires."}"#
         }
     } else {
-        r#"{"status":"unloading","message":"Engine stop queued. Use /lf/model/switch to reload."}"#
+        r#"{"status":"unloading","message":"The engine has stopped. The next request for a model loads it again."}"#
     };
 
     Response::builder()
@@ -868,14 +853,9 @@ pub async fn model_delete(
 ) -> impl IntoResponse {
     // Unload the engine for this model before removing files. Prevents busy-file
     // errors on Windows and ensures the engine stops serving a half-deleted model.
-    let _ = state
-        .command_tx
-        .send(crate::engine::manager::ManagerCommand::UnloadModel(
-            name.clone(),
-        ))
-        .await;
-    // Give the engine a brief window to drain in-flight requests.
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    if !unload(&state.command_tx, Some(name.clone())).await {
+        return still_in_use();
+    }
 
     let mut idx = match crate::model::index::ModelIndex::load(&state.data_dir, &state.models_dir) {
         Ok(i) => i,
@@ -1344,11 +1324,9 @@ pub async fn storage_apply(
     }
 
     // Unload all engines before any destructive file operations.
-    let _ = state
-        .command_tx
-        .send(crate::engine::manager::ManagerCommand::UnloadAll)
-        .await;
-    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    if !unload(&state.command_tx, None).await {
+        return still_in_use();
+    }
 
     // Do-now: delete model files from the OLD models_dir when action requires it.
     if models_dir_changed && (req.models_action == "delete" || req.models_action == "repull") {
@@ -1424,6 +1402,15 @@ pub async fn storage_apply(
             .unwrap(),
         ))
         .unwrap()
+}
+
+/// The engine did not stop, so nothing was unloaded and no file was touched.
+fn still_in_use() -> Response<Body> {
+    error!("The engine did not stop in time");
+    apply_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "The model was not unloaded in time. It may still be loading; try again.",
+    )
 }
 
 fn apply_err(status: StatusCode, msg: &str) -> Response<Body> {

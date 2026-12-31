@@ -251,7 +251,7 @@
         },
         {
           "name": "GET /lf/logs/tail",
-          "request": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/lf/logs/tail?stream=daemon.err&lines=100", "host": ["{{baseUrl}}"], "path": ["lf", "logs", "tail"], "query": [{ "key": "stream", "value": "daemon.err" }, { "key": "lines", "value": "100" }] } }
+          "request": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/lf/logs/tail?component=daemon&stream=main&lines=100", "host": ["{{baseUrl}}"], "path": ["lf", "logs", "tail"], "query": [{ "key": "component", "value": "daemon" }, { "key": "stream", "value": "main" }, { "key": "lines", "value": "100" }] } }
         },
         {
           "name": "POST /lf/model/switch",

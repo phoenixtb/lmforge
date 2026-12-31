@@ -480,7 +480,7 @@ impl ProcessPoolResidency {
         engine: &mut crate::engine::adapter::ActiveEngine,
     ) -> Result<()> {
         let health_url = format!("http://127.0.0.1:{}{}", port, self.config.health_endpoint);
-        let client = reqwest::Client::builder()
+        let client = crate::util::net::local_client()
             .timeout(std::time::Duration::from_secs(3))
             .build()?;
         let start = std::time::Instant::now();

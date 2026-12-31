@@ -340,7 +340,7 @@ if (( DO_API )); then
         '(.components | type == "array")'
 
     t0=$(date +%s)
-    RESP=$(curl -sf --max-time 10 "$BASE/lf/logs/tail?component=daemon&stream=stderr&lines=5" 2>/dev/null || true)
+    RESP=$(curl -sf --max-time 10 "$BASE/lf/logs/tail?component=daemon&stream=main&lines=5" 2>/dev/null || true)
     if [[ -n "$RESP" ]]; then
         t_pass "GET /lf/logs/tail" "$(( $(date +%s) - t0 ))"
     else

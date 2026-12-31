@@ -17,7 +17,7 @@ use tower::ServiceExt;
 use lmforge::config::LmForgeConfig;
 use lmforge::engine::adapter::EngineAdapterInstance;
 use lmforge::engine::adapters::llamacpp::LlamacppAdapter;
-use lmforge::engine::manager::{EngineMetrics, EngineState, EngineStatus};
+use lmforge::engine::manager::{EngineMetrics, EngineState, EngineStatus, ManagerCommand};
 use lmforge::engine::registry::EngineConfig;
 use lmforge::server::AppState;
 use lmforge::server::auth::{AuthPolicy, Keys};
@@ -84,7 +84,14 @@ fn daemon_with(settings: &str) -> Daemon {
 fn app_state(data_dir: &Path, config: LmForgeConfig) -> AppState {
     // Nobody receives manager commands: handlers that reach the manager fail
     // with a 5xx, which these tests only need to tell apart from a refusal.
-    let (command_tx, _) = mpsc::channel(1);
+    let (command_tx, mut commands) = mpsc::channel(1);
+    tokio::spawn(async move {
+        while let Some(command) = commands.recv().await {
+            if let ManagerCommand::UnloadModel(_, done) = command {
+                let _ = done.send(());
+            }
+        }
+    });
     let (status_tx, _) = broadcast::channel(1);
     AppState {
         engine_state: Arc::new(RwLock::new(EngineState {

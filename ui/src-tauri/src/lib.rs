@@ -73,9 +73,7 @@ pub fn run() {
             connection_commands::test_connection,
             connection_commands::save_key,
             start_engine,
-            stop_engine,
             restart_engine,
-            restart_service,
             get_service_status,
         ])
         .build(tauri::generate_context!())
@@ -266,6 +264,37 @@ fn with_install_folders(
     std::env::join_paths(folders).unwrap_or_else(|_| path.to_owned())
 }
 
+/// The binary that the background service starts, as `lmforge service install` wrote it.
+#[cfg(not(windows))]
+fn binary_of_service() -> Option<std::path::PathBuf> {
+    let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
+    let unit = std::fs::read_to_string(home.join(".config/systemd/user/lmforge.service"));
+    let plist = std::fs::read_to_string(home.join("Library/LaunchAgents/com.lmforge.daemon.plist"));
+    let unit = unit.ok().and_then(|unit| binary_in_unit(&unit));
+    let plist = plist.ok().and_then(|plist| binary_in_plist(&plist));
+    unit.or(plist).map(Into::into)
+}
+
+#[cfg(not(windows))]
+fn binary_in_unit(unit: &str) -> Option<String> {
+    let command = unit
+        .lines()
+        .find_map(|line| line.strip_prefix("ExecStart="))?;
+    Some(command.strip_suffix(" start --foreground")?.to_string())
+}
+
+#[cfg(not(windows))]
+fn binary_in_plist(plist: &str) -> Option<String> {
+    let arguments = plist.split_once("<key>ProgramArguments</key>")?.1;
+    let first = arguments
+        .split_once("<string>")?
+        .1
+        .split_once("</string>")?
+        .0;
+    let unescaped = first.replace("&lt;", "<").replace("&gt;", ">");
+    Some(unescaped.replace("&amp;", "&"))
+}
+
 /// Poll the daemon `/health` endpoint until reachability equals `want_up`. Any
 /// answer counts: a daemon whose engine still starts, or failed, says 503.
 ///
@@ -355,7 +384,7 @@ async fn start_engine(engine: Engine<'_>) -> Result<String, String> {
 /// Tauri command: restart the LMForge daemon (run-mode aware).
 ///
 /// If a service unit is installed, delegates to `lmforge service restart` to
-/// avoid KeepAlive / `Restart=always` respawn races. Otherwise falls back to
+/// keep the daemon under the service manager. Otherwise falls back to
 /// `lmforge stop` + `lmforge start` (foreground mode).
 #[tauri::command]
 async fn restart_engine(engine: Engine<'_>) -> Result<String, String> {
@@ -413,45 +442,6 @@ async fn restart_engine(engine: Engine<'_>) -> Result<String, String> {
     }
 }
 
-/// Tauri command: restart the LMForge service via the native service manager.
-/// Requires the service to be installed; returns an error otherwise.
-#[tauri::command]
-async fn restart_service(engine: Engine<'_>) -> Result<String, String> {
-    local_only(&engine)?;
-    let lmforge_bin = find_lmforge_binary();
-
-    // Windows: same detached-spawn + health-poll strategy as restart_engine.
-    // `lmforge service restart` via a captured pipe deadlocks (the respawned
-    // daemon inherits the stdout handle), so we drive stop/start ourselves.
-    #[cfg(windows)]
-    {
-        spawn_lmforge_detached(&lmforge_bin, &["service", "stop"])?;
-        wait_for_daemon(&engine, false, Duration::from_secs(15)).await;
-        spawn_lmforge_detached(&lmforge_bin, &["service", "start"])?;
-        return if wait_for_daemon(&engine, true, Duration::from_secs(60)).await {
-            Ok("LMForge service restarted.".to_string())
-        } else {
-            Err("Daemon did not become reachable within 60s after restart. Check %USERPROFILE%\\.lmforge\\logs.".to_string())
-        };
-    }
-
-    #[cfg(not(windows))]
-    {
-        let output = lmforge_command(&lmforge_bin)
-            .args(["service", "restart"])
-            .output()
-            .await
-            .map_err(|e| format!("Failed to spawn lmforge: {e}"))?;
-        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-        if output.status.success() {
-            Ok(stdout)
-        } else {
-            Err(format!("{stdout}{stderr}"))
-        }
-    }
-}
-
 /// Tauri command: query the service installation and running state.
 /// Returns `{ installed: bool, running: bool, output: string }`.
 #[tauri::command]
@@ -501,23 +491,6 @@ async fn is_service_installed(lmforge_bin: &str) -> bool {
     }
 }
 
-/// Tauri command: stop the LMForge engine via the shutdown API.
-/// Only called from the explicit "Stop Engine" tray menu item.
-#[tauri::command]
-async fn stop_engine(engine: Engine<'_>) -> Result<(), String> {
-    local_only(&engine)?;
-    let shutdown = engine.own_request(
-        reqwest::Method::POST,
-        "/lf/shutdown",
-        Duration::from_secs(5),
-    );
-    let status = shutdown.await?.status();
-    if !status.is_success() {
-        return Err(format!("The engine refused to stop: {status}"));
-    }
-    Ok(())
-}
-
 /// Find the `lmforge` binary. Checks:
 /// 1. Next to the current executable (production install)
 /// 2. Bundled `bin/` sibling (NSIS UI installer layout)
@@ -553,6 +526,9 @@ fn find_lmforge_binary() -> String {
 
     #[cfg(not(windows))]
     candidates.extend(std::env::split_paths(&search_path()).map(|folder| folder.join(bin_name)));
+    // Installed with LMFORGE_INSTALL_DIR: only the service knows the folder.
+    #[cfg(not(windows))]
+    candidates.extend(binary_of_service());
 
     for path in candidates {
         if path.is_file() {
@@ -567,6 +543,20 @@ fn find_lmforge_binary() -> String {
 mod tests {
     use super::*;
     use engine_client::tests::{answer, engine, response};
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_service_names_the_binary_it_starts() {
+        let unit = "[Service]\nExecStart=/opt/my tools/lmforge start --foreground\n";
+        assert_eq!(binary_in_unit(unit).unwrap(), "/opt/my tools/lmforge");
+        assert_eq!(binary_in_unit("[Service]\n"), None);
+
+        let plist = "<key>Label</key><string>com.lmforge.daemon</string>\n\
+            <key>ProgramArguments</key>\n<array>\n<string>/opt/a&amp;b/lmforge</string>\n\
+            <string>start</string></array>";
+        assert_eq!(binary_in_plist(plist).unwrap(), "/opt/a&b/lmforge");
+        assert_eq!(binary_in_plist("<plist/>"), None);
+    }
 
     #[cfg(not(windows))]
     #[test]
