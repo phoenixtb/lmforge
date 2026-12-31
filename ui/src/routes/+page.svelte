@@ -403,7 +403,7 @@
             {/if}
 
             <div class="mem-legend">
-              <div class="hwc-row"><span class="hw-k">Used</span><span class="hw-v mono" style="color:{memColor}">{memUsedGb.toFixed(1)} GB</span></div>
+              <div class="hwc-row"><span class="hw-k">Used</span><span class="hw-v mono">{memUsedGb.toFixed(1)} GB</span></div>
               <div class="hwc-row"><span class="hw-k">Available</span><span class="hw-v mono">{memAvailGb.toFixed(1)} GB</span></div>
               <div class="hwc-row"><span class="hw-k">Total</span><span class="hw-v mono">{memTotalGb.toFixed(0)} GB</span></div>
             </div>
