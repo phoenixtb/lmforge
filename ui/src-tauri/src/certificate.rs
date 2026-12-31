@@ -41,7 +41,7 @@ pub async fn fingerprint_at(address: &str, timeout: std::time::Duration) -> Opti
 }
 
 fn config(fingerprint: Option<&str>, seen: Arc<OnceLock<String>>) -> Result<ClientConfig, String> {
-    let provider = Arc::new(crypto::ring::default_provider());
+    let provider = Arc::new(crypto::aws_lc_rs::default_provider());
     let verifier = OnlyThis {
         fingerprint: fingerprint.map(str::to_string),
         seen,
@@ -123,7 +123,7 @@ mod tests {
     async fn engine_with_own_certificate() -> String {
         let made = rcgen::generate_simple_self_signed(["elsewhere".to_string()]).unwrap();
         let key = made.signing_key.serialize_der().try_into().unwrap();
-        let provider = Arc::new(crypto::ring::default_provider());
+        let provider = Arc::new(crypto::aws_lc_rs::default_provider());
         let config = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .unwrap()
