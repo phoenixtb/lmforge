@@ -506,8 +506,9 @@ and open Observability: the logs need the key and load without a question.
 ### Model folders
 
 An installed model is a folder in `models_dir` and an entry in `<data_dir>/models.json`, which holds the path of the folder relative to
-`models_dir`. No entry holds a file name: the engine and everything that reads a model (size, MTP, reranker head, KV geometry) take the
-largest weights file of the folder. A folder must therefore hold one quantization.
+`models_dir`. No entry holds a file name: the engine and everything that reads a model (size, MTP, reranker head, KV geometry) ask
+`GgufWeights::find`. It takes the largest model of the folder, the parts of a split one counted together, and looks into subfolders only when
+the folder itself has none, because repos keep split files there. A folder must therefore hold one quantization.
 
 | Folder | Holds |
 |---|---|
@@ -520,6 +521,7 @@ A model in an old folder stays there until `lmforge models scan` finds other qua
 
 | File | Role |
 |---|---|
+| `src/model/weights.rs` | `GgufWeights`: which file the engine opens, its parts and total size; `sort_as_loaded`, the same order for file names |
 | `src/model/resolver.rs` | quantization of a file name, folder names, the catalog shortcut of a folder |
 | `src/model/folders.rs` | `PullTarget`: folder and files of a pull, for the CLI and the daemon; `mixed` and `separate`: which files have to move, and moving them |
 | `src/cli/models.rs` | the scan: asks the daemon what is loaded, separates, rebuilds the index; the notice of `start` and `doctor` |
@@ -553,6 +555,11 @@ finds it there.
 | Admission works with the RAM the machine has now | `grown_ram_replaces_the_recorded_total_and_leaves_the_gpu_alone` |
 | The reported llama.cpp build is the one that runs | `a_build_is_named_by_its_libraries`, `the_installed_portable_build_is_the_active_one`, `a_portable_build_counts_as_installed_under_its_own_name` |
 | Removing one quantization does not delete the files of another | `removing_one_quantization_keeps_the_files_of_the_other`, `deleting_a_model_keeps_files_that_another_one_uses` |
+| A split model is opened at its first part and counted with all of them | `a_split_model_in_a_subfolder_starts_with_its_first_part`, `a_split_model_is_compared_by_the_size_of_all_its_parts` (`weights.rs`) |
+| A pull fetches one quantization, not others whose names contain it | `a_quantization_is_not_mixed_with_one_whose_name_contains_it` (`resolver.rs`) |
+| A request right after boot waits for the GPU driver, and only then | `a_load_right_after_boot_waits_for_the_driver`, `a_gpu_that_never_answers_is_waited_for_only_after_boot` (`vram.rs`) |
+| `keep_alive` 0 unloads after the request, a negative one never, and nonsense is refused | `zero_expires_right_after_the_request_and_forever_never_does`, `a_negative_value_keeps_the_model_loaded` (`keepalive.rs`), `an_unreadable_keep_alive_is_rejected_with_400` |
+| Models without an index are found at start | `an_empty_index_is_filled_at_start_and_other_folders_are_left_out` (`src/cli/models.rs`) |
 | Quantizations of a GGUF repo never share a folder, for every catalog shortcut | `quantizations_of_a_repo_never_share_a_folder` |
 | Models pulled before that keep working without a download or a move | `a_model_in_the_old_folder_stays_there`, `an_installed_model_is_not_joined_by_a_file_that_the_repo_chooses_now` |
 | Separating a folder loses nothing, also when it is interrupted, and leaves loaded models alone | `each_quantization_gets_its_own_folder_and_a_copy_of_the_projector`, `an_interrupted_separation_is_completed`, `a_failed_move_changes_nothing`, `scan_does_not_separate_what_the_daemon_has_loaded_or_may_have` |
@@ -560,7 +567,7 @@ finds it there.
 | `init` never changes an existing config unless `--data-dir` names another directory | `init_leaves_an_existing_config_byte_for_byte`, `leaves_an_existing_config_byte_for_byte`, `a_data_dir_is_stored_in_an_existing_config_without_losing_its_settings` |
 | The config template lists every setting with its real default | `default_config_template_documents_every_setting_with_its_default`, `default_config_template_parses_to_the_built_in_defaults` |
 | A damaged download of the right size is refused and removed, also a resumed one | `a_damaged_download_of_the_right_size_is_refused_and_removed`, `a_resumed_download_is_checked_from_its_first_byte` (`downloader.rs`) |
-| A draft model is never paired with a vision model or with itself | `a_vision_model_never_gets_a_draft_model` (`speculative.rs`), `a_model_is_never_its_own_draft` (`draft_pairs.rs`) |
+| A draft model is never paired with a vision model, with itself or with a model of about its own size | `a_vision_model_never_gets_a_draft_model` (`speculative.rs`), `a_model_is_never_its_own_draft`, `a_draft_of_more_than_half_the_targets_size_is_not_used` (`draft_pairs.rs`) |
 | `[speculative]` is honoured when the config file is outside the data dir | `speculative_settings_come_from_the_loaded_config_not_the_data_dir` |
 | Startup, engine spawn and `lmforge stop` never kill a process a stale PID file names by accident | `startup_leaves_a_foreign_process_named_by_a_stale_pid_file_running`, `a_process_started_after_the_file_was_written_is_not_owned`, `the_calling_process_is_never_returned` |
 | Leftover engines of this instance are still cleaned up | `startup_kills_its_own_leftover_engine`, `a_recorded_process_using_the_data_dir_is_owned` |
@@ -652,6 +659,7 @@ finds it there.
 | An action of the desktop app works after installing it and fails later | the installer opens the app from a shell with a full `PATH`; the Dock, Finder and desktop menus do not (macOS gives `/usr/bin:/bin:/usr/sbin:/sbin`), so `lmforge` and Homebrew's oMLX are not found | start programs through `lmforge_command` (`ui/src-tauri/src/lib.rs`), which adds the install folders; test by opening the app from Finder or a menu |
 | Two quantizations of one GGUF repo answer the same | up to v0.3.0 they were pulled into one folder, and the largest file in it is loaded (§5) | `lmforge models unload`, then `lmforge models scan`; `start` and `doctor` name the folders |
 | A vision model answers text, but every image request is a 500 "failed to process speculative batch" | up to v0.3.0 it got a draft model when `qwen3:0.6b:4bit` was installed; a draft model has no vision projector and cannot decode the image | upgrade; on v0.3.0 set `mode = "off"` under `[speculative]` or remove the small model |
+| After a reboot a model is several times slower and uses no GPU memory | the service got a request before the NVIDIA driver had loaded; llama.cpp then runs on the CPU without an error (`no usable GPU found` in the engine's log) and stays there. Up to v0.3.2 | `lmforge models unload`; later versions wait (`wait_for_driver_after_boot` in `src/hardware/vram.rs`) |
 | A model answers nonsense, such as `GGGG…` | possibly a damaged weights file: up to v0.3.0 downloads were checked by size only, because the checksum header is on the redirect and the HTTP client had followed it | compare the file's sha256 with the one on its Hugging Face page. Different: `lmforge models remove <id>`, then `lmforge pull <id>`. The same: load the model again, and keep the engine log |
 | A name that stood for a shared folder (`qwen3-0.6b-gguf`) is unknown after a scan | the folder is gone; each quantization has its own | use the shortcut or the name of the new folder |
 | A test writes to the developer's real `~/.lmforge` | code that builds an `LmForgeConfig` without `config_path` falls back to the default file, so `save()` lands there | point `LMFORGE_CONFIG` and `LMFORGE_DATA_DIR` at a temp dir in every test binary that can reach `save()`, as `tests/access_control.rs` and `tests/storage_apply.rs` do |
@@ -665,6 +673,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-31 | PR-17 | Split GGUF models load; `:f16` and `:6bit` fetch one file; `keep_alive` 0 unloads and -1 keeps; models without an index are found at start; a request right after boot waits for the GPU driver |
 | 2026-12-31 | PR-16 | On Linux and macOS the app waits for the restarted daemon before it reads the settings again |
 | 2026-12-30 | PR-15 | v0.3.2 release notes |
 | 2026-12-30 | PR-14 | `/lf/status` and the Overview show the measured GPU memory of a loaded model, not the plan; the Overview counts other programs; Settings → Memory says what a limit leaves for them |

@@ -13,9 +13,10 @@ use anyhow::{Context, Result};
 
 use super::index::{ModelEntry, ModelIndex, dir_size};
 use super::resolver::{
-    ModelFormat, ResolvedModel, catalog_entry_of_folder, folder_name, is_mmproj_sidecar,
-    quantization_folder, quantization_of_file, requested_gguf_files, single_quantization,
+    ModelFormat, ResolvedModel, catalog_entry_of_folder, folder_name, quantization_folder,
+    quantization_of_file, requested_gguf_files, single_quantization,
 };
+use super::weights::{is_mmproj_sidecar, sort_as_loaded};
 
 /// Where a pull puts a model, and what it has to fetch.
 #[derive(Debug)]
@@ -327,8 +328,8 @@ pub fn remove_emptied(index: &ModelIndex, models_dir: &Path) {
     }
 }
 
-/// GGUF weights in a model folder with their sizes, largest first. Hugging
-/// Face repos keep split files in subfolders, and so do the pulls.
+/// GGUF weights in a model folder with their sizes, first what the engine runs.
+/// Hugging Face repos keep split files in subfolders, and so do the pulls.
 fn weights_in(dir: &Path) -> Vec<(String, u64)> {
     let mut found = entries(dir, false);
     for (folder, path) in entries(dir, true) {
@@ -340,11 +341,7 @@ fn weights_in(dir: &Path) -> Vec<(String, u64)> {
         .filter(|(name, _)| name.ends_with(".gguf") && !is_mmproj_sidecar(name))
         .map(|(name, path)| (name, path.metadata().map(|m| m.len()).unwrap_or(0)))
         .collect();
-    // The engine does not look into subfolders, so those come last.
-    weights.sort_by(|(a, a_size), (b, b_size)| {
-        let key = |name: &str, size: u64| (name.contains('/'), std::cmp::Reverse(size));
-        (key(a, *a_size), a).cmp(&(key(b, *b_size), b))
-    });
+    sort_as_loaded(&mut weights);
     weights
 }
 
@@ -734,12 +731,20 @@ mod tests {
     }
 
     #[test]
-    fn a_model_that_chose_files_of_two_quantizations_stays() {
-        // `f16` also finds `BF16`; the pull puts both into the repo's folder.
-        let models = Models::new(
+    fn f16_and_bf16_of_an_earlier_pull_are_separated() {
+        // Up to v0.3.2 `f16` also downloaded `BF16`, and either could run.
+        let mut models = Models::new(
             &["nomic-gguf/nomic.F16.gguf", "nomic-gguf/nomic.BF16.gguf"],
             &[("nomic:f16", Some("org/Nomic-GGUF"), "nomic-gguf")],
         );
-        assert!(models.mixed().is_empty());
+        models.separate_all();
+        assert_eq!(models.folder_of("nomic:f16"), "nomic-gguf-f16");
+        assert_eq!(
+            models.files(),
+            [
+                "nomic-gguf-f16/nomic.F16.gguf",
+                "nomic-gguf/nomic.BF16.gguf"
+            ]
+        );
     }
 }

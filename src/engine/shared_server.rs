@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use tokio::sync::RwLock;
 use tracing::{info, warn};
 
-use crate::engine::keepalive;
+use crate::engine::keepalive::{self, KeepAlive};
 use crate::engine::manager::{EngineMetrics, EngineState, EngineStatus, ModelHandle, ModelSlot};
 use crate::engine::registry::EngineConfig;
 use crate::engine::residency::{Residency, ResidencyKind};
@@ -90,7 +90,7 @@ pub struct SharedServerResidency {
     /// If > 0, models idle for this many seconds are explicitly unloaded from
     /// oMLX via `POST /v1/models/{id}/unload`. 0 = oMLX manages eviction only
     /// via memory pressure (default when no global_keep_alive is set).
-    keep_alive_secs: u64,
+    keep_alive: KeepAlive,
 }
 
 impl SharedServerResidency {
@@ -100,7 +100,7 @@ impl SharedServerResidency {
         data_dir: PathBuf,
         port: u16,
         executable: String,
-        global_keep_alive: &str,
+        keep_alive: KeepAlive,
         status_tx: tokio::sync::broadcast::Sender<EngineState>,
     ) -> Self {
         let logs_dir = data_dir.join("logs");
@@ -118,7 +118,6 @@ impl SharedServerResidency {
             .build()
             .expect("reqwest client");
         let reverse_map = Self::build_reverse_map_from(&data_dir, &models_dir);
-        let keep_alive_secs = keepalive::parse_keepalive(global_keep_alive);
         Self {
             config,
             models_dir,
@@ -131,7 +130,7 @@ impl SharedServerResidency {
             http,
             executable,
             reverse_map,
-            keep_alive_secs,
+            keep_alive,
         }
     }
 
@@ -375,7 +374,7 @@ impl SharedServerResidency {
 // ── Idle eviction ─────────────────────────────────────────────────────────────
 
 impl SharedServerResidency {
-    /// Unload any models idle longer than `keep_alive_secs` via oMLX's own
+    /// Unload any models idle longer than `keep_alive` via oMLX's own
     /// `POST /v1/models/{id}/unload`. oMLX releases Metal memory; the next
     /// `sync_from_omlx_status` will drop them from `running_models`.
     async fn evict_idle_models(&self) {
@@ -384,7 +383,7 @@ impl SharedServerResidency {
             state
                 .running_models
                 .iter()
-                .filter(|(_, slot)| slot.idle_secs >= self.keep_alive_secs)
+                .filter(|(_, slot)| self.keep_alive.has_expired(slot.idle_secs))
                 .filter_map(|(lmf_id, _)| {
                     let omlx_id = self
                         .reverse_map
@@ -437,7 +436,7 @@ impl Residency for SharedServerResidency {
     async fn ensure_model(
         &mut self,
         model_id: &str,
-        _keep_alive_override: &Option<String>,
+        _keep_alive_override: Option<KeepAlive>,
         for_request: bool,
     ) -> Result<ModelHandle> {
         let index = crate::model::index::ModelIndex::load(&self.data_dir, &self.models_dir)
@@ -556,9 +555,7 @@ impl Residency for SharedServerResidency {
         // ── Real state sync from oMLX /v1/models/status ───────────────────────
         if self.process.is_some() {
             self.sync_from_omlx_status().await;
-            if self.keep_alive_secs > 0 {
-                self.evict_idle_models().await;
-            }
+            self.evict_idle_models().await;
         }
         self.notify().await;
     }
@@ -590,7 +587,7 @@ mod tests {
             PathBuf::from("/tmp/lmforge_test_data"),
             19998,
             "omlx".into(),
-            "5m",
+            keepalive::DEFAULT,
             tx,
         )
     }

@@ -527,11 +527,25 @@ e2e_assert_embed_response() {
     return 1
 }
 
+# True for a long answer made of one or two characters (`GGGG…`), which a broken
+# model gives with HTTP 200.
+e2e_is_garbage() {
+    local text distinct
+    text=$(tr -d '[:space:]' <<<"$1")
+    [[ ${#text} -ge 12 ]] || return 1
+    distinct=$(grep -o . <<<"$text" | sort -u | wc -l)
+    [[ "$distinct" -le 2 ]]
+}
+
 e2e_assert_chat_response() {
     local resp="$1" label="${2:-chat}" min_len="${3:-1}"
     local content
     content=$(echo "$resp" | jq -r '(.choices[0].message.content // "") + (.choices[0].message.reasoning_content // "")' 2>/dev/null) \
         || { E2E_ASSERT_MSG="${label}: invalid JSON — ${resp:0:200}"; return 1; }
+    if e2e_is_garbage "$content"; then
+        E2E_ASSERT_MSG="${label}: garbage instead of an answer — ${content:0:60}"
+        return 1
+    fi
     if [[ -n "$content" && ${#content} -ge $min_len ]]; then
         return 0
     fi

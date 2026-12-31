@@ -30,6 +30,7 @@ use tokio::sync::RwLock;
 use tracing::info;
 
 use crate::engine::adapter::EngineAdapterInstance;
+use crate::engine::keepalive::KeepAlive;
 use crate::engine::manager::{EngineState, ManagerCommand, ModelHandle};
 use crate::engine::registry::EngineConfig;
 
@@ -193,7 +194,7 @@ impl AppState {
     pub async fn ensure_model(
         &self,
         model_id: &str,
-        keep_alive: Option<String>,
+        keep_alive: Option<KeepAlive>,
     ) -> Result<u16, Response> {
         self.ensure_model_inner(model_id, keep_alive, false)
             .await
@@ -207,7 +208,7 @@ impl AppState {
     pub async fn ensure_model_request(
         &self,
         model_id: &str,
-        keep_alive: Option<String>,
+        keep_alive: Option<KeepAlive>,
     ) -> Result<InflightGuard, Response> {
         let handle = self.ensure_model_inner(model_id, keep_alive, true).await?;
         Ok(InflightGuard {
@@ -220,7 +221,7 @@ impl AppState {
     async fn ensure_model_inner(
         &self,
         model_id: &str,
-        keep_alive: Option<String>,
+        keep_alive: Option<KeepAlive>,
         for_request: bool,
     ) -> Result<ModelHandle, Response> {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -250,23 +251,23 @@ impl AppState {
     }
 }
 
-/// The `keep_alive` of a request: a duration string (`"5m"`) or whole seconds.
-/// Any other number is the caller's mistake and gets a 400.
+/// The `keep_alive` of a request, see [`KeepAlive::parse`]. A value that cannot be
+/// read is the caller's mistake and gets a 400.
 #[allow(clippy::result_large_err)] // see ensure_model — axum Response Err pattern
-fn requested_keep_alive(request: &serde_json::Value) -> Result<Option<String>, Response> {
-    match request.get("keep_alive") {
-        Some(serde_json::Value::String(duration)) => Ok(Some(duration.clone())),
-        Some(serde_json::Value::Number(seconds)) => match seconds.as_i64() {
-            Some(seconds) => Ok(Some(seconds.to_string())),
-            None => Err(invalid_keep_alive_response()),
-        },
-        _ => Ok(None),
-    }
+fn requested_keep_alive(request: &serde_json::Value) -> Result<Option<KeepAlive>, Response> {
+    let value = match request.get("keep_alive") {
+        Some(serde_json::Value::String(duration)) => duration.clone(),
+        Some(serde_json::Value::Number(seconds)) => seconds.to_string(),
+        _ => return Ok(None),
+    };
+    KeepAlive::parse(&value)
+        .map(Some)
+        .ok_or_else(invalid_keep_alive_response)
 }
 
 fn invalid_keep_alive_response() -> Response {
     let body = serde_json::json!({ "error": {
-        "message": "keep_alive must be a duration such as \"5m\" or a whole number of seconds.",
+        "message": "keep_alive must be a duration such as \"5m\", a whole number of seconds, 0 to unload right after the request, or -1 to keep the model loaded.",
         "type": "invalid_request_error",
         "param": "keep_alive",
         "code": "invalid_keep_alive",
@@ -521,20 +522,22 @@ mod tests {
     #[test]
     fn keep_alive_accepts_durations_and_whole_seconds() {
         for (value, expected) in [
-            (serde_json::json!("5m"), Some("5m")),
-            (serde_json::json!(300), Some("300")),
+            (serde_json::json!("5m"), Some(KeepAlive::Seconds(300))),
+            (serde_json::json!(300), Some(KeepAlive::Seconds(300))),
+            (serde_json::json!(0), Some(KeepAlive::Seconds(0))),
+            (serde_json::json!(-1), Some(KeepAlive::Forever)),
             (serde_json::json!(null), None),
         ] {
             let request = serde_json::json!({ "keep_alive": value });
-            assert_eq!(requested_keep_alive(&request).unwrap().as_deref(), expected);
+            assert_eq!(requested_keep_alive(&request).unwrap(), expected);
         }
         let absent = serde_json::json!({});
         assert_eq!(requested_keep_alive(&absent).unwrap(), None);
     }
 
     #[test]
-    fn fractional_keep_alive_is_rejected_with_400_instead_of_panicking() {
-        for value in [5.5, 1e300] {
+    fn an_unreadable_keep_alive_is_rejected_with_400() {
+        for value in [serde_json::json!(5.5), 1e300.into(), "soon".into()] {
             let request = serde_json::json!({ "keep_alive": value });
             let resp = requested_keep_alive(&request).unwrap_err();
             assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST);

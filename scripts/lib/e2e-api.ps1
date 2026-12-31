@@ -567,12 +567,20 @@ function Assert-E2eEmbed($Resp, [string]$Label) {
     if ($dims -le 0) { throw "${Label}: empty embedding" }
 }
 
+# True for a long answer made of one or two characters (`GGGG...`), which a broken
+# model gives with HTTP 200.
+function Test-E2eGarbage([string]$Text) {
+    $chars = ($Text -replace '\s', '').ToCharArray()
+    return $chars.Count -ge 12 -and @($chars | Select-Object -Unique).Count -le 2
+}
+
 function Assert-E2eChat($Resp, [string]$Label, [int]$MinLen = 1) {
     $msg = $Resp.choices[0].message
     $txt = [string]$msg.content
     if ($msg.PSObject.Properties.Name -contains 'reasoning_content') {
         $txt += [string]$msg.reasoning_content
     }
+    if (Test-E2eGarbage $txt) { throw "${Label}: garbage instead of an answer" }
     if (-not $txt -or $txt.Trim().Length -lt $MinLen) { throw "${Label}: empty or short content" }
 }
 

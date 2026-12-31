@@ -949,12 +949,12 @@ timer_start "think_off"
 if resp=$(e2e_api_chat_thinking_off "$CHAT_MODEL" "What is the capital of France? Answer in one word." 64 2>&1); then
     think_off_ms=$(timer_end "think_off")
     ans=$(echo "$resp" | jq -r '.choices[0].message.content // ""' 2>/dev/null)
-    if [[ -n "${ans// }" ]]; then
+    if grep -qi paris <<<"$ans"; then
         printf "  ${GREEN}✓${NC} answered (%s chars)  ${DIM}%sms${NC}\n" "${#ans}" "$think_off_ms"
         record_pass "TC-E14" "Thinking off non-blank" "${think_off_ms}ms"
     else
-        record_fail "TC-E14" "Thinking off non-blank" "blank answer (Fix #3c regression)"
-        warn "TC-E14: think=off produced a blank answer"
+        record_fail "TC-E14" "Thinking off non-blank" "not 'Paris': '${ans:0:60}' (blank = Fix #3c regression)"
+        warn "TC-E14: think=off gave no or a wrong answer"
     fi
 else
     timer_end "think_off" >/dev/null
@@ -974,12 +974,12 @@ else
         think_on_ms=$(timer_end "think_on")
         reasoning=$(echo "$resp" | jq -r '.choices[0].message.reasoning_content // ""' 2>/dev/null)
         ans=$(echo "$resp" | jq -r '.choices[0].message.content // ""' 2>/dev/null)
-        if [[ -n "${reasoning// }" && -n "${ans// }" ]]; then
+        if [[ -n "${reasoning// }" && -n "${ans// }" ]] && ! e2e_is_garbage "$ans" && ! e2e_is_garbage "$reasoning"; then
             printf "  ${GREEN}✓${NC} reasoning=%s chars, answer=%s chars  ${DIM}%sms${NC}\n" "${#reasoning}" "${#ans}" "$think_on_ms"
             record_pass "TC-E13" "Thinking on reasoning+answer" "${think_on_ms}ms r=${#reasoning} a=${#ans}"
         else
-            record_fail "TC-E13" "Thinking on reasoning+answer" "reasoning='${#reasoning}' answer='${#ans}' (expected both non-empty)"
-            warn "TC-E13: missing reasoning_content or answer"
+            record_fail "TC-E13" "Thinking on reasoning+answer" "reasoning='${#reasoning}' answer='${#ans}' (expected both, and no garbage)"
+            warn "TC-E13: missing or garbage reasoning_content or answer"
             # Preserve the raw response for post-mortem analysis.
             echo "$resp" > "$RESULTS_DIR/tc-e13.response.json" 2>/dev/null || true
         fi
@@ -997,7 +997,7 @@ else
         think_budget_ms=$(timer_end "think_budget")
         ans=$(echo "$resp" | jq -r '.choices[0].message.content // ""' 2>/dev/null)
         err=$(echo "$resp" | jq -r '.error.message // ""' 2>/dev/null)
-        if [[ -n "${ans// }" ]]; then
+        if [[ -n "${ans// }" ]] && ! e2e_is_garbage "$ans"; then
             printf "  ${GREEN}✓${NC} answered (%s chars)  ${DIM}%sms${NC}\n" "${#ans}" "$think_budget_ms"
             record_pass "TC-E15" "Thinking budget answer" "${think_budget_ms}ms a=${#ans}"
         elif [[ -n "${err// }" ]]; then

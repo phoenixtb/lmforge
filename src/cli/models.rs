@@ -8,6 +8,7 @@ use crate::model::index::{
     CAPS_DETECTOR_VERSION, ModelEntry, ModelIndex, detect_capabilities, dir_size,
 };
 use crate::model::resolver::{catalog_entry_of_folder, quantization_folder, quantization_of_file};
+use crate::model::weights::GgufWeights;
 
 use super::ModelsAction;
 
@@ -274,8 +275,13 @@ pub(crate) fn scan(
         found_dirs.insert(dir_name.clone());
 
         let mut prior = existing.get(&dir_name);
-        let weights = crate::engine::adapters::llamacpp::find_gguf_file(&path);
-        let file = weights.as_ref().and_then(|p| p.file_name()?.to_str());
+        if prior.is_none() && !holds_weights(&path) {
+            continue; // `lost+found`, an emptied folder, something of another program
+        }
+        let weights = GgufWeights::find(&path);
+        let file = weights
+            .as_ref()
+            .and_then(|w| w.entry_file().file_name()?.to_str());
         // New, or named by an earlier scan after its folder, or after the one
         // that it was separated from.
         let unnamed = prior.is_none_or(|e| {
@@ -475,26 +481,47 @@ fn capabilities_eq(
         && a.stop_tokens == b.stop_tokens
 }
 
+/// Whether a folder holds model weights in a format that some engine loads.
+fn holds_weights(dir: &std::path::Path) -> bool {
+    GgufWeights::find(dir).is_some()
+        || std::fs::read_dir(dir).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.ends_with(".safetensors") || name.ends_with(".bin") || name.ends_with(".npz")
+            })
+        })
+}
+
+/// An empty index beside a filled models folder: LMForge was installed again,
+/// or the folder is shared with another machine. Without this, every request
+/// fails until someone runs `lmforge models scan`.
+pub(crate) fn scan_if_index_is_empty(config: &LmForgeConfig) -> Result<usize> {
+    let (data_dir, models_dir) = (config.data_dir(), config.models_dir());
+    if !ModelIndex::load(&data_dir, &models_dir)?.list().is_empty() {
+        return Ok(0);
+    }
+    let folders = std::fs::read_dir(&models_dir)?.flatten();
+    if !folders
+        .map(|entry| entry.path())
+        .any(|dir| holds_weights(&dir))
+    {
+        return Ok(0);
+    }
+    scan(&data_dir, &models_dir, Some(&config.catalogs_dir()), false)?;
+    Ok(ModelIndex::load(&data_dir, &models_dir)?.list().len())
+}
+
 /// Best-effort model format inference from the files in a directory. Used for
 /// directories that aren't already in the index (e.g. a freshly mounted shared
 /// volume). GGUF is unambiguous; everything else defaults to `safetensors`.
 fn infer_format(dir: &std::path::Path) -> String {
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.extension().and_then(|x| x.to_str()) == Some("gguf") {
-                let is_mmproj = p
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|n| n.starts_with("mmproj-"))
-                    .unwrap_or(false);
-                if !is_mmproj {
-                    return "gguf".to_string();
-                }
-            }
-        }
-    }
-    "safetensors".to_string()
+    let format = if GgufWeights::find(dir).is_some() {
+        "gguf"
+    } else {
+        "safetensors"
+    };
+    format.to_string()
 }
 
 fn fmt_size(bytes: u64) -> String {
@@ -599,6 +626,26 @@ mod tests {
         }
         idx.save(dir, &config.models_dir()).unwrap();
         (config, listener)
+    }
+
+    #[tokio::test]
+    async fn an_empty_index_is_filled_at_start_and_other_folders_are_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, _port) = mixed_folder(dir.path()).await;
+        let index = |config: &LmForgeConfig| {
+            ModelIndex::load(&config.data_dir(), &config.models_dir()).unwrap()
+        };
+        let installed = index(&config).list().len();
+        assert_eq!(scan_if_index_is_empty(&config).unwrap(), 0, "not empty");
+        assert_eq!(index(&config).list().len(), installed);
+
+        ModelIndex::default()
+            .save(&config.data_dir(), &config.models_dir())
+            .unwrap();
+        std::fs::create_dir(config.models_dir().join("lost+found")).unwrap();
+        assert!(scan_if_index_is_empty(&config).unwrap() > 0);
+        let ids: Vec<String> = index(&config).list().iter().map(|m| m.id.clone()).collect();
+        assert!(!ids.contains(&"lost+found".to_string()), "{ids:?}");
     }
 
     fn folders_of_models(config: &LmForgeConfig) -> Vec<(String, String)> {

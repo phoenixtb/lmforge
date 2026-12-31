@@ -4,6 +4,7 @@ use tracing::{info, warn};
 
 use crate::config::LmForgeConfig;
 use crate::engine;
+use crate::engine::keepalive::{self, KeepAlive};
 
 /// All knobs for `lmforge start`. Grouped into a struct so we don't have to
 /// thread eight positional arguments through `dispatch` → `start::run` →
@@ -87,6 +88,13 @@ pub async fn run(
     }
 
     let limits = config.resources.memory_limits()?;
+    let keep_alive = KeepAlive::parse(&config.orchestrator.keep_alive).unwrap_or_else(|| {
+        warn!(
+            value = %config.orchestrator.keep_alive,
+            "orchestrator.keep_alive is not a duration such as \"5m\"; using 5 minutes"
+        );
+        keepalive::DEFAULT
+    });
     for note in crate::config::ignored_settings(config, std::env::current_dir().ok().as_deref()) {
         warn!("{note}");
         println!("⚠ {note}");
@@ -118,6 +126,16 @@ pub async fn run(
                 warn!(error = %e, "Failed to clear pending-migration.json after drain");
             }
         }
+    }
+
+    // Models without an index: installed again, or a folder shared with another machine.
+    match crate::cli::models::scan_if_index_is_empty(config) {
+        Ok(0) => {}
+        Ok(found) => info!(
+            found,
+            "The model index was empty; indexed the models folder"
+        ),
+        Err(e) => warn!(error = %e, "Could not index the models folder (continuing startup)"),
     }
 
     // 1b. Self-healing capability re-detection. Capabilities are persisted in
@@ -242,7 +260,7 @@ pub async fn run(
         engine_port,
         data_dir.clone(),
         models_dir.clone(),
-        config.orchestrator.keep_alive.clone(),
+        keep_alive,
         config.orchestrator.max_loaded_models,
         limits,
         status_tx.clone(),

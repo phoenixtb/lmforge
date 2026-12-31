@@ -19,7 +19,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
-use crate::model::gguf_inspect::{RerankHeadInfo, largest_gguf_in_dir, read_rerank_head};
+use crate::model::gguf_inspect::{RerankHeadInfo, read_rerank_head};
+use crate::model::weights::GgufWeights;
 
 /// llama.cpp `LLAMA_POOLING_TYPE_RANK`.
 const POOLING_TYPE_RANK: u64 = 4;
@@ -158,8 +159,9 @@ pub struct GgufRerankProfile {
 /// Header reads are cached per file (keyed by size + mtime), so calling this
 /// on every `/v1/rerank` request costs one `stat` after the first.
 pub fn check_model_dir(model_dir: &Path) -> Result<GgufRerankProfile, HeadDefect> {
-    let gguf = largest_gguf_in_dir(model_dir).ok_or(HeadDefect::Unreadable)?;
-    let info = cached_head(&gguf).ok_or(HeadDefect::Unreadable)?;
+    let weights = GgufWeights::find(model_dir).ok_or(HeadDefect::Unreadable)?;
+    let gguf = weights.entry_file();
+    let info = cached_head(gguf).ok_or(HeadDefect::Unreadable)?;
     let score_kind = check_gguf_head(&info)?;
     Ok(GgufRerankProfile {
         score_kind,
@@ -172,7 +174,7 @@ pub fn check_model_dir(model_dir: &Path) -> Result<GgufRerankProfile, HeadDefect
 /// [`check_model_dir`]). The llama.cpp adapter sizes embed / rerank loads
 /// from them.
 pub fn model_gguf_facts(model_dir: &Path) -> Option<RerankHeadInfo> {
-    cached_head(&largest_gguf_in_dir(model_dir)?)
+    cached_head(GgufWeights::find(model_dir)?.entry_file())
 }
 
 /// Remediation for a defective reranker install, shared by every surface

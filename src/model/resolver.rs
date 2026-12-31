@@ -1,6 +1,8 @@
 use anyhow::{Context, Result};
 use tracing::{debug, info};
 
+use super::weights::is_mmproj_sidecar;
+
 /// Resolved model target — what to download and where
 #[derive(Debug, Clone)]
 pub struct ResolvedModel {
@@ -321,12 +323,24 @@ fn requested_patterns(quant_hint: Option<&str>) -> &'static [&'static str] {
         .unwrap_or(DEFAULT_GGUF_PATTERNS)
 }
 
-/// The files whose names contain the first of `patterns` that any contains.
+/// The files of the first quantization in `patterns` that `weights` has. Names
+/// that only contain it come second: `Q6_K` is not `Q6_K_L`, but will do when a
+/// repo has nothing closer.
 fn first_matching(weights: &[String], patterns: &[&str]) -> Vec<String> {
     let matching = |pattern: &&str| -> Vec<String> {
         let pattern = pattern.to_uppercase();
-        let fits = |file: &&String| file.to_uppercase().contains(&pattern);
-        weights.iter().filter(fits).cloned().collect()
+        let exact = |file: &&String| quantization_of_file(file).as_ref() == Some(&pattern);
+        let similar = |file: &&String| gguf_basename(file).to_uppercase().contains(&pattern);
+        let files: Vec<String> = weights.iter().filter(exact).cloned().collect();
+        if !files.is_empty() {
+            return files;
+        }
+        let first = weights
+            .iter()
+            .find(similar)
+            .and_then(|f| quantization_of_file(f));
+        let same = |file: &&String| similar(file) && quantization_of_file(file) == first;
+        weights.iter().filter(same).cloned().collect()
     };
     let mut found = patterns.iter().map(matching);
     found.find(|files| !files.is_empty()).unwrap_or_default()
@@ -449,7 +463,8 @@ fn gguf_patterns_for_quant(quant: &str) -> &'static [&'static str] {
         "5bit" | "q5" => &["UD-Q5_K_XL", "Q5_K_M", "Q5_K_S", "Q5_K"],
         "6bit" | "q6" => &["UD-Q6_K_XL", "Q6_K"],
         "8bit" | "q8" => &["UD-Q8_K_XL", "Q8_0"],
-        "f16" | "bf16" => &["F16", "FP16", "BF16", "f16", "bf16", "fp16"],
+        "f16" | "fp16" => &["F16", "FP16", "BF16"],
+        "bf16" => &["BF16", "F16", "FP16"],
         _ => &[],
     }
 }
@@ -460,11 +475,6 @@ const DEFAULT_GGUF_PATTERNS: &[&str] = &["Q4_K_S", "Q4_K_M"];
 /// Basename of a HF sibling path (`org/repo/file.gguf` → `file.gguf`).
 fn gguf_basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
-}
-
-/// Multimodal projector sidecar shipped alongside VLM weights.
-pub(crate) fn is_mmproj_sidecar(filename: &str) -> bool {
-    gguf_basename(filename).starts_with("mmproj-")
 }
 
 /// Heuristic: this pull target is a vision-language model.
@@ -849,6 +859,27 @@ mod tests {
     fn test_select_gguf_f16_picks_f16() {
         let files = select_gguf_files(&gguf_repo_files(), Some("f16"));
         assert_eq!(files, vec!["Qwen3-Embedding-0.6B-F16.gguf"]);
+    }
+
+    #[test]
+    fn a_quantization_is_not_mixed_with_one_whose_name_contains_it() {
+        let select = |files: &[&str], hint| {
+            let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
+            select_gguf_files(&files, Some(hint))
+        };
+        let nomic = ["nomic.bf16.gguf", "nomic.f16.gguf"];
+        assert_eq!(select(&nomic, "f16"), ["nomic.f16.gguf"]);
+        assert_eq!(select(&nomic, "bf16"), ["nomic.bf16.gguf"]);
+        assert_eq!(select(&nomic[..1], "f16"), ["nomic.bf16.gguf"]);
+
+        let llama = [
+            "L-Q6_K_L/L-Q6_K_L-00001-of-00002.gguf",
+            "L-Q6_K_L/L-Q6_K_L-00002-of-00002.gguf",
+            "L-Q6_K/L-Q6_K-00001-of-00002.gguf",
+            "L-Q6_K/L-Q6_K-00002-of-00002.gguf",
+        ];
+        assert_eq!(select(&llama, "6bit"), llama[2..]);
+        assert_eq!(select(&llama[..2], "6bit"), llama[..2]);
     }
 
     #[test]

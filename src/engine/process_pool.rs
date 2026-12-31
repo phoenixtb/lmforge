@@ -6,7 +6,7 @@ use tokio::sync::RwLock;
 use tracing::{info, warn};
 
 use crate::engine::adapter::{ActiveEngine, EngineAdapter, EngineAdapterInstance, ModelRole};
-use crate::engine::keepalive;
+use crate::engine::keepalive::{self, KeepAlive};
 use crate::engine::manager::{
     EngineState, EngineStatus, LoadErrorSeverity, ModelHandle, ModelLoadError, ModelSlot,
 };
@@ -21,7 +21,7 @@ pub struct ActiveSlot {
     pub engine: ActiveEngine,
     pub port: u16,
     pub last_accessed: u64,
-    pub keep_alive_secs: u64,
+    pub keep_alive: KeepAlive,
     /// Byte-size of the model weights — used for VRAM budgeting and the
     /// calibration cache. Sourced from the model index at load time.
     pub size_bytes: u64,
@@ -81,7 +81,7 @@ pub struct ProcessPoolResidency {
     pub(crate) logs_dir: PathBuf,
     pub(crate) state: Arc<RwLock<EngineState>>,
     pub(crate) active_slots: std::collections::HashMap<String, ActiveSlot>,
-    pub(crate) global_keep_alive: String,
+    pub(crate) global_keep_alive: KeepAlive,
     pub(crate) max_loaded_models: u32,
     pub(crate) limits: MemoryLimits,
     pub(crate) calibration: crate::engine::calibration::CalibrationStore,
@@ -96,7 +96,7 @@ impl ProcessPoolResidency {
         base_engine_port: u16,
         data_dir: PathBuf,
         models_dir: PathBuf,
-        global_keep_alive: String,
+        global_keep_alive: KeepAlive,
         max_loaded_models: u32,
         limits: MemoryLimits,
         status_tx: tokio::sync::broadcast::Sender<EngineState>,
@@ -662,16 +662,12 @@ impl ProcessPoolResidency {
     async fn ensure_model_inner(
         &mut self,
         model_id: &str,
-        keep_alive_override: &Option<String>,
+        keep_alive_override: Option<KeepAlive>,
         for_request: bool,
     ) -> Result<ModelHandle> {
         let now = keepalive::now_secs();
 
-        let keep_alive_secs = if let Some(ov) = keep_alive_override {
-            keepalive::parse_keepalive(ov)
-        } else {
-            keepalive::parse_keepalive(&self.global_keep_alive)
-        };
+        let keep_alive = keep_alive_override.unwrap_or(self.global_keep_alive);
 
         info!(model_id, "Model requested — checking active slots");
 
@@ -707,7 +703,7 @@ impl ProcessPoolResidency {
                 );
             }
             slot.last_accessed = now;
-            slot.keep_alive_secs = keep_alive_secs;
+            slot.keep_alive = keep_alive;
             if for_request {
                 slot.inflight.fetch_add(1, Ordering::Relaxed);
             }
@@ -740,6 +736,7 @@ impl ProcessPoolResidency {
         let model_dir = PathBuf::from(entry_path);
 
         let profile = crate::hardware::state::identity(&self.data_dir);
+        crate::hardware::vram::wait_for_driver_after_boot(&profile).await;
         let free_before = self.memory_free_gb(&profile);
         let mut plan = self.adapter.plan_load(
             model_id,
@@ -1026,7 +1023,7 @@ impl ProcessPoolResidency {
                 engine,
                 port,
                 last_accessed: keepalive::now_secs(),
-                keep_alive_secs,
+                keep_alive,
                 size_bytes,
                 gpu_gb: (footprint_gb - ram_gb).max(measured_gb),
                 ram_gb,
@@ -1081,7 +1078,7 @@ impl Residency for ProcessPoolResidency {
     async fn ensure_model(
         &mut self,
         model_id: &str,
-        keep_alive_override: &Option<String>,
+        keep_alive_override: Option<KeepAlive>,
         for_request: bool,
     ) -> Result<ModelHandle> {
         self.ensure_model_inner(model_id, keep_alive_override, for_request)
@@ -1145,8 +1142,9 @@ impl Residency for ProcessPoolResidency {
         let now = keepalive::now_secs();
         let mut to_evict = Vec::new();
         for (id, slot) in self.active_slots.iter() {
-            if slot.keep_alive_secs > 0
-                && (now.saturating_sub(slot.last_accessed) > slot.keep_alive_secs)
+            if slot
+                .keep_alive
+                .has_expired(now.saturating_sub(slot.last_accessed))
                 && self.config.id != "omlx"
                 && slot.inflight.load(Ordering::Relaxed) == 0
             {
@@ -1297,7 +1295,7 @@ mod tests {
 
     fn test_slot(
         child: tokio::process::Child,
-        keep_alive_secs: u64,
+        keep_alive: KeepAlive,
         last_accessed: u64,
     ) -> ActiveSlot {
         ActiveSlot {
@@ -1310,7 +1308,7 @@ mod tests {
             },
             port: 55123,
             last_accessed,
-            keep_alive_secs,
+            keep_alive,
             size_bytes: 0,
             gpu_gb: 0.0,
             ram_gb: 0.0,
@@ -1337,7 +1335,7 @@ mod tests {
             50000,
             tmp.path().to_path_buf(),
             tmp.path().join("models"),
-            "5m".to_string(),
+            keepalive::DEFAULT,
             4,
             MemoryLimits::default(),
             status_tx,
@@ -1361,7 +1359,7 @@ mod tests {
         use crate::hardware::probe::GpuVendor;
         let (mut pool, _tmp) = test_pool();
         // Partly offloaded: 6 GB on the GPU, 2 GB in system memory.
-        let mut slot = test_slot(spawn_exited_child().await, 0, 0);
+        let mut slot = test_slot(spawn_exited_child().await, KeepAlive::Forever, 0);
         (slot.gpu_gb, slot.ram_gb) = (6.0, 2.0);
         pool.active_slots.insert("m".to_string(), slot);
         let discrete = profile(GpuVendor::Nvidia, false);
@@ -1455,7 +1453,7 @@ mod tests {
             gpu_gb: Some(0.02),
             system_gb: Some(0.02),
         };
-        let mut slot = test_slot(spawn_exited_child().await, 0, 0);
+        let mut slot = test_slot(spawn_exited_child().await, KeepAlive::Forever, 0);
         (slot.gpu_gb, slot.ram_gb) = (0.015, 0.015);
         pool.active_slots.insert("m".to_string(), slot);
 
@@ -1630,11 +1628,15 @@ mod tests {
 
         let (mut pool, _tmp) = test_pool();
 
-        // last_accessed far enough in the past that keep_alive_secs=1 has
+        // last_accessed far enough in the past that a keep_alive of 1 s has
         // elapsed; the process itself is alive (not crash-reaped) so only
         // the TTL path removes it.
         let now = keepalive::now_secs();
-        let slot = test_slot(spawn_exited_child().await, 1, now.saturating_sub(3600));
+        let slot = test_slot(
+            spawn_exited_child().await,
+            KeepAlive::Seconds(1),
+            now.saturating_sub(3600),
+        );
         pool.active_slots.insert("test-model".to_string(), slot);
         pool.sync_active_models_gauge(); // seed the gauge at 1, like a real load would
 
@@ -1664,10 +1666,9 @@ mod tests {
 
         let (mut pool, _tmp) = test_pool();
 
-        // keep_alive_secs=0 (disabled) + recent last_accessed so the TTL
-        // sweep never fires — isolates the crash-reap path.
+        // Kept forever, so the TTL sweep never fires: only the crash reap does.
         let now = keepalive::now_secs();
-        let slot = test_slot(spawn_exited_child().await, 0, now);
+        let slot = test_slot(spawn_exited_child().await, KeepAlive::Forever, now);
         pool.active_slots.insert("test-model".to_string(), slot);
         pool.sync_active_models_gauge();
 

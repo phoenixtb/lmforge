@@ -4,6 +4,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 use crate::engine::adapter::EngineAdapterInstance;
+use crate::engine::keepalive::KeepAlive;
 use crate::engine::process_pool::ProcessPoolResidency;
 use crate::engine::registry::EngineConfig;
 use crate::engine::residency::{Residency, ResidencyKind};
@@ -223,7 +224,7 @@ pub struct ModelHandle {
 pub enum ManagerCommand {
     EnsureModel {
         model_id: String,
-        keep_alive_override: Option<String>,
+        keep_alive_override: Option<KeepAlive>,
         /// `true` when the caller is about to serve a request through this model
         /// (inference endpoints): the orchestrator bumps the slot's in-flight
         /// count before replying so the model is protected from eviction in the
@@ -259,7 +260,7 @@ impl ResidencyInstance {
     async fn ensure_model(
         &mut self,
         model_id: &str,
-        keep_alive_override: &Option<String>,
+        keep_alive_override: Option<KeepAlive>,
         for_request: bool,
     ) -> Result<ModelHandle> {
         match self {
@@ -332,7 +333,7 @@ impl EngineManager {
         base_engine_port: u16,
         data_dir: PathBuf,
         models_dir: PathBuf,
-        global_keep_alive: String,
+        global_keep_alive: KeepAlive,
         max_loaded_models: u32,
         limits: crate::hardware::vram::MemoryLimits,
         status_tx: tokio::sync::broadcast::Sender<EngineState>,
@@ -372,7 +373,7 @@ impl EngineManager {
                 data_dir,
                 base_engine_port,
                 executable,
-                &global_keep_alive,
+                global_keep_alive,
                 status_tx,
             ))
         } else {
@@ -426,7 +427,7 @@ impl EngineManager {
                 cmd = cmd_rx.recv() => {
                     match cmd {
                         Some(ManagerCommand::EnsureModel { model_id, keep_alive_override, for_request, reply }) => {
-                            let res = self.residency.ensure_model(&model_id, &keep_alive_override, for_request).await;
+                            let res = self.residency.ensure_model(&model_id, keep_alive_override, for_request).await;
                             let _ = reply.send(res);
                         }
                         Some(ManagerCommand::UnloadModel(model_id)) => {
