@@ -168,7 +168,6 @@ fn build_router(data_dir: PathBuf, engine_id: &str, engine_port: u16) -> axum::R
     let state = AppState {
         engine_state,
         engine_config,
-        residency_kind: lmforge::engine::ResidencyKind::ProcessPool,
         adapter: Arc::new(lmforge::engine::adapter::EngineAdapterInstance::Omlx(
             lmforge::engine::adapters::omlx::OmlxAdapter::default(),
         )),

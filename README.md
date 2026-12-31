@@ -581,8 +581,7 @@ Multi-engine routing is on the roadmap.
   on hostile networks to shrink DoS surface.
 - `keep_alive` (default `5m`) determines TTL after which idle models unload
   from VRAM. A request can set its own: `"1h"`, `"1h30m"` or seconds, `0` to
-  unload right after the answer, `-1` to keep the model loaded. On macOS (oMLX)
-  only the configured value counts.
+  unload right after the answer, `-1` to keep the model loaded.
 
 ### Cold-load latency & warming models from your app
 

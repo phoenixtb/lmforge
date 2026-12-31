@@ -302,11 +302,8 @@ async fn install_llamacpp_variant(
 /// Block scripted-mode installs of experimental engines unless `--yes-experimental`
 /// or `LMFORGE_YES_EXPERIMENTAL=1` is set. Same posture as `start::run`.
 fn confirm_experimental(engine: &EngineConfig) -> Result<()> {
-    if std::env::var("LMFORGE_YES_EXPERIMENTAL")
-        .ok()
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes"))
-        .unwrap_or(false)
-    {
+    let answer = std::env::var("LMFORGE_YES_EXPERIMENTAL").ok();
+    if is_yes(answer.as_deref()) {
         info!(engine = %engine.id, "LMFORGE_YES_EXPERIMENTAL set — skipping confirm prompt");
         return Ok(());
     }
@@ -337,6 +334,13 @@ fn confirm_experimental(engine: &EngineConfig) -> Result<()> {
     } else {
         bail!("Aborted by user")
     }
+}
+
+/// Whether the value of `LMFORGE_YES_EXPERIMENTAL` agrees.
+pub(crate) fn is_yes(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes")
+    })
 }
 
 /// Engine-specific soft caveats. These are advisory — they don't gate the
@@ -977,17 +981,15 @@ mod tests {
         print_soft_caveats(vllm, &profile);
     }
 
+    /// The variable itself is not set here: tests share one environment.
     #[test]
-    fn confirm_experimental_env_override_skips_prompt() {
-        // SAFETY: process-global env mutation; isolated by the deterministic
-        // var name. No need for the shared ENV_LOCK because this var is only
-        // read inside `confirm_experimental` itself.
-        unsafe { std::env::set_var("LMFORGE_YES_EXPERIMENTAL", "1") };
-        let registry = EngineRegistry::load(None).unwrap();
-        let sglang = registry.get("sglang").unwrap();
-        let result = confirm_experimental(sglang);
-        unsafe { std::env::remove_var("LMFORGE_YES_EXPERIMENTAL") };
-        assert!(result.is_ok(), "env override must bypass prompt");
+    fn only_a_clear_yes_skips_the_question() {
+        for yes in ["1", "true", "TRUE", "yes"] {
+            assert!(is_yes(Some(yes)), "{yes}");
+        }
+        for no in [None, Some(""), Some("0"), Some("no")] {
+            assert!(!is_yes(no), "{no:?}");
+        }
     }
 
     // Reference the unused profile constructors so the file documents the

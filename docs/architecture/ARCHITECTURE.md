@@ -266,8 +266,8 @@ stateDiagram-v2
 - **Two residency strategies** (ADR-006). `ResidencyKind` is a first-class seam:
   - **`SharedServer` (oMLX default):** one lazily-started `omlx serve --model-dir <parent>`
     on `base_engine_port`. All models are served through the same port; the `model`
-    field routes to the right weights. oMLX owns LRU/TTL/eviction natively.
-    LMForge does NOT evict oMLX slots (keepalive tracker is exempt for `engine_id="omlx"`).
+    field routes to the right weights. oMLX evicts under memory pressure; LMForge asks it to
+    unload a model on request and when its `keep_alive` is over.
     Pull → discovery requires a server restart (oMLX scans `--model-dir` once at
     startup); `ensure_model` detects newly-pulled models and restarts automatically.
     Set `LMFORGE_OMLX_SHARED=0` to revert to `ProcessPool` for debugging.

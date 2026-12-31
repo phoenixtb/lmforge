@@ -21,19 +21,19 @@ updates this file in the same commit. The lockfiles are authoritative for everyt
 
 | Library | Requirement | Resolved | Role |
 |---|---|---|---|
-| tokio | 1.50 | 1.50.0 | async runtime |
+| tokio | 1.50 | 1.54.2 | async runtime |
 | axum | 0.8 | 0.8.8 | HTTP server |
 | tower / tower-http | 0.5 / 0.6 | 0.5.3 / 0.6.8 | middleware (CORS, static `/ui`) |
 | reqwest | 0.13 | 0.13.2 | outbound HTTP (downloads, engine proxy) |
-| serde / serde_json | 1.0 / 1.0 | 1.0.228 / 1.0.149 | serialisation |
+| serde / serde_json | 1.0 / 1.0 | 1.0.228 / 1.0.158 | serialisation |
 | toml | 1.1 | 1.1.0 | `config.toml`, `engines.toml` |
-| tokio-rustls | 0.26 | 0.26.4 | https listener (rustls 0.23.37 with aws-lc-rs) |
+| tokio-rustls | 0.26 | 0.26.4 | https listener (rustls 0.23.49 with aws-lc-rs) |
 | mdns-sd (also in `src-tauri`) | 0.23 | 0.23.1 | announces and finds engines on the network |
 | rcgen | 0.14 | 0.14.12 | makes the certificate for https |
 | toml_edit | 0.25 | 0.25.8 | changes settings in `config.toml` and keeps its comments |
 | clap | 4.6 | 4.6.0 | CLI |
 | tracing / tracing-subscriber | 0.1 / 0.3 | 0.1.43 / 0.3.23 | structured logs |
-| metrics / metrics-exporter-prometheus | 0.24 / 0.18 | 0.24.5 / 0.18.3 | `/metrics` |
+| metrics / metrics-exporter-prometheus | 0.24 / 0.18 | 0.24.6 / 0.18.3 | `/metrics` |
 | sysinfo | 0.38 | 0.38.4 | hardware probe |
 | nix | 0.30 | 0.30.1 | Unix signals and process control |
 | ipnetwork | 0.20 | 0.20.0 | `trusted_networks` CIDRs |
@@ -58,7 +58,7 @@ updates this file in the same commit. The lockfiles are authoritative for everyt
 | tauri (crate) | 2 | 2.10.3 | desktop shell (`tauri-build` 2.5.6) |
 | tauri plugins | 2 | dialog 2.7.0, opener 2.5.3, os 2.3.2 | crate and JS package versions match |
 | reqwest (in `src-tauri`) | 0.12 | 0.12.28 | every request of the desktop app to the daemon; TLS trusts the certificates of the operating system |
-| rustls (in `src-tauri`) | 0.23 | 0.23.37 | accepts a certificate by its fingerprint; must be the version reqwest uses |
+| rustls (in `src-tauri`) | 0.23 | 0.23.49 | accepts a certificate by its fingerprint, with aws-lc-rs; must be the version reqwest uses |
 | keyring (in `src-tauri`) | 4.2 | 4.2.0 | keys of daemons in Keychain, Windows Credential Manager or a Secret Service |
 
 ## Engines

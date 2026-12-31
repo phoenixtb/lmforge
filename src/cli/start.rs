@@ -282,7 +282,6 @@ pub async fn run(
     let state = manager.state();
     let shutdown_state = state.clone();
     let shutdown_tx = cmd_tx.clone();
-    let residency_kind = manager.residency_kind();
     let pull_in_flight = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     println!("\n✓ LMForge Orchestrator ready");
     println!(
@@ -306,7 +305,6 @@ pub async fn run(
     let app_state = crate::server::AppState {
         engine_state: state,
         engine_config: engine_config.clone(),
-        residency_kind,
         adapter: shared_adapter,
         data_dir: data_dir.clone(),
         models_dir: models_dir.clone(),
@@ -972,8 +970,7 @@ fn confirm_experimental_engine(cfg: &engine::EngineConfig, yes_flag: bool) -> an
     );
 
     if yes_flag
-        || std::env::var("LMFORGE_YES_EXPERIMENTAL")
-            .is_ok_and(|v| matches!(v.as_str(), "1" | "true" | "yes"))
+        || crate::cli::engine::is_yes(std::env::var("LMFORGE_YES_EXPERIMENTAL").ok().as_deref())
     {
         warn!(engine_id = %cfg.id, "Experimental engine forced via flag/env");
         eprintln!("{banner}");
@@ -1194,17 +1191,5 @@ mod tests {
     fn confirm_allows_experimental_with_yes_flag() {
         let cfg = experimental_cfg();
         assert!(confirm_experimental_engine(&cfg, true).is_ok());
-    }
-
-    #[test]
-    fn confirm_allows_experimental_with_env() {
-        // The function reads LMFORGE_YES_EXPERIMENTAL — we set it, run, unset.
-        // SAFETY: process-global env access is sound on single-threaded test
-        // exec and our test runner doesn't fork between tests.
-        unsafe { std::env::set_var("LMFORGE_YES_EXPERIMENTAL", "1") };
-        let cfg = experimental_cfg();
-        let result = confirm_experimental_engine(&cfg, false);
-        unsafe { std::env::remove_var("LMFORGE_YES_EXPERIMENTAL") };
-        assert!(result.is_ok());
     }
 }

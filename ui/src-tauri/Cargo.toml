@@ -23,11 +23,11 @@ tokio = { version = "1", features = ["full"] }
 # TLS trusts what the operating system trusts, so an engine behind a company's own certificate works.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json"] }
 # For the certificate an engine made itself (`certificate.rs`): the rustls that reqwest uses.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 sha2 = "0.10"
 keyring = "4.2"
 mdns-sd = "0.23"
 
 [dev-dependencies]
-rcgen = { version = "0.14", default-features = false, features = ["ring"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }

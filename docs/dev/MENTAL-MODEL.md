@@ -641,6 +641,9 @@ finds it there.
 | After an upgrade the browser shows the new dashboard | `an_unchanged_file_is_not_sent_again` (every page is checked by `ETag`; only files with a hash in their name are kept) |
 | `lmforge stop` lasts although a service is installed, and `lmforge start` works after it, on Windows in a pipe as well | steps "stop lasts" and "start again" in `scripts/util/e2e-core.{sh,ps1}` |
 | Another program on the port is not taken for the daemon | `only_an_lmforge_daemon_counts_as_an_answer` (`src/cli/service.rs`) |
+| Unloading frees a model in oMLX too, and `keep_alive` counts per request there | `unloading_a_model_frees_it_in_omlx_under_its_own_name`, `idle_models_go_by_the_keep_alive_of_their_last_request_and_busy_ones_stay` (`src/engine/shared_server.rs`) |
+| A model that the engine silently serves from the CPU is reported | `a_model_the_engine_serves_from_the_cpu_is_noticed_for_this_start_only` (`src/engine/process_pool.rs`) |
+| No dependency has a known vulnerability | CI job "Known vulnerabilities" (`cargo audit`, `npm audit` for what ships) |
 | Models are not deleted while their engine runs | `models_stay_when_their_engine_does_not_stop` (`tests/storage_apply.rs`) |
 | An error shows what the engine wrote in this start, not in an earlier one | `the_stderr_tail_leaves_out_earlier_starts` (`src/logging/rotation.rs`) |
 | The container does not run as root, and a volume of an older image can be handed over | `scripts/util/test-docker-image.sh` |
@@ -705,7 +708,8 @@ finds it there.
 | An action of the desktop app works after installing it and fails later | the installer opens the app from a shell with a full `PATH`; the Dock, Finder and desktop menus do not (macOS gives `/usr/bin:/bin:/usr/sbin:/sbin`), so `lmforge` and Homebrew's oMLX are not found | start programs through `lmforge_command` (`ui/src-tauri/src/lib.rs`), which adds the install folders; test by opening the app from Finder or a menu |
 | Two quantizations of one GGUF repo answer the same | up to v0.3.0 they were pulled into one folder, and the largest file in it is loaded (§5) | `lmforge models unload`, then `lmforge models scan`; `start` and `doctor` name the folders |
 | A vision model answers text, but every image request is a 500 "failed to process speculative batch" | up to v0.3.0 it got a draft model when `qwen3:0.6b:4bit` was installed; a draft model has no vision projector and cannot decode the image | upgrade; on v0.3.0 set `mode = "off"` under `[speculative]` or remove the small model |
-| After a reboot a model is several times slower and uses no GPU memory | the service got a request before the NVIDIA driver had loaded; llama.cpp then runs on the CPU without an error (`no usable GPU found` in the engine's log) and stays there. Up to v0.3.2 | `lmforge models unload`; later versions wait (`wait_for_driver_after_boot` in `src/hardware/vram.rs`) |
+| After a reboot a model is several times slower and uses no GPU memory | the service got a request before the NVIDIA driver had loaded; llama.cpp then runs on the CPU without an error (`no usable GPU found` in the engine's log) and stays there. Up to v0.3.2 | `lmforge models unload`; later versions wait (`wait_for_driver_after_boot` in `src/hardware/vram.rs`) and report a model on the CPU in `last_errors` |
+| CI fails in "Known vulnerabilities" with no change to the dependencies | a new advisory was published for a version in a lockfile | `cargo update -p <crate>` for the named crate only: a full `cargo update` moves Tauri, whose crate and JS versions must match |
 | A model answers nonsense, such as `GGGG…` | possibly a damaged weights file: up to v0.3.0 downloads were checked by size only, because the checksum header is on the redirect and the HTTP client had followed it | compare the file's sha256 with the one on its Hugging Face page. Different: `lmforge models remove <id>`, then `lmforge pull <id>`. The same: load the model again, and keep the engine log |
 | A name that stood for a shared folder (`qwen3-0.6b-gguf`) is unknown after a scan | the folder is gone; each quantization has its own | use the shortcut or the name of the new folder |
 | A test writes to the developer's real `~/.lmforge` | code that builds an `LmForgeConfig` without `config_path` falls back to the default file, so `save()` lands there | point `LMFORGE_CONFIG` and `LMFORGE_DATA_DIR` at a temp dir in every test binary that can reach `save()`, as `tests/access_control.rs` and `tests/storage_apply.rs` do |
@@ -719,6 +723,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-31 | PR-23 | Unloading and per-request `keep_alive` work with oMLX; a model that runs on the CPU although there is a GPU is reported; dependencies without known vulnerabilities, checked in CI |
 | 2026-12-31 | PR-22 | The desktop app finds engines with https on the same network; `[tls] announce = false` turns the announcement off |
 | 2026-12-31 | PR-21 | https on a second port (`[tls]`), with the user's certificate or one LMForge makes; `lmforge tls` shows its fingerprint, and the desktop app trusts it after a comparison |
 | 2026-12-31 | PR-20a | `service stop` and `restart` take seconds also while the dashboard or the app is open |
