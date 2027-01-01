@@ -665,7 +665,7 @@ DocIntel-relevant changes since the previous release:
 | Logging | Per-model engine logs `engine-<sanitized_id>.{stdout,stderr}.log` with size-based rotation (env-tunable). `lmforge clean --logs --max-mb N`. |
 | Warming | Consumers warm via `POST /lf/model/switch` on startup. Operators can set `[orchestrator] auto_load = [...]` for shared multi-tenant deployments (serial, logged). |
 | Ollama | `/api/chat` streaming now emits proper NDJSON with `done`/`done_reason`/`total_duration`/`thinking` fields (was leaking raw OpenAI SSE before). |
-| Downloads | sha256 verification against HuggingFace `X-Linked-Etag` for LFS files; corrupt downloads auto-deleted. |
+| Downloads | A dropped connection is continued where it stopped; `lmforge pull` again does the same after it gave up. sha256 verification against HuggingFace `X-Linked-Etag` for LFS files; corrupt downloads auto-deleted. |
 | Container | CPU/llama.cpp `Dockerfile` (amd64) ships from this repo; CI builds and runs it. |
 
 ---

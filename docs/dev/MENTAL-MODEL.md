@@ -90,7 +90,7 @@ flowchart LR
 | Clients → daemon | HTTP/JSON on `127.0.0.1:11430` by default; `[tls]` adds `https` on 11443 for other machines, `bind_address` widens the plain port | one stable API regardless of engine; who may call what: §3 Security |
 | Daemon → engines | HTTP to child processes on loopback ports (`base_engine_port` = API port + 1, `src/engine/process_pool.rs`) | engines keep their own servers; the daemon proxies and supervises instead of linking them |
 | Daemon → UI (live state) | SSE `GET /lf/status/stream` in the browser, read with `fetch` so that it can carry the key; the Tauri shell polls and re-emits as `lf:status` events (`watch_status` in `ui/src-tauri/src/lib.rs`) | push for state changes, poll only for liveness |
-| Daemon → HF / GitHub / R2 | HTTPS downloads. Engine artifacts are sha256-verified against pins compiled into the binary (`data/engines/llamacpp/`); LFS weight files against the sha256 Hugging Face sends with its redirect to the CDN, asked for in a request of its own (`published_sha256` in `src/model/downloader.rs`) | reproducible engine installs; a changed artifact must get a new name (§9) |
+| Daemon → HF / GitHub / R2 | HTTPS downloads. Engine artifacts are sha256-verified against pins compiled into the binary (`data/engines/llamacpp/`); LFS weight files against the sha256 Hugging Face sends with its redirect to the CDN, asked for in a request of its own (`published_sha256` in `src/model/downloader.rs`). All go through `src/util/fetch.rs`, which continues a broken download and limits the time without a byte, never the whole | reproducible engine installs; a changed artifact must get a new name (§9) |
 
 Rule of thumb: requests go client → daemon → engine over HTTP; state changes travel back by broadcast (SSE or
 Tauri events); nothing else crosses a process boundary.
@@ -110,7 +110,7 @@ lmforge/
 │   │   └── catalog/
 │   ├── server/              axum router, auth, OpenAI/Ollama/native handlers, proxy, metrics
 │   │   └── thinking/        two-call thinking pipeline (ADR-007)
-│   └── util/                networking, port-owner detection, subprocess helpers
+│   └── util/                networking, downloads, port-owner detection, subprocess helpers
 ├── data/                    compiled-in data: engines.toml, catalogs/, engines/llamacpp/ (manifest, SHA256SUMS), draft_pairs.toml
 ├── ui/                      desktop UI and dashboard; the latter ends up inside the binary (feature `dashboard`)
 │   ├── src/                 SvelteKit SPA; `build` → build/ for the desktop app, `build:web` → build-web/ for the daemon's /ui
@@ -595,6 +595,7 @@ finds it there.
 | `init` never changes an existing config unless `--data-dir` names another directory | `init_leaves_an_existing_config_byte_for_byte`, `leaves_an_existing_config_byte_for_byte`, `a_data_dir_is_stored_in_an_existing_config_without_losing_its_settings` |
 | The config template lists every setting with its real default | `default_config_template_documents_every_setting_with_its_default`, `default_config_template_parses_to_the_built_in_defaults` |
 | A damaged download of the right size is refused and removed, also a resumed one | `a_damaged_download_of_the_right_size_is_refused_and_removed`, `a_resumed_download_is_checked_from_its_first_byte` (`downloader.rs`) |
+| A broken download continues where it stopped, and gives up when nothing comes any more | `a_broken_download_continues_where_it_stopped`, `a_server_that_ignores_the_range_does_not_double_the_beginning`, `it_gives_up_after_tries_without_a_byte_and_keeps_what_came` (`fetch.rs`) |
 | A draft model is never paired with a vision model, with itself or with a model of about its own size | `a_vision_model_never_gets_a_draft_model` (`speculative.rs`), `a_model_is_never_its_own_draft`, `a_draft_of_more_than_half_the_targets_size_is_not_used` (`draft_pairs.rs`) |
 | `[speculative]` is honoured when the config file is outside the data dir | `speculative_settings_come_from_the_loaded_config_not_the_data_dir` |
 | Startup, engine spawn and `lmforge stop` never kill a process a stale PID file names by accident | `startup_leaves_a_foreign_process_named_by_a_stale_pid_file_running`, `a_process_started_after_the_file_was_written_is_not_owned`, `the_calling_process_is_never_returned` |
@@ -727,6 +728,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2027-01-01 | PR-29 | Downloads of models and engines continue after a dropped connection, and have no time limit as a whole |
 | 2027-01-01 | PR-28 | UI without deprecated Svelte syntax: runes in every component, `class={[…]}`, `{const …}`, `{@render}`, `{@attach}`; a warning of `svelte-check` fails CI |
 | 2027-01-01 | PR-27 | Desktop app on Tauri 2.13; the bundle formats are listed in `ui/src-tauri/tauri.conf.json` instead of "all" |
 | 2027-01-01 | PR-26 | Answers with a thinking budget have `usage`, in streams too when asked; errors of `/api/chat` and `/api/generate` are a text, as Ollama's |

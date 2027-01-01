@@ -1,7 +1,8 @@
 use anyhow::{Context, Result};
-use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
+
+use crate::util::fetch;
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub enum DownloadProgress {
@@ -44,9 +45,7 @@ pub async fn download_model(
         debug!("HF token found in environment — will authenticate download requests");
     }
 
-    let client = crate::util::net::internet_client(
-        reqwest::Client::builder().timeout(std::time::Duration::from_secs(1800)), // 30 min max per file
-    )?;
+    let client = fetch::client()?;
 
     let mut total_bytes: u64 = 0;
 
@@ -200,51 +199,33 @@ fn parse_hf_lfs_sha256(headers: &reqwest::header::HeaderMap) -> Option<String> {
     }
 }
 
-/// Compute sha256 of a file on disk in 1 MB chunks. Used to verify completed
-/// downloads against the LFS sha256 advertised by HuggingFace. Streaming
-/// avoids loading the whole file into memory — important for multi-GB
-/// safetensors shards.
-fn sha256_file(path: &std::path::Path) -> std::io::Result<String> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 1024 * 1024];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
+/// What to tell the user when Hugging Face refuses a file.
+fn explain_refusal(error: anyhow::Error, url: &str) -> anyhow::Error {
+    let Some(refused) = error.downcast_ref::<fetch::Refused>() else {
+        return error;
+    };
+    if refused.status != reqwest::StatusCode::UNAUTHORIZED {
+        return error;
     }
-    Ok(hex_lower(&hasher.finalize()))
+    let repo = url.split("/resolve/").next().unwrap_or(url);
+    let repo = repo.trim_start_matches("https://huggingface.co/");
+    // 401 stands for a repo that does not exist ("Invalid username or password.")
+    // and for a gated one ("Access to model ... is restricted").
+    if refused.body.contains("Invalid username") || refused.body.contains("password") {
+        anyhow::anyhow!(
+            "Model '{repo}' not found on HuggingFace. \
+             The repository does not exist or the model ID is misspelled."
+        )
+    } else {
+        anyhow::anyhow!(
+            "Model '{repo}' is gated on HuggingFace and requires access approval. \
+             Visit https://huggingface.co/{repo} to request access, \
+             then set HF_TOKEN=your_hf_token in your environment."
+        )
+    }
 }
 
-/// Verify a finished download is complete against the advertised size.
-///
-/// `total_size == 0` means the server sent no usable Content-Length (rare for
-/// HF's `resolve` endpoint, but possible for chunked transfers) — we cannot
-/// verify and must accept what we got. A non-zero mismatch is always a
-/// truncated/corrupt download.
-fn verify_complete(file_name: &str, downloaded: u64, total_size: u64) -> Result<()> {
-    if total_size > 0 && downloaded != total_size {
-        anyhow::bail!(
-            "incomplete download for {file_name}: got {downloaded} of {total_size} bytes \
-             ({:.1}%). Removed the partial file — re-run `lmforge pull` to retry.",
-            (downloaded as f64 / total_size as f64) * 100.0
-        );
-    }
-    Ok(())
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        s.push_str(&format!("{:02x}", b));
-    }
-    s
-}
-
-/// Download a single file with progress bar and resume support
+/// Download a single file, or the rest of it, and check its content.
 async fn download_file(
     client: &reqwest::Client,
     url: &str,
@@ -253,155 +234,51 @@ async fn download_file(
     progress_tx: Option<mpsc::Sender<DownloadProgress>>,
     hf_token: Option<&str>,
 ) -> Result<u64> {
-    use futures::StreamExt;
-
-    let expected_sha256 = published_sha256(url, hf_token).await.unwrap_or_else(|e| {
-        warn!(file = file_name, error = %e, "No checksum from the server; only the size will be checked");
-        None
-    });
-
-    let mut downloaded: u64 = 0;
-    let mut request = client.get(url);
-
-    // Inject HF token if available
-    if let Some(token) = hf_token {
-        request = request.bearer_auth(token);
-    }
-
-    if dest.exists() {
-        let existing = std::fs::metadata(dest)?.len();
-        if existing > 0 {
-            debug!(url, existing_bytes = existing, "Resuming download");
-            request = request.header("Range", format!("bytes={}-", existing));
-            downloaded = existing;
-        }
-    }
-
-    let resp = request
-        .send()
-        .await
-        .map_err(|e| crate::util::net::explain_send_error(e, "model", url))?;
-
-    if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
-        return Ok(0);
-    }
-
-    if !resp.status().is_success() && resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
-        let status = resp.status();
-        if status == reqwest::StatusCode::UNAUTHORIZED {
-            // HuggingFace returns 401 in two very different situations:
-            // 1. The repo does not exist (body: "Invalid username or password.")
-            // 2. The repo is gated and requires access approval (body: "Access to model ... is restricted")
-            // Read the body to tell the user which one it is.
-            let body = resp.text().await.unwrap_or_default();
-            if body.contains("Invalid username") || body.contains("password") {
-                anyhow::bail!(
-                    "Model '{}' not found on HuggingFace. \
-                     The repository does not exist or the model ID is misspelled.",
-                    url.split("/resolve/")
-                        .next()
-                        .unwrap_or(url)
-                        .trim_start_matches("https://huggingface.co/")
-                );
-            } else {
-                // Gated model — needs HF token
-                anyhow::bail!(
-                    "Model '{}' is gated on HuggingFace and requires access approval. \
-                     Visit https://huggingface.co/{} to request access, \
-                     then set HF_TOKEN=your_hf_token in your environment.",
-                    url.split("/resolve/")
-                        .next()
-                        .unwrap_or(url)
-                        .trim_start_matches("https://huggingface.co/"),
-                    url.split("/resolve/")
-                        .next()
-                        .unwrap_or(url)
-                        .trim_start_matches("https://huggingface.co/")
-                );
-            }
-        }
-        anyhow::bail!("Download failed: HTTP {}", status);
-    }
-
-    let total_size = if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
-        resp.content_length().unwrap_or(0) + downloaded
-    } else {
-        resp.content_length().unwrap_or(0)
-    };
-
-    let is_partial = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
-
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dest)?;
-
-    let mut stream = resp.bytes_stream();
     let mut last_emit = std::time::Instant::now();
-
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.context("Error reading download stream")?;
-        std::io::Write::write_all(&mut file, &chunk)?;
-        downloaded += chunk.len() as u64;
-
-        // Emit at most every 100ms
+    let on_progress = |downloaded, total| {
+        let Some(tx) = &progress_tx else { return };
         if last_emit.elapsed().as_millis() > 100 {
-            if let Some(tx) = &progress_tx {
-                let _ = tx
-                    .send(DownloadProgress::FileProgress {
-                        file: file_name.to_string(),
-                        downloaded,
-                        total: total_size,
-                    })
-                    .await;
-            }
+            // A reader that is behind misses a step, and the download does not wait.
+            let _ = tx.try_send(DownloadProgress::FileProgress {
+                file: file_name.to_string(),
+                downloaded,
+                total,
+            });
             last_emit = std::time::Instant::now();
         }
-    }
+    };
+    let fetch = fetch::Fetch {
+        client,
+        what: "model",
+        url,
+        token: hf_token,
+        retry: fetch::Retry::default(),
+    };
+    let downloaded = fetch
+        .to_file(dest, on_progress)
+        .await
+        .map_err(|e| explain_refusal(e, url))?;
 
-    // Drop the file handle before re-opening it for hashing so the OS flushes.
-    drop(file);
-
-    // Guard against truncated downloads. A dropped connection or an early
-    // stream close (proxy, flaky network, interrupted run) can leave a short
-    // file on disk that later fails to load with a confusing
-    // "tensor data is not within the file bounds" error. When the server
-    // advertised a Content-Length, require the on-disk byte count to match
-    // exactly — this catches truncation even for non-LFS files that carry no
-    // sha256 to verify against.
-    if let Err(e) = verify_complete(file_name, downloaded, total_size) {
-        let _ = std::fs::remove_file(dest);
-        return Err(e);
-    }
-
+    let expected = published_sha256(url, hf_token).await.unwrap_or_else(|e| {
+        warn!(file = file_name, error = %e, "No checksum from the server; only the size was checked");
+        None
+    });
     // The whole file is read again, so that a resumed download is covered too.
-    if let Some(expected) = expected_sha256 {
+    if let Some(expected) = expected {
         let path = dest.to_path_buf();
-        match tokio::task::spawn_blocking(move || sha256_file(&path)).await? {
-            Ok(actual) if actual == expected => {
-                debug!(
-                    file = file_name,
-                    "sha256 verified against HuggingFace LFS metadata"
-                );
-            }
-            Ok(actual) => {
-                let context = if is_partial {
-                    "resumed download (mirror metadata may be stale)"
-                } else {
-                    "full download"
-                };
-                // Mismatch is critical: corrupt weights → silent inference garbage.
-                // Delete the file so the next pull re-downloads cleanly, then bail.
-                let _ = std::fs::remove_file(dest);
-                anyhow::bail!(
-                    "sha256 mismatch for {file_name} ({context}): expected {expected}, got {actual}. \
-                     Removed corrupt file. Re-run `lmforge pull` to retry."
-                );
-            }
-            Err(e) => {
-                warn!(file = file_name, error = %e, "Failed to verify sha256 — keeping file but skipping integrity check");
-            }
+        let actual = tokio::task::spawn_blocking(move || fetch::sha256_file(&path)).await??;
+        if actual != expected {
+            // Damaged weights give nonsense without any error.
+            let _ = std::fs::remove_file(dest);
+            anyhow::bail!(
+                "sha256 mismatch for {file_name}: expected {expected}, got {actual}. \
+                 Removed corrupt file. Re-run `lmforge pull` to retry."
+            );
         }
+        debug!(
+            file = file_name,
+            "sha256 verified against HuggingFace LFS metadata"
+        );
     }
 
     Ok(downloaded)
@@ -411,6 +288,7 @@ async fn download_file(
 mod tests {
     use super::*;
     use reqwest::header::{HeaderMap, HeaderValue};
+    use sha2::{Digest, Sha256};
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -443,19 +321,6 @@ mod tests {
         assert_eq!(parse_hf_lfs_sha256(&h), None);
     }
 
-    #[test]
-    fn sha256_file_matches_known_vector() {
-        let dir = std::env::temp_dir().join("lmforge_sha_test");
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("hello.bin");
-        std::fs::write(&p, b"hello").unwrap();
-
-        let expected = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
-        assert_eq!(sha256_file(&p).unwrap(), expected);
-
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
     /// Hugging Face and its CDN: the checksum comes with the redirect only.
     struct Hub {
         hub: MockServer,
@@ -472,7 +337,7 @@ mod tests {
             let mut redirect =
                 ResponseTemplate::new(302).insert_header("Location", format!("{}/blob", cdn.uri()));
             if let Some(bytes) = checksum_of {
-                let sha256 = hex_lower(&Sha256::digest(bytes));
+                let sha256 = format!("{:x}", Sha256::digest(bytes));
                 redirect = redirect.insert_header("X-Linked-Etag", format!("\"{sha256}\""));
             }
             let on_hub = Mock::given(path(FILE)).respond_with(redirect);
@@ -535,6 +400,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refusal_says_whether_the_repo_is_missing_or_gated() {
+        let hub = MockServer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        for (repo, body, hint) in [
+            ("no/such", "Invalid username or password.", "not found"),
+            ("is/gated", "Access to model is restricted", "HF_TOKEN"),
+        ] {
+            let refusal = ResponseTemplate::new(401).set_body_string(body);
+            let file = format!("/{repo}/resolve/main/m.gguf");
+            let on_hub = Mock::given(path(file.as_str())).respond_with(refusal);
+            on_hub.mount(&hub).await;
+            let (client, url) = (reqwest::Client::new(), hub.uri() + &file);
+            let dest = dir.path().join("m.gguf");
+            let result = download_file(&client, &url, "m.gguf", &dest, None, None).await;
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains(repo) && error.contains(hint), "{error}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_file_without_a_published_checksum_is_accepted() {
         let hub = Hub::start(None, WEIGHTS).await;
         hub.pull(FILE).await.unwrap();
@@ -551,47 +436,5 @@ mod tests {
             sent.iter()
                 .all(|r| !r.headers.contains_key("authorization"))
         );
-    }
-
-    #[test]
-    fn verify_complete_accepts_exact_match() {
-        assert!(verify_complete("m.gguf", 2_500_000, 2_500_000).is_ok());
-    }
-
-    #[test]
-    fn verify_complete_accepts_unknown_total() {
-        // Server sent no Content-Length — cannot verify, must accept.
-        assert!(verify_complete("m.gguf", 760_000_000, 0).is_ok());
-    }
-
-    #[test]
-    fn verify_complete_rejects_truncated() {
-        // The real-world case: 760 MB of an expected 2.5 GB file.
-        let err = verify_complete("Qwen3.5-4B.gguf", 760_000_000, 2_500_000_000)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("incomplete download"), "got: {err}");
-        assert!(err.contains("Qwen3.5-4B.gguf"), "got: {err}");
-    }
-
-    #[test]
-    fn verify_complete_rejects_overrun() {
-        // Defensive: more bytes than advertised is also a mismatch.
-        assert!(verify_complete("m.gguf", 3_000, 2_000).is_err());
-    }
-
-    #[test]
-    fn sha256_file_handles_empty_file() {
-        let dir = std::env::temp_dir().join("lmforge_sha_empty");
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("empty.bin");
-        std::fs::write(&p, b"").unwrap();
-
-        assert_eq!(
-            sha256_file(&p).unwrap(),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        );
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

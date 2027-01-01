@@ -3,6 +3,7 @@ use tracing::{debug, info, warn};
 
 use super::registry::EngineConfig;
 use crate::hardware::probe::{Arch, HardwareProfile, Os};
+use crate::util::fetch;
 
 /// Result of an engine installation attempt
 #[derive(Debug)]
@@ -838,7 +839,7 @@ async fn install_via_binary(
     let archive_path = engines_dir.join(&asset_name);
 
     // Download the main binary archive
-    download_file(&download_url, &archive_path).await?;
+    fetch::archive("engine", &download_url, &archive_path).await?;
     verify_asset_checksum(&asset_name, &archive_path)?;
 
     // On Windows + NVIDIA: also pull the matching CUDA-runtime DLL companion
@@ -861,7 +862,7 @@ async fn install_via_binary(
             let cudart_path = engines_dir.join(&cudart_name);
             println!("  ⚙ Downloading CUDA runtime DLLs ({}):", cuda_variant);
             println!("    {}", cudart_url);
-            download_file(&cudart_url, &cudart_path).await?;
+            fetch::archive("engine", &cudart_url, &cudart_path).await?;
             verify_asset_checksum(&cudart_name, &cudart_path)?;
             Some(cudart_path)
         } else {
@@ -986,15 +987,6 @@ fn expected_sha256_for_asset(asset_name: &str) -> Option<String> {
     None
 }
 
-/// Lowercase-hex sha256 of a file, streamed so we don't buffer 100s of MB.
-fn sha256_of_file(path: &std::path::Path) -> Result<String> {
-    use sha2::{Digest, Sha256};
-    let mut file = std::fs::File::open(path).context("open downloaded archive for hashing")?;
-    let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher).context("hash downloaded archive")?;
-    Ok(format!("{:x}", hasher.finalize()))
-}
-
 /// Best-effort integrity check against the bundled `SHA256SUMS`. Bails on a
 /// mismatch when the asset is listed; warns and proceeds when it isn't (e.g.
 /// large Windows CUDA / cudart zips not yet in the sums file). This hardens
@@ -1003,7 +995,7 @@ fn sha256_of_file(path: &std::path::Path) -> Result<String> {
 fn verify_asset_checksum(asset_name: &str, path: &std::path::Path) -> Result<()> {
     match expected_sha256_for_asset(asset_name) {
         Some(expected) => {
-            let actual = sha256_of_file(path)?;
+            let actual = fetch::sha256_file(path)?;
             if actual != expected {
                 bail!(
                     "Checksum mismatch for {asset_name}\n  expected: {expected}\n  actual:   {actual}\n\
@@ -1024,52 +1016,6 @@ fn verify_asset_checksum(asset_name: &str, path: &std::path::Path) -> Result<()>
             Ok(())
         }
     }
-}
-
-/// Download a file with progress reporting
-async fn download_file(url: &str, dest: &std::path::Path) -> Result<()> {
-    use futures::StreamExt;
-    use indicatif::{ProgressBar, ProgressStyle};
-
-    let client = crate::util::net::internet_client(
-        reqwest::Client::builder().timeout(std::time::Duration::from_secs(600)),
-    )?;
-
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| crate::util::net::explain_send_error(e, "engine", url))?;
-
-    if !resp.status().is_success() {
-        bail!("Download failed: HTTP {}", resp.status());
-    }
-
-    let total_size = resp.content_length().unwrap_or(0);
-
-    let pb = ProgressBar::new(total_size);
-    pb.set_style(
-        ProgressStyle::default_bar()
-            .template("    [{bar:40.cyan/blue}] {bytes}/{total_bytes} ({eta})")
-            .unwrap()
-            .progress_chars("█▓░"),
-    );
-
-    let mut file = std::fs::File::create(dest)?;
-    let mut stream = resp.bytes_stream();
-    let mut downloaded: u64 = 0;
-
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.context("Error reading download stream")?;
-        std::io::Write::write_all(&mut file, &chunk)?;
-        downloaded += chunk.len() as u64;
-        pb.set_position(downloaded);
-    }
-
-    pb.finish_with_message("done");
-    info!(url, bytes = downloaded, "Download complete");
-
-    Ok(())
 }
 
 /// Resolve the platform identifier string and file extension for a given hardware profile.
@@ -1994,55 +1940,10 @@ fn find_single_subdir(parent: &std::path::Path) -> Result<std::path::PathBuf> {
     }
 }
 
-/// Streaming download + on-the-fly sha256 verification. Mirrors the
-/// pattern in `crate::engine::uv::download_with_sha256` but lives here so
-/// the variant installer doesn't pull in the uv module's other helpers.
+/// Download an archive and refuse it when its checksum is another one.
 async fn download_with_sha256(url: &str, dest: &std::path::Path, expected_hex: &str) -> Result<()> {
-    use futures::StreamExt;
-    use indicatif::{ProgressBar, ProgressStyle};
-    use sha2::{Digest, Sha256};
-    use std::io::Write;
-
-    let client = crate::util::net::internet_client(
-        reqwest::Client::builder()
-            .user_agent(format!("lmforge/{}", env!("CARGO_PKG_VERSION")))
-            .timeout(std::time::Duration::from_secs(1800)),
-    )?;
-
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| crate::util::net::explain_send_error(e, "engine", url))?;
-
-    if !resp.status().is_success() {
-        bail!("Variant download failed: HTTP {} at {}", resp.status(), url);
-    }
-
-    let total_size = resp.content_length().unwrap_or(0);
-    let pb = ProgressBar::new(total_size);
-    pb.set_style(
-        ProgressStyle::default_bar()
-            .template("    [{bar:40.cyan/blue}] {bytes}/{total_bytes} ({eta})")
-            .unwrap()
-            .progress_chars("█▓░"),
-    );
-
-    let mut file =
-        std::fs::File::create(dest).with_context(|| format!("Cannot create {}", dest.display()))?;
-    let mut stream = resp.bytes_stream();
-    let mut hasher = Sha256::new();
-    let mut got: u64 = 0;
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.context("Network error mid-download")?;
-        hasher.update(&bytes);
-        file.write_all(&bytes)?;
-        got += bytes.len() as u64;
-        pb.set_position(got);
-    }
-    pb.finish_and_clear();
-
-    let actual_hex = format!("{:x}", hasher.finalize());
+    fetch::archive("engine", url, dest).await?;
+    let actual_hex = fetch::sha256_file(dest)?;
     if !actual_hex.eq_ignore_ascii_case(expected_hex) {
         let _ = std::fs::remove_file(dest);
         bail!(
