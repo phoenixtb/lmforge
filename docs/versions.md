@@ -53,10 +53,10 @@ updates this file in the same commit. The lockfiles are authoritative for everyt
 | vitest | ^5.1.2 | 5.1.2 | unit tests (with `@testing-library/svelte` 5.4.2, `jest-dom` 8.0.0, jsdom 31.3.0) |
 | @playwright/test (dev) | ^1.66.1 | 1.66.1 | browser tests of the dashboard at `/ui` |
 | @axe-core/playwright (dev) | ^4.14.1 | 4.14.1 | accessibility checks in those tests |
-| @tauri-apps/api | ^2 | 2.10.1 | Tauri JS bridge |
-| @tauri-apps/cli | ^2.11.2 | 2.11.2 | Tauri build |
-| tauri (crate) | 2 | 2.10.3 | desktop shell (`tauri-build` 2.5.6) |
-| tauri plugins | 2 | dialog 2.7.0, opener 2.5.3, os 2.3.2 | crate and JS package versions match |
+| @tauri-apps/api | ~2.13.0 | 2.13.0 | Tauri JS bridge |
+| @tauri-apps/cli | ~2.13.1 | 2.13.1 | Tauri build |
+| tauri (crate) | 2.13 | 2.13.1 | desktop shell (`tauri-build` 2.8.1); still GTK 3 and webkit2gtk 4.1 on Linux |
+| tauri plugins | dialog 2.9, opener 2.7, os 2.4 | dialog 2.9.0, opener 2.7.3, os 2.4.0 | crate and JS package versions match |
 | reqwest (in `src-tauri`) | 0.12 | 0.12.28 | every request of the desktop app to the daemon; TLS trusts the certificates of the operating system |
 | rustls (in `src-tauri`) | 0.23 | 0.23.49 | accepts a certificate by its fingerprint, with aws-lc-rs; must be the version reqwest uses |
 | keyring (in `src-tauri`) | 4.2 | 4.2.0 | keys of daemons in Keychain, Windows Credential Manager or a Secret Service |

@@ -242,7 +242,7 @@ jobs:
             pkg-config libssl-dev \
             libgtk-3-dev \
             libappindicator3-dev librsvg2-dev \
-            patchelf libxdo-dev
+            patchelf
           # libwebkit2gtk-4.1-dev was dropped in Ubuntu 26.04 in favour of
           # libwebkitgtk-6.0-dev. Try the 4.1 package first (22.04 / 24.04);
           # fall back to the 6.0 package (26.04+). Tauri 2.x supports both.
