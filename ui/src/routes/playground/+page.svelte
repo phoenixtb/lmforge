@@ -28,17 +28,17 @@
     streaming?: boolean;
   }
 
-  let models: ModelEntry[] = [];
-  let selected = '';
-  let modelsError = '';
+  let models: ModelEntry[] = $state([]);
+  let selected = $state('');
+  let modelsError = $state('');
 
-  let msgs: UiMsg[] = [];
-  let input = '';
-  let pendingImages: string[] = [];
-  let maxTokens = 512;     // max ANSWER tokens (final response cap)
-  let thinkBudget = 2048;  // max REASONING tokens before the model must answer
-  let thinking = false;
-  let busy = false;
+  let msgs: UiMsg[] = $state([]);
+  let input = $state('');
+  let pendingImages: string[] = $state([]);
+  let maxTokens = $state(512);     // max ANSWER tokens (final response cap)
+  let thinkBudget = $state(2048);  // max REASONING tokens before the model must answer
+  let thinking = $state(false);
+  let busy = $state(false);
   let abort: AbortController | null = null;
 
   // ── Sampling ────────────────────────────────────────────────────────────
@@ -56,8 +56,8 @@
   // tokens of answer). Both are user-tunable knobs. Weak models (qwen3.5:2b) can
   // still loop within the budget; use ≥4B for multi-step reasoning.
 
-  let advancedOpen = false;
-  let popWrapEl: HTMLElement;
+  let advancedOpen = $state(false);
+  let popWrapEl = $state<HTMLElement>();
 
   // Light-dismiss for the Advanced popover: click outside or Escape.
   function onWindowPointerDown(e: PointerEvent) {
@@ -68,11 +68,11 @@
   function onWindowKeyDown(e: KeyboardEvent) {
     if (advancedOpen && e.key === 'Escape') advancedOpen = false;
   }
-  let temperature = CHAT_PROFILE.temperature;
-  let topP = CHAT_PROFILE.topP;
-  let topK = CHAT_PROFILE.topK;
-  let repPen = CHAT_PROFILE.repPen;
-  let presPen = CHAT_PROFILE.presPen;
+  let temperature = $state(CHAT_PROFILE.temperature);
+  let topP = $state(CHAT_PROFILE.topP);
+  let topK = $state(CHAT_PROFILE.topK);
+  let repPen = $state(CHAT_PROFILE.repPen);
+  let presPen = $state(CHAT_PROFILE.presPen);
 
   function applyProfile(think: boolean) {
     const p = think ? THINK_PROFILE : CHAT_PROFILE;
@@ -88,30 +88,32 @@
     applyProfile(thinking);
   }
 
-  let scrollEl: HTMLDivElement | null = null;
-  let fileInput: HTMLInputElement | null = null;
-  let dragOver = false;
-  let urlOpen = false;
-  let urlInput = '';
+  let scrollEl: HTMLDivElement | null = $state(null);
+  let fileInput: HTMLInputElement | null = $state(null);
+  let dragOver = $state(false);
+  let urlOpen = $state(false);
+  let urlInput = $state('');
 
   const isChatCapable = (m: ModelEntry) =>
     (m.capabilities.chat || m.capabilities.vision) &&
     !m.capabilities.reranking &&
     !m.capabilities.embeddings;
 
-  $: selModel = models.find((m) => m.id === selected);
-  $: visionOn = !!selModel?.capabilities.vision;
-  $: thinkingSupported = !!selModel?.capabilities.thinking;
+  let selModel = $derived(models.find((m) => m.id === selected));
+  let visionOn = $derived(!!selModel?.capabilities.vision);
+  let thinkingSupported = $derived(!!selModel?.capabilities.thinking);
   // Native-reasoning models (phi4:reasoning, R1 distills) always think — the
   // toggle is shown locked-on and no think flag / budget goes on the wire (the
   // daemon splits their inline <think> output on the passthrough path).
-  $: nativeReasoning = !!selModel?.capabilities.native_reasoning;
-  $: if (nativeReasoning) {
-    thinking = true;
-    applyProfile(true);
-  }
-  $: chatModels = models.filter(isChatCapable);
-  $: canSend = !busy && !!selected && (input.trim().length > 0 || pendingImages.length > 0);
+  let nativeReasoning = $derived(!!selModel?.capabilities.native_reasoning);
+  $effect.pre(() => {
+    if (nativeReasoning) {
+      thinking = true;
+      applyProfile(true);
+    }
+  });
+  let chatModels = $derived(models.filter(isChatCapable));
+  let canSend = $derived(!busy && !!selected && (input.trim().length > 0 || pendingImages.length > 0));
 
   onMount(() => {
     loadModels();
@@ -141,11 +143,10 @@
   // Keep the (independently scrollable) reasoning panel pinned to the latest
   // token as it streams. `max-height` gives .rtext its own scrollbar, so the
   // outer transcript scroll alone no longer follows the thinking text.
-  function autoscroll(node: HTMLElement, _dep: unknown) {
-    const pin = () => { node.scrollTop = node.scrollHeight; };
-    pin();
-    return { update: pin };
-  }
+  // The text is a parameter so that the attachment runs again for each token.
+  const pinnedToEnd = (_text: string) => (node: HTMLElement) => {
+    node.scrollTop = node.scrollHeight;
+  };
 
   /** Map the visible transcript to OpenAI wire messages (multimodal for VLM). */
   function toWireMessages(): ChatMsg[] {
@@ -207,7 +208,6 @@
           } else {
             msgs[ai] = { ...msgs[ai], text: msgs[ai].text + delta };
           }
-          msgs = msgs;
           scrollToBottom();
         },
       );
@@ -228,7 +228,6 @@
         }
       }
       msgs[ai] = { ...msgs[ai], streaming: false, notice };
-      msgs = msgs;
     } catch (e) {
       const aborted = abort?.signal.aborted;
       const cur = msgs[ai];
@@ -242,7 +241,6 @@
           text: cur.text ? `${cur.text}\n\n[stream error: ${e}]` : `Request failed — ${e}`,
         };
       }
-      msgs = msgs;
     } finally {
       busy = false;
       abort = null;
@@ -328,9 +326,7 @@
       {/if}
       {#if thinkingSupported}
         <button
-          class="toggle"
-          class:on={thinking || nativeReasoning}
-          class:locked={nativeReasoning}
+          class={['toggle', { on: thinking || nativeReasoning, locked: nativeReasoning }]}
           onclick={toggleThinking}
           disabled={busy || nativeReasoning}
           title={nativeReasoning
@@ -358,8 +354,7 @@
       </label>
       <div class="pop-wrap" bind:this={popWrapEl}>
         <button
-          class="btn btn--ghost btn--sm disclosure"
-          class:active={advancedOpen}
+          class={['btn btn--ghost btn--sm disclosure', { active: advancedOpen }]}
           onclick={() => (advancedOpen = !advancedOpen)}
           title="Advanced sampling &amp; decoding parameters"
           aria-expanded={advancedOpen}
@@ -425,9 +420,8 @@
     {/if}
 
     <div
-      class="transcript"
+      class={['transcript', { drag: dragOver }]}
       bind:this={scrollEl}
-      class:drag={dragOver}
       role="log"
       ondragover={(e) => { if (visionOn) { e.preventDefault(); dragOver = true; } }}
       ondragleave={() => (dragOver = false)}
@@ -447,7 +441,7 @@
 
       {#each msgs as m}
         <div class="row {m.role}">
-          <div class="bubble" class:error={m.error}>
+          <div class={['bubble', { error: m.error }]}>
             {#if m.images && m.images.length}
               <div class="imgs">
                 {#each m.images as src}
@@ -456,6 +450,8 @@
               </div>
             {/if}
             {#if m.reasoning}
+              <!-- Derived, so that words of the answer do not scroll this panel. -->
+              {const reasoning = $derived(m.reasoning)}
               <details class="reasoning" open={m.streaming}>
                 <summary>
                   <svg class="ricon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -470,7 +466,7 @@
                     <path d="m6 9 6 6 6-6"/>
                   </svg>
                 </summary>
-                <div class="rtext" use:autoscroll={m.reasoning}>{m.reasoning}</div>
+                <div class="rtext" {@attach pinnedToEnd(reasoning)}>{reasoning}</div>
               </details>
             {/if}
             {#if m.text}

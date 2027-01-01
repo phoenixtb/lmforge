@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { listModels, getCatalog, fetchHfSizesBatch, type ModelEntry, type CatalogEntry } from '#lib/api.ts';
   import { statusStore } from '#lib/stores/status.ts';
   import { hardwareStore } from '#lib/stores/hardware.ts';
@@ -12,12 +12,12 @@
 
   // ── Tabs ───────────────────────────────────────────────────────────────────
   type Tab = 'installed' | 'recommended' | 'discover' | 'add';
-  let activeTab: Tab = 'installed';
+  let activeTab: Tab = $state('installed');
 
   // ── Installed ──────────────────────────────────────────────────────────────
-  let models: ModelEntry[] = [];
-  let loadingModels = true;
-  let modelsError: string | null = null;
+  let models: ModelEntry[] = $state([]);
+  let loadingModels = $state(true);
+  let modelsError: string | null = $state(null);
 
   async function fetchModels() {
     loadingModels = true;
@@ -46,18 +46,18 @@
   }
 
   // ── Recommended (platform-filtered catalog) ────────────────────────────────
-  let catalogEntries: CatalogEntry[] = [];
-  let loadingCatalog = false;
-  let catalogError: string | null = null;
+  let catalogEntries: CatalogEntry[] = $state([]);
+  let loadingCatalog = $state(false);
+  let catalogError: string | null = $state(null);
   /** Tracks the format that was last successfully fetched, so we refetch
    *  when the engine (and therefore the catalog) changes underneath us. */
-  let catalogFetchedFormat: string | null = null;
+  let catalogFetchedFormat: string | null = $state(null);
 
   // Derive the right catalog format for the *active engine*. Different
   // engines on the same OS pick different catalog files — Linux + NVIDIA
   // can run either SGLang (safetensors) or llama.cpp (gguf), so OS alone
   // is not enough.
-  $: platformFormat = (() => {
+  let platformFormat = $derived.by(() => {
     const engineId = ($statusStore.engine_id ?? '').toLowerCase();
     if (engineId.includes('sglang'))                       return 'safetensors';
     if (engineId.includes('mlx') || engineId === 'omlx')   return 'mlx';
@@ -67,11 +67,11 @@
     const os = ($hardwareStore?.os ?? '').toLowerCase();
     if (os.includes('mac') || os.includes('darwin'))       return 'mlx';
     return 'gguf';
-  })();
+  });
 
   // Role filter: '' = all, 'chat', 'embed', 'rerank', 'vision', 'code'
-  let catalogRole = '';
-  let catalogSearchQuery = '';
+  let catalogRole = $state('');
+  let catalogSearchQuery = $state('');
 
   function catalogEntryMatchesQuery(entry: CatalogEntry, query: string): boolean {
     const q = query.trim().toLowerCase();
@@ -87,19 +87,19 @@
     return haystack.includes(q);
   }
 
-  $: filteredCatalog = catalogEntries.filter((e) => {
+  let filteredCatalog = $derived(catalogEntries.filter((e) => {
     if (catalogRole && e.role !== catalogRole) return false;
     if (!catalogEntryMatchesQuery(e, catalogSearchQuery)) return false;
     return true;
-  });
+  }));
 
   // Installed catalog shortcuts only — hf_repo is shared across quants in a family.
-  $: installedIds = new Set<string>(models.map((m) => m.id));
+  let installedIds = $derived(new Set<string>(models.map((m) => m.id)));
 
   // Real HF sizes: populated in the background after catalog loads
   // key = hf_repo, value = bytes
-  let catalogSizes: Record<string, number> = {};
-  let catalogSizesReady = false;  // false = fetch still in flight
+  let catalogSizes: Record<string, number> = $state({});
+  let catalogSizesReady = $state(false);  // false = fetch still in flight
 
   async function fetchCatalog() {
     if (catalogFetchedFormat === platformFormat) return;
@@ -138,19 +138,21 @@
   // Engine status arrives asynchronously — if it lands after the page
   // mounted and the Recommended tab has already been opened, refetch
   // against the correct catalog format.
-  $: if (activeTab === 'recommended' && catalogFetchedFormat && catalogFetchedFormat !== platformFormat) {
-    fetchCatalog();
-  }
+  $effect(() => {
+    if (activeTab === 'recommended' && catalogFetchedFormat && catalogFetchedFormat !== platformFormat) {
+      untrack(fetchCatalog);
+    }
+  });
 
   function onCatalogPulled() {
     fetchModels(); // refresh so "installed" badges update everywhere
   }
 
   // ── Discover ───────────────────────────────────────────────────────────────
-  let searchQuery    = '';
-  let searchResults: CatalogEntry[] = []; // reuse CatalogEntry shape
-  let searching      = false;
-  let searchError: string | null = null;
+  let searchQuery    = $state('');
+  let searchResults: CatalogEntry[] = $state([]); // reuse CatalogEntry shape
+  let searching      = $state(false);
+  let searchError: string | null = $state(null);
   let searchTimer: ReturnType<typeof setTimeout>;
 
   // The HF API model shape (internal, before conversion)
@@ -163,12 +165,12 @@
   }
 
   // Engine Format hint for HF search filter badge tooltip
-  $: engineFormat = (() => {
+  let engineFormat = $derived.by(() => {
     const id = $statusStore.engine_id.toLowerCase();
     if (id.includes('mlx'))                      return 'mlx';
     if (id.includes('llama') || id.includes('gguf')) return 'gguf';
     return platformFormat; // fallback to hardware-detected
-  })();
+  });
 
   /** Infer role from HF tags/model ID — mirrors server-side infer_role() */
   function inferRole(modelId: string, tags: string[]): string {
@@ -182,8 +184,8 @@
   }
 
   // Discover sizes: populated from HF siblings data returned in the search response
-  let discoverSizes: Record<string, number> = {};
-  let discoverSizesReady = false;
+  let discoverSizes: Record<string, number> = $state({});
+  let discoverSizesReady = $state(false);
 
   /** Convert a raw HF API model into a CatalogEntry so CatalogCard can be reused */
   function hfToEntry(m: HfApiModel): CatalogEntry {
@@ -272,7 +274,7 @@
       <button
         id="tab-{t.id}" role="tab"
         aria-selected={activeTab === t.id}
-        class="tab-btn" class:active={activeTab === t.id}
+        class={['tab-btn', { active: activeTab === t.id }]}
         onclick={() => onTabChange(t.id)}
       >
         {t.label}
@@ -363,9 +365,9 @@
         <div class="filter-bar">
           <div class="filter-group">
             <span class="filter-label">Role</span>
-            <button class="filter-pill" class:active={catalogRole === ''} onclick={() => catalogRole = ''}>All</button>
+            <button class={['filter-pill', { active: catalogRole === '' }]} onclick={() => catalogRole = ''}>All</button>
             {#each ROLE_FILTERS as r}
-              <button class="filter-pill" class:active={catalogRole === r} onclick={() => catalogRole = r}>{r}</button>
+              <button class={['filter-pill', { active: catalogRole === r }]} onclick={() => catalogRole = r}>{r}</button>
             {/each}
           </div>
           <span class="filter-count">{filteredCatalog.length} models · {platformFormat.toUpperCase()}</span>

@@ -6,21 +6,25 @@
   import { switchModel, deleteModel } from '#lib/api.ts';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 
-  export let model: ModelEntry;
-  export let onDeleted: (id: string) => void = () => {};
+  interface Props {
+    model: ModelEntry;
+    onDeleted?: (id: string) => void;
+  }
 
-  let switching    = false;
-  let deleting     = false;
-  let showConfirm  = false;
+  let { model, onDeleted = () => {} }: Props = $props();
 
-  $: isActive   = $activeModelId === model.id;
-  $: sizeLabel  = model.size_bytes > 0 ? fmtBytes(model.size_bytes) : '—';
-  $: addedDate  = model.added_at ? new Date(model.added_at).toLocaleDateString() : '—';
+  let switching    = $state(false);
+  let deleting     = $state(false);
+  let showConfirm  = $state(false);
+
+  let isActive   = $derived($activeModelId === model.id);
+  let sizeLabel  = $derived(model.size_bytes > 0 ? fmtBytes(model.size_bytes) : '—');
+  let addedDate  = $derived(model.added_at ? new Date(model.added_at).toLocaleDateString() : '—');
 
   // Format capabilities into chip list
-  $: caps = Object.entries(model.capabilities ?? {})
+  let caps = $derived(Object.entries(model.capabilities ?? {})
     .filter(([, v]) => v)
-    .map(([k]) => k);
+    .map(([k]) => k));
 
   async function handleSwitch() {
     if (isActive || switching) return;
@@ -65,7 +69,7 @@
   oncancel={() => showConfirm = false}
 />
 
-<div class="model-card" class:active={isActive} role="listitem">
+<div class={['model-card', { active: isActive }]} role="listitem">
   <div class="card-top">
     <div class="card-id">
       {#if isActive}

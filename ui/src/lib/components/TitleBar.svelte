@@ -45,8 +45,8 @@
     <span class="titlebar-name">LMForge</span>
   </div>
 
-  <!-- Right: window controls — class:win adjusts order/sizing for Windows -->
-  <div class="titlebar-controls" class:win={pl === 'windows'}>
+  <!-- Right: window controls — class `win` adjusts order/sizing for Windows -->
+  <div class={['titlebar-controls', { win: pl === 'windows' }]}>
     <button class="wbtn wbtn--min" onclick={minimize} aria-label="Minimize" title="Minimize">
       &#xFF0D;
     </button>

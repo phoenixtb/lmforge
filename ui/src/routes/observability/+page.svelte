@@ -12,22 +12,22 @@
   import { dragOnEmpty } from '#lib/drag.ts';
 
   // ── Metrics ─────────────────────────────────────────────────────────────
-  $: m = $metricsStore;
-  $: endpointRows = Object.entries(m.endpoints).sort(([a], [b]) => a.localeCompare(b));
-  $: chatStats = m.endpoints['/v1/chat/completions'];
-  $: chatP95 = chatStats?.p95_ms != null ? `${chatStats.p95_ms.toFixed(0)} ms` : '—';
-  $: errorRatePct = (m.error_rate * 100).toFixed(m.error_rate >= 0.01 ? 1 : 2);
-  $: errorColor = m.error_rate > 0.05 ? 'var(--danger)' : m.error_rate > 0.01 ? 'var(--warn)' : 'var(--text)';
+  let m = $derived($metricsStore);
+  let endpointRows = $derived(Object.entries(m.endpoints).sort(([a], [b]) => a.localeCompare(b)));
+  let chatStats = $derived(m.endpoints['/v1/chat/completions']);
+  let chatP95 = $derived(chatStats?.p95_ms != null ? `${chatStats.p95_ms.toFixed(0)} ms` : '—');
+  let errorRatePct = $derived((m.error_rate * 100).toFixed(m.error_rate >= 0.01 ? 1 : 2));
+  let errorColor = $derived(m.error_rate > 0.05 ? 'var(--danger)' : m.error_rate > 0.01 ? 'var(--warn)' : 'var(--text)');
 
   // ── Logs ────────────────────────────────────────────────────────────────
-  let logIndex: LogIndex = { components: [] };
-  let selectedComponent = '';
-  let selectedStream: 'stdout' | 'stderr' | 'main' = 'stderr';
-  let logText = '';
-  let following = false;
+  let logIndex: LogIndex = $state({ components: [] });
+  let selectedComponent = $state('');
+  let selectedStream: 'stdout' | 'stderr' | 'main' = $state('stderr');
+  let logText = $state('');
+  let following = $state(false);
   let followCancel: (() => void) | null = null;
-  let logScroll: HTMLPreElement | null = null;
-  let logError: string | null = null;
+  let logScroll: HTMLPreElement | null = $state(null);
+  let logError: string | null = $state(null);
 
   async function refreshLogIndex() {
     try {
@@ -100,8 +100,8 @@
     refreshTail();
   }
 
-  $: availableStreams = (logIndex.components.find(c => c.component === selectedComponent)?.streams ?? [])
-    .map(s => s.stream);
+  let availableStreams = $derived((logIndex.components.find(c => c.component === selectedComponent)?.streams ?? [])
+    .map(s => s.stream));
 
   // ── Lifecycle ──────────────────────────────────────────────────────────
   onMount(() => {
@@ -202,7 +202,7 @@
                 <tr>
                   <td class="mono tl">{endpoint}</td>
                   <td class="mono">{stats.requests_total.toLocaleString()}</td>
-                  <td class="mono" class:err={stats.errors_total > 0}>
+                  <td class={['mono', { err: stats.errors_total > 0 }]}>
                     {stats.errors_total.toLocaleString()}
                   </td>
                   <td class="mono">{fmtMs(stats.p50_ms)}</td>
@@ -247,9 +247,9 @@
         </header>
         <ul class="kv-list">
           <li><span class="kv-k">Image inputs (accepted)</span><span class="kv-v mono">{m.image_inputs.accepted}</span></li>
-          <li><span class="kv-k">Image inputs (rejected)</span><span class="kv-v mono" class:err={m.image_inputs.rejected > 0}>{m.image_inputs.rejected}</span></li>
+          <li><span class="kv-k">Image inputs (rejected)</span><span class={['kv-v mono', { err: m.image_inputs.rejected > 0 }]}>{m.image_inputs.rejected}</span></li>
           <li><span class="kv-k">Image inputs (data URL)</span><span class="kv-v mono">{m.image_inputs.data_url}</span></li>
-          <li><span class="kv-k">Auth rejections</span><span class="kv-v mono" class:err={m.auth_rejections > 0}>{m.auth_rejections}</span></li>
+          <li><span class="kv-k">Auth rejections</span><span class={['kv-v mono', { err: m.auth_rejections > 0 }]}>{m.auth_rejections}</span></li>
         </ul>
       </section>
     </div>
@@ -278,7 +278,7 @@
             {/if}
           </select>
           <button class="btn btn--ghost" onclick={refreshTail} disabled={!selectedComponent}>Refresh</button>
-          <button class="btn" class:active={following} onclick={toggleFollow} disabled={!selectedComponent}>
+          <button class={['btn', { active: following }]} onclick={toggleFollow} disabled={!selectedComponent}>
             {following ? 'Following' : 'Follow'}
           </button>
           <button class="btn btn--ghost" onclick={refreshLogIndex} title="Re-scan logs/">Re-scan</button>

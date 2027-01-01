@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, type Snippet } from 'svelte';
   import { asset } from '$app/paths';
   import '../app.css';
   import Sidebar from '#lib/components/Sidebar.svelte';
@@ -18,7 +18,12 @@
   import { engineAddress, engineMachine, isDesktop, managesThisComputer } from '#lib/connection.ts';
   import { listConnections, type Overview } from '#lib/connections.ts';
 
-  export let data: { connections: Overview | null };
+  interface Props {
+    data: { connections: Overview | null };
+    children: Snippet;
+  }
+
+  let { data, children }: Props = $props();
 
   let unlistenKey: (() => void) | null = null;
   let unlistenHealth: (() => void) | null = null;
@@ -27,16 +32,16 @@
   let closeStatusStream: (() => void) | null = null;
   let hwRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let destroyed = false;
-  let starting = false;
-  let startError: string | null = null;
+  let starting = $state(false);
+  let startError: string | null = $state(null);
   // Hide the in-app "Start Engine" button outside Tauri — `invoke` is not
   // available in a plain browser, so the fallback CLI hint is all we can
   // offer.
-  let canStartEngine = false;
+  let canStartEngine = $state(false);
   let hardwareLoaded = false;
 
-  $: online = $daemonOnline;
-  $: connecting = $isConnecting;
+  let online = $derived($daemonOnline);
+  let connecting = $derived($isConnecting);
 
   async function tryLoadHardware(attempts = 0): Promise<void> {
     try { await loadHardware(); hardwareLoaded = true; }
@@ -145,7 +150,7 @@
   <!-- Must work without an engine: this is where a wrong address is corrected. -->
   <div class="app-shell">
     <Sidebar connections={data.connections} />
-    <main class="content-region"><slot /></main>
+    <main class="content-region">{@render children()}</main>
     <ToastContainer />
   </div>
 
@@ -180,7 +185,7 @@
       {/if}
 
       {#if canStartEngine}
-        <button class="start-btn" on:click={startEngine} disabled={starting}>
+        <button class="start-btn" onclick={startEngine} disabled={starting}>
           {#if starting}
             <span class="btn-spinner"></span> Starting…
           {:else}
@@ -208,7 +213,7 @@
       <KeyBanner />
       <VersionBanner />
       <MigrationBanner />
-      <slot />
+      {@render children()}
     </main>
     <ToastContainer />
   </div>

@@ -11,31 +11,31 @@
   import { dragOnEmpty } from '#lib/drag.ts';
   import LoadErrorBanner from '#lib/components/LoadErrorBanner.svelte';
 
-  $: status  = $statusStore.overall_status;
-  $: engine  = $statusStore.engine_id;
-  $: version = $statusStore.engine_version;
+  let status  = $derived($statusStore.overall_status);
+  let engine  = $derived($statusStore.engine_id);
+  let version = $derived($statusStore.engine_version);
   // Sort: active bucket first, idle bucket second; alphabetical within each bucket.
   // Never sort by idle_secs — tiny timestamp jitter swaps neighbours every tick.
-  $: slots = Object.values($statusStore.running_models).sort((a, b) => {
+  let slots = $derived(Object.values($statusStore.running_models).sort((a, b) => {
     const aIdle = (a.idle_secs ?? 0) >= 60;
     const bIdle = (b.idle_secs ?? 0) >= 60;
     if (aIdle !== bIdle) return aIdle ? 1 : -1;
     return a.model_id.localeCompare(b.model_id);
-  });
+  }));
   // model_id → ModelLoadError. Empty when every recent load succeeded.
   // Rendered as a dismissable banner above Model Processes (LoadErrorBanner).
-  $: lastErrors = Object.entries($statusStore.last_errors ?? {});
-  $: hw      = $hardwareStore;
-  $: sys     = $sysInfoStore;
+  let lastErrors = $derived(Object.entries($statusStore.last_errors ?? {}));
+  let hw      = $derived($hardwareStore);
+  let sys     = $derived($sysInfoStore);
   // Live metrics from /lf/metrics (5 s poll). Replaces the legacy
   // EngineMetrics fields on $statusStore which were never populated.
-  $: mx     = $metricsStore;
+  let mx     = $derived($metricsStore);
 
   // ── Uptime ticker ─────────────────────────────────────────────────────────────
-  let clientUptime = 0;
+  let clientUptime = $state(0);
   let uptimeTick: ReturnType<typeof setInterval> | null = null;
   let uptimeBase = 0, uptimeBaseAt = Date.now();
-  $: { uptimeBase = mx.uptime_secs ?? 0; uptimeBaseAt = Date.now(); }
+  $effect(() => { uptimeBase = mx.uptime_secs ?? 0; uptimeBaseAt = Date.now(); });
   onMount(() => {
     startMetricsPolling();
     uptimeTick = setInterval(() => {
@@ -64,63 +64,63 @@
   }
   // ── Metrics ────────────────────────────────────────────────────────────────
   // Avg TTFT proxy: chat p95 (closest signal until we instrument true TTFT).
-  $: chatP95 = mx.endpoints['/v1/chat/completions']?.p95_ms ?? null;
-  $: ttftStr = chatP95 != null ? `${Math.round(chatP95)} ms` : '—';
-  $: ttftSub = chatP95 != null ? 'p95 chat latency' : 'no chat traffic yet';
-  $: reqsStr = mx.requests_total.toLocaleString();
-  $: failedLoads = Object.values(mx.model_loads).reduce((acc, s) => acc + s.failure, 0);
-  $: uptimeStr = clientUptime > 0 ? fmtSecs(clientUptime) : '—';
+  let chatP95 = $derived(mx.endpoints['/v1/chat/completions']?.p95_ms ?? null);
+  let ttftStr = $derived(chatP95 != null ? `${Math.round(chatP95)} ms` : '—');
+  let ttftSub = $derived(chatP95 != null ? 'p95 chat latency' : 'no chat traffic yet');
+  let reqsStr = $derived(mx.requests_total.toLocaleString());
+  let failedLoads = $derived(Object.values(mx.model_loads).reduce((acc, s) => acc + s.failure, 0));
+  let uptimeStr = $derived(clientUptime > 0 ? fmtSecs(clientUptime) : '—');
 
   // ── GPU memory: models, other programs, free ─────────────────────────────────
-  $: vram         = gpuUse(slots, hw, sys);
-  $: vramTotalGb  = vram?.total ?? 0;
-  $: modelVramPct = vram ? Math.min(100, (vram.models / vram.total) * 100) : 0;
-  $: otherVramPct = vram ? Math.min(100 - modelVramPct, ((vram.others ?? 0) / vram.total) * 100) : 0;
-  $: usedVramPct  = modelVramPct + otherVramPct;
-  $: vramBarColor = usedVramPct > 80 ? 'var(--danger)' : usedVramPct > 55 ? 'var(--warn)' : 'var(--accent)';
+  let vram         = $derived(gpuUse(slots, hw, sys));
+  let vramTotalGb  = $derived(vram?.total ?? 0);
+  let modelVramPct = $derived(vram ? Math.min(100, (vram.models / vram.total) * 100) : 0);
+  let otherVramPct = $derived(vram ? Math.min(100 - modelVramPct, ((vram.others ?? 0) / vram.total) * 100) : 0);
+  let usedVramPct  = $derived(modelVramPct + otherVramPct);
+  let vramBarColor = $derived(usedVramPct > 80 ? 'var(--danger)' : usedVramPct > 55 ? 'var(--warn)' : 'var(--accent)');
 
   // ── System memory (real, all-process) ────────────────────────────────────────
-  $: memUsedGb  = sys?.mem_used_gb  ?? 0;
-  $: memTotalGb = sys?.mem_total_gb ?? (hw?.total_ram_gb ?? 0);
-  $: memPct     = sys?.mem_pct ?? 0;
-  $: memAvailGb = sys?.mem_avail_gb ?? (memTotalGb - memUsedGb);
-  $: memColor   = memPct > 85 ? 'var(--danger)' : memPct > 65 ? 'var(--warn)' : 'var(--accent)';
+  let memUsedGb  = $derived(sys?.mem_used_gb  ?? 0);
+  let memTotalGb = $derived(sys?.mem_total_gb ?? (hw?.total_ram_gb ?? 0));
+  let memPct     = $derived(sys?.mem_pct ?? 0);
+  let memAvailGb = $derived(sys?.mem_avail_gb ?? (memTotalGb - memUsedGb));
+  let memColor   = $derived(memPct > 85 ? 'var(--danger)' : memPct > 65 ? 'var(--warn)' : 'var(--accent)');
 
   // ── Model process memory (measured OS RSS of child model servers) ─────────────
   // This is the real physical RAM the AI models are holding, not a size estimate.
   // On Apple Silicon (unified memory) this covers both CPU + GPU portions of their footprint.
-  $: modelProcs  = sys?.model_procs ?? [];
-  $: modelRssGb  = sys?.model_rss_gb ?? 0;
-  $: modelRssPct = memTotalGb > 0 ? Math.min(100, (modelRssGb / memTotalGb) * 100) : 0;
-  $: hasModelProcs = modelProcs.length > 0;
+  let modelProcs  = $derived(sys?.model_procs ?? []);
+  let modelRssGb  = $derived(sys?.model_rss_gb ?? 0);
+  let modelRssPct = $derived(memTotalGb > 0 ? Math.min(100, (modelRssGb / memTotalGb) * 100) : 0);
+  let hasModelProcs = $derived(modelProcs.length > 0);
 
 
   // ── CPU ───────────────────────────────────────────────────────────────────────
-  $: cpuPct   = sys?.cpu_pct ?? null;
-  $: cpuColor = cpuPct !== null
+  let cpuPct   = $derived(sys?.cpu_pct ?? null);
+  let cpuColor = $derived(cpuPct !== null
     ? (cpuPct > 85 ? 'var(--danger)' : cpuPct > 60 ? 'var(--warn)' : 'var(--accent)')
-    : 'var(--text-3)';
-  $: corePcts = (sys?.cpu_cores_pct ?? []).slice(0, 8);
+    : 'var(--text-3)');
+  let corePcts = $derived((sys?.cpu_cores_pct ?? []).slice(0, 8));
 
   // ── GPU ───────────────────────────────────────────────────────────────────────
-  $: gpu         = sys?.gpu;
-  $: gpuUtil     = gpu?.util_pct ?? null;
-  $: gpuMemUsed  = gpu?.mem_used_mb ?? null;
-  $: gpuMemTotal = gpu?.mem_total_mb ?? null;
-  $: gpuMemPct   = (gpuMemUsed !== null && gpuMemTotal !== null && gpuMemTotal > 0)
-    ? (gpuMemUsed / gpuMemTotal * 100) : null;
+  let gpu         = $derived(sys?.gpu);
+  let gpuUtil     = $derived(gpu?.util_pct ?? null);
+  let gpuMemUsed  = $derived(gpu?.mem_used_mb ?? null);
+  let gpuMemTotal = $derived(gpu?.mem_total_mb ?? null);
+  let gpuMemPct   = $derived((gpuMemUsed !== null && gpuMemTotal !== null && gpuMemTotal > 0)
+    ? (gpuMemUsed / gpuMemTotal * 100) : null);
   // Label the GPU memory line per platform: Apple Silicon shares one pool
   // (unified), everything else (CUDA/ROCm) has discrete VRAM. "Metal" is
   // macOS-only and was wrong on Windows/Linux.
-  $: gpuMemLabel = hw?.unified_mem ? 'Unified mem' : 'VRAM';
-  $: gpuColor    = gpuUtil !== null
+  let gpuMemLabel = $derived(hw?.unified_mem ? 'Unified mem' : 'VRAM');
+  let gpuColor    = $derived(gpuUtil !== null
     ? (gpuUtil > 85 ? 'var(--danger)' : gpuUtil > 60 ? 'var(--warn)' : 'var(--accent)')
-    : 'var(--text-3)';
-  $: gpuAvailable = gpu?.source !== 'unavailable';
+    : 'var(--text-3)');
+  let gpuAvailable = $derived(gpu?.source !== 'unavailable');
 
   // ── Sparklines ────────────────────────────────────────────────────────────────
   const N = 30;
-  let cpuHist: number[] = [], memHist: number[] = [], gpuHist: number[] = [];
+  let cpuHist: number[] = $state([]), memHist: number[] = $state([]), gpuHist: number[] = $state([]);
   let sparkTick: ReturnType<typeof setInterval> | null = null;
   onMount(() => {
     sparkTick = setInterval(() => {
@@ -138,9 +138,9 @@
     return pad.map((p, i) => `${(i*step).toFixed(1)},${(h - (p/100)*(h-2) - 1).toFixed(1)}`).join(' ');
   }
 
-  $: cpuSparkPts = sparkPath(cpuHist);
-  $: memSparkPts = sparkPath(memHist);
-  $: gpuSparkPts = sparkPath(gpuHist);
+  let cpuSparkPts = $derived(sparkPath(cpuHist));
+  let memSparkPts = $derived(sparkPath(memHist));
+  let gpuSparkPts = $derived(sparkPath(gpuHist));
 
   // ── Role detection ────────────────────────────────────────────────────────────
   function inferRole(id: string) {
@@ -191,7 +191,7 @@
         <span class="ml">Requests</span>
         <span class="ms">all endpoints</span>
       </div>
-      <div class="metric" class:warn={failedLoads > 0}>
+      <div class={['metric', { warn: failedLoads > 0 }]}>
         <span class="mv mono">{failedLoads}</span>
         <span class="ml">Failed loads</span>
         <span class="ms">cold-load failures</span>
@@ -232,10 +232,10 @@
         {:else}
           <div class="slot-cards">
             {#each slots as slot (slot.model_id)}
-              {@const role  = slot.role || inferRole(slot.model_id)}
-              {@const slotP = vramTotalGb > 0 ? Math.min(100, slot.vram_est_gb/vramTotalGb*100) : 0}
-              {@const idle  = (slot.idle_secs ?? 0) >= 60}
-              <div class="slot-card" class:idle>
+              {const role  = $derived(slot.role || inferRole(slot.model_id))}
+              {const slotP = $derived(vramTotalGb > 0 ? Math.min(100, slot.vram_est_gb/vramTotalGb*100) : 0)}
+              {const idle  = $derived((slot.idle_secs ?? 0) >= 60)}
+              <div class={['slot-card', { idle }]}>
                 <div class="slot-r1">
                   <span class="dot dot--{slot.status}" style="margin-top:1px"></span>
                   <span class="sn mono">{slot.model_id}</span>

@@ -13,22 +13,26 @@
   import ConnectionSwitcher from '#lib/components/ConnectionSwitcher.svelte';
   import type { Overview } from '#lib/connections.ts';
 
-  /** Null in a browser, which uses the engine that served the page. */
-  export let connections: Overview | null = null;
+  interface Props {
+    /** Null in a browser, which uses the engine that served the page. */
+    connections?: Overview | null;
+  }
 
-  $: status = $statusStore.overall_status;
-  $: engine = $statusStore.engine_id;
-  $: dotClass = ({
+  let { connections = null }: Props = $props();
+
+  let status = $derived($statusStore.overall_status);
+  let engine = $derived($statusStore.engine_id);
+  let dotClass = $derived(({
     ready: 'dot dot--ready', degraded: 'dot dot--degraded',
     error: 'dot dot--error', starting: 'dot dot--starting',
     stopped: 'dot dot--stopped',
-  } as Record<string,string>)[status] ?? 'dot dot--stopped';
+  } as Record<string,string>)[status] ?? 'dot dot--stopped');
 
   // The status itself takes a key on some engines: not knowing it is not "Offline".
-  $: statusLabel = status === 'stopped' && $keyNeeded ? 'Key needed' : ({
+  let statusLabel = $derived(status === 'stopped' && $keyNeeded ? 'Key needed' : ({
     ready: 'Ready', degraded: 'Degraded', error: 'Error',
     starting: 'Starting…', stopped: 'Offline',
-  } as Record<string,string>)[status] ?? 'Offline';
+  } as Record<string,string>)[status] ?? 'Offline');
 
   const NAV: { section: string; items: { label: string; route: string; href: string; icon: string; color: string }[] }[] = [
     {
@@ -89,15 +93,14 @@
         <span class="nav-section-label">{group.section}</span>
         {#each group.items as item}
           <!-- The route, not the URL: the URL starts with /ui when the daemon serves the page. -->
-          {@const active = page.route.id === item.route}
+          {const active = $derived(page.route.id === item.route)}
           <a
             href={item.href}
-            class="nav-item"
-            class:active
+            class={['nav-item', { active }]}
             aria-current={active ? 'page' : undefined}
             onclick={(e) => { e.preventDefault(); goto(item.href); }}
           >
-            <span class="nav-icon-wrap" style="--item-color:{item.color}" class:active>
+            <span class={['nav-icon-wrap', { active }]} style="--item-color:{item.color}">
               <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d={item.icon}/>
               </svg>
@@ -121,8 +124,7 @@
       <span class="footer-engine mono">{engine}</span>
     {/if}
     <button
-      class="settings-btn"
-      class:active={page.route.id === '/settings'}
+      class={['settings-btn', { active: page.route.id === '/settings' }]}
       onclick={() => goto(resolve('/settings'))}
       title="Settings"
       aria-label="Open settings"

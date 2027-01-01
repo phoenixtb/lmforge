@@ -645,6 +645,7 @@ finds it there.
 | Token counts of an answer with a thinking budget cover both engine calls and the client's prompt once | `an_answer_from_two_calls_has_the_counts_of_both`, `a_stream_from_two_calls_ends_with_the_counts_of_both_when_asked` (`tests/thinking_budget_context.rs`) |
 | Unloading frees a model in oMLX too, and `keep_alive` counts per request there | `unloading_a_model_frees_it_in_omlx_under_its_own_name`, `idle_models_go_by_the_keep_alive_of_their_last_request_and_busy_ones_stay` (`src/engine/shared_server.rs`) |
 | A model that the engine silently serves from the CPU is reported | `a_model_the_engine_serves_from_the_cpu_is_noticed_for_this_start_only` (`src/engine/process_pool.rs`) |
+| The thinking panel follows the thinking, and stays where the user scrolled while the answer comes in | `ui/src/routes/playground/page.test.ts` |
 | No dependency has a known vulnerability | CI job "Known vulnerabilities" (`cargo audit`, `npm audit` for what ships) |
 | Models are not deleted while their engine runs | `models_stay_when_their_engine_does_not_stop` (`tests/storage_apply.rs`) |
 | An error shows what the engine wrote in this start, not in an earlier one | `the_stderr_tail_leaves_out_earlier_starts` (`src/logging/rotation.rs`) |
@@ -726,6 +727,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2027-01-01 | PR-28 | UI without deprecated Svelte syntax: runes in every component, `class={[…]}`, `{const …}`, `{@render}`, `{@attach}`; a warning of `svelte-check` fails CI |
 | 2027-01-01 | PR-27 | Desktop app on Tauri 2.13; the bundle formats are listed in `ui/src-tauri/tauri.conf.json` instead of "all" |
 | 2027-01-01 | PR-26 | Answers with a thinking budget have `usage`, in streams too when asked; errors of `/api/chat` and `/api/generate` are a text, as Ollama's |
 | 2026-12-31 | PR-25 | UI on SvelteKit 3, Vite 8 and TypeScript 6; its settings are in `ui/vite.config.js`, and shared code is imported as `#lib/<file>` with the file's extension |

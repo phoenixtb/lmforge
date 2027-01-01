@@ -325,8 +325,7 @@
     <nav class="settings-nav" aria-label="Settings sections">
       {#each SECTIONS as s}
         <button
-          class="snav-item"
-          class:active={activeSection === s.id}
+          class={['snav-item', { active: activeSection === s.id }]}
           onclick={() => activeSection = s.id}
         >
           <span class="snav-icon">{s.icon}</span>
@@ -633,7 +632,7 @@
           {#if engines.length > 0}
             <div class="engine-grid">
               {#each engines as e (e.id)}
-                <article class="engine-card" class:engine-card--active={e.active}>
+                <article class={['engine-card', { 'engine-card--active': e.active }]}>
                   <header class="ec-head">
                     <div class="ec-id">
                       <span class="ec-name">{e.name}</span>
@@ -668,9 +667,9 @@
                     {/if}
                     <dt>Capabilities</dt>
                     <dd>
-                      <span class="cap" class:cap--on={true}>chat</span>
-                      <span class="cap" class:cap--on={e.supports_embeddings}>embed</span>
-                      <span class="cap" class:cap--on={e.supports_reranking}>rerank</span>
+                      <span class="cap cap--on">chat</span>
+                      <span class={['cap', { 'cap--on': e.supports_embeddings }]}>embed</span>
+                      <span class={['cap', { 'cap--on': e.supports_reranking }]}>rerank</span>
                     </dd>
                   </dl>
 
@@ -704,21 +703,21 @@
                   {/if}
 
                   {#if !e.installed && e.compatible && e.tier === 'opt-in'}
-                    {@const cmd = `lmforge engine install ${e.id}`}
+                    {const cmd = $derived(`lmforge engine install ${e.id}`)}
                     <div class="ec-cmd">
                       <code class="ec-cmd-text">{cmd}</code>
                       <button class="btn btn--ghost btn--xs" onclick={() => copyCmd(cmd)}>Copy</button>
                     </div>
                     <div class="ec-hint">Run in your terminal — installs ~5 GB venv + wheels.</div>
                   {:else if !e.installed && e.compatible && e.tier === 'experimental'}
-                    {@const cmd = `lmforge engine install ${e.id} --yes-experimental`}
+                    {const cmd = $derived(`lmforge engine install ${e.id} --yes-experimental`)}
                     <div class="ec-cmd">
                       <code class="ec-cmd-text">{cmd}</code>
                       <button class="btn btn--ghost btn--xs" onclick={() => copyCmd(cmd)}>Copy</button>
                     </div>
                     <div class="ec-hint">Experimental — may fail at runtime on this hardware.</div>
                   {:else if e.installed && !e.active}
-                    {@const cmd = `lmforge start --engine ${e.id}`}
+                    {const cmd = $derived(`lmforge start --engine ${e.id}`)}
                     <div class="ec-cmd">
                       <code class="ec-cmd-text">{cmd}</code>
                       <button class="btn btn--ghost btn--xs" onclick={() => copyCmd(cmd)}>Copy</button>

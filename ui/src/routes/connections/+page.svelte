@@ -173,10 +173,10 @@
 
       <ul>
         {#each overview.all as connection (connection.address)}
-          {@const { name, address } = connection}
-          {@const active = address === overview.active.address}
-          {@const result = results[address]}
-          <li class:active aria-label={name}>
+          {const { name, address } = $derived(connection)}
+          {const active = $derived(address === overview.active.address)}
+          {const result = $derived(results[address])}
+          <li class={{ active }} aria-label={name}>
             <div class="row">
               <div class="who">
                 <span class="name">{name}{#if active}<span class="badge">In use</span>{/if}</span>
@@ -193,7 +193,7 @@
                 <button type="button" class="btn btn--ghost btn--sm" onclick={() => (removing = connection)}>Remove</button>
               {/if}
             </div>
-            <p class="result" class:ok={result?.ok} role="status">{result?.text ?? ''}</p>
+            <p class={['result', { ok: result?.ok }]} role="status">{result?.text ?? ''}</p>
             {#if result?.fingerprint && address !== overview.local}
               {@render compare(result.fingerprint, !!connection.certificate, (it) => trust(connection, it))}
             {/if}
@@ -234,7 +234,7 @@
             {#if form.previous}Leave empty to keep the saved key. A new address needs its key again.{:else}The engine's <code>api_key</code> or <code>admin_key</code>, if it has one.{/if}
             It goes to the key store of this computer.
           </p>
-          <p class="result" class:ok={formResult?.ok} role="status">{formResult?.text ?? ''}</p>
+          <p class={['result', { ok: formResult?.ok }]} role="status">{formResult?.text ?? ''}</p>
           {#if formResult?.fingerprint}
             {@render compare(formResult.fingerprint, !!form.certificate, trustInForm)}
           {/if}

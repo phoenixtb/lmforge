@@ -67,7 +67,7 @@
 
 <!-- Thin progress line pinned to the bottom edge of the page header. -->
 {#if showBar}
-  <div class="dl-line" class:err={$activePull?.error} role="status" aria-live="polite">
+  <div class={['dl-line', { err: $activePull?.error }]} role="status" aria-live="polite">
     <div class="dl-track">
       {#if indeterminate}
         <div class="dl-fill dl-fill--indet"></div>
@@ -83,7 +83,7 @@
 
 <!-- Compact corner card only when a migration finished with failures (needs actions). -->
 {#if $migration?.done && $migration.failed.length > 0}
-  {@const m = $migration}
+  {const m = $derived($migration)}
   <div class="dl-card" role="alert">
     <div class="dl-card-body">
       <div class="dl-card-title">{m.failed.length} of {m.total} re-downloads failed</div>
