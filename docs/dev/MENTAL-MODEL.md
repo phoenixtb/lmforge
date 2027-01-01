@@ -728,6 +728,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2027-01-01 | PR-31 | The Engines page offers no certificate to trust while a test runs, and drops the result of a test when the address has changed |
 | 2027-01-01 | PR-30 | v0.3.3: version, release text, and a trial run of the release workflow without a tag |
 | 2027-01-01 | PR-29a | The install lifecycle is tested on ARM Linux, in CI and with the file of a release |
 | 2027-01-01 | PR-29 | Downloads of models and engines continue after a dropped connection, and have no time limit as a whole |

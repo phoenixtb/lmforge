@@ -12,7 +12,7 @@ const GPU = { name: 'gpu box', address: 'http://gpu:11430' };
 const NAS = { name: 'nas', address: 'http://nas:11430' };
 
 let calls: [string, unknown][];
-let probe: Probe;
+let probe: Probe | Promise<Probe>;
 let failure: string | null;
 let found: { name: string; address: string }[];
 const assign = vi.fn();
@@ -126,6 +126,29 @@ it('trusts a certificate only after the user compared its fingerprint', async ()
     'save_connection',
     { previous: null, name: '', address: 'https://new:114431', certificate: null },
   ]);
+});
+
+it('offers nothing to trust while a test runs, and drops its result when the address has changed', async () => {
+  const refused: Probe = { result: 'certificate_refused', reason: 'UnknownIssuer', fingerprint: 'AB:CD' };
+  const secure = { name: 'secure', address: 'https://secure:11443' };
+  probe = refused;
+  show({ ...overview(), all: [LOCAL, GPU, secure] });
+  await click('Test', entry('secure'));
+  await click('Add an engine…');
+  await user.type(screen.getByLabelText('Address'), 'https://new:11443');
+  await click('Test connection');
+  expect(screen.getAllByRole('button', { name: 'Trust this certificate' })).toHaveLength(2);
+
+  const slow = Promise.withResolvers<Probe>();
+  probe = slow.promise;
+  await click('Test', entry('secure'));
+  await click('Test connection');
+  expect(screen.queryByRole('button', { name: 'Trust this certificate' })).not.toBeInTheDocument();
+  await user.type(screen.getByLabelText('Address'), '1');
+  slow.resolve(refused);
+  expect(await entry('secure').findByText('AB:CD')).toBeInTheDocument();
+  expect(screen.getAllByText('AB:CD')).toHaveLength(1);
+  expect(screen.getByRole('button', { name: 'Test connection' })).toBeEnabled();
 });
 
 it('fills in an engine found on the network, and offers no known one', async () => {
