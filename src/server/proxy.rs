@@ -1018,11 +1018,82 @@ fn call1_finished_with_answer(finish_reason: Option<&str>, has_content: bool) ->
     }
 }
 
+/// What one call to the engine produced.
+struct Collected {
+    reasoning: String,
+    content: String,
+    id: String,
+    model: String,
+    finish_reason: Option<String>,
+    /// The engine's token counts; `None` when it sent none, or was stopped before.
+    usage: Option<serde_json::Value>,
+}
+
+impl Collected {
+    /// This text as a whole chat completion.
+    fn into_completion(self, finish_reason: String) -> String {
+        let reasoning = Some(self.reasoning).filter(|reasoning| !reasoning.is_empty());
+        let mut completion = serde_json::json!({
+            "id": self.id,
+            "object": "chat.completion",
+            "model": self.model,
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "reasoning_content": reasoning,
+                    "content": self.content,
+                    "refusal": serde_json::Value::Null
+                },
+                "logprobs": serde_json::Value::Null,
+                "finish_reason": finish_reason
+            }]
+        });
+        if let Some(usage) = self.usage {
+            completion["usage"] = usage;
+        }
+        completion.to_string()
+    }
+}
+
+/// The token counts of an answer that took two calls: the prompt as the client
+/// sent it, and everything generated. The second prompt repeats the thinking of
+/// the first call, so it does not count. `None` when one call has no counts,
+/// because half a sum would be wrong.
+fn usage_of_both(
+    first: Option<&serde_json::Value>,
+    second: Option<&serde_json::Value>,
+) -> Option<serde_json::Value> {
+    let (first, second) = (first?, second?);
+    let prompt = first["prompt_tokens"].as_u64()?;
+    let completion = first["completion_tokens"].as_u64()? + second["completion_tokens"].as_u64()?;
+    Some(serde_json::json!({
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "total_tokens": prompt + completion,
+    }))
+}
+
+fn wants_usage(body: &serde_json::Value) -> bool {
+    body["stream_options"]["include_usage"] == true
+}
+
+/// The last chunk of a stream whose client asked for token counts.
+fn usage_chunk(id: &str, model: &str, usage: &serde_json::Value) -> Bytes {
+    let chunk = serde_json::json!({
+        "id": id,
+        "object": "chat.completion.chunk",
+        "model": model,
+        "choices": [],
+        "usage": usage,
+    });
+    Bytes::from(format!("data: {chunk}\n\n"))
+}
+
 /// Consume Call 1's SSE stream:
 ///   - Accumulates `delta.reasoning_content` into a `reasoning_buf` string.
 ///   - If `stream_reasoning_deltas` is true AND a `tx` sender is provided,
 ///     live-forwards each reasoning SSE event as raw Bytes through the channel.
-///   - Returns (reasoning_buf, content_buf, completion_id, model_name, finish_reason).
 ///   - `finish_reason == "length"` means the thinking budget was exhausted → trigger Call 2.
 ///   - Any other finish_reason (e.g. "stop") means the model finished naturally.
 ///   - With `thinking_time_limit`, thinking that is still going then ends as
@@ -1033,16 +1104,7 @@ async fn stream_call1_accumulate(
     tx: Option<tokio::sync::mpsc::Sender<Bytes>>,
     inline_think: bool,
     thinking_time_limit: Option<std::time::Duration>,
-) -> Result<
-    (
-        String,         // reasoning_buf
-        String,         // content_buf (only populated on natural finish, no Call 2 needed)
-        String,         // completion_id
-        String,         // model_name
-        Option<String>, // finish_reason
-    ),
-    String,
-> {
+) -> Result<Collected, String> {
     let _ = thinking_budget; // used by caller to compute remaining tokens
     let mut stream = resp.bytes_stream();
     let mut buf = String::new();
@@ -1051,6 +1113,7 @@ async fn stream_call1_accumulate(
     let mut completion_id = String::new();
     let mut model_name = String::new();
     let mut finish_reason: Option<String> = None;
+    let mut usage = None;
     // For engines that embed reasoning as inline <think> tags (llama.cpp,
     // SGLang) we split it out of `content` ourselves.
     let mut splitter = crate::server::thinking::ThinkSplitter::default();
@@ -1156,6 +1219,9 @@ async fn stream_call1_accumulate(
                 && let Some(m) = val.get("model").and_then(|v| v.as_str())
             {
                 model_name = m.to_string();
+            }
+            if let Some(counts) = val.get("usage").filter(|counts| counts.is_object()) {
+                usage = Some(counts.clone());
             }
 
             if let Some(choices) = val.get("choices").and_then(|c| c.as_array())
@@ -1290,13 +1356,14 @@ async fn stream_call1_accumulate(
         }
     }
 
-    Ok((
-        reasoning_buf,
-        content_buf,
-        completion_id,
-        model_name,
+    Ok(Collected {
+        reasoning: reasoning_buf,
+        content: content_buf,
+        id: completion_id,
+        model: model_name,
         finish_reason,
-    ))
+        usage,
+    })
 }
 
 /// Streaming proxy for the two-call thinking-budget workflow.
@@ -1381,6 +1448,7 @@ pub async fn proxy_stream_with_thinking_budget(
         None,
     ));
 
+    let wants_usage = wants_usage(&original_body);
     let original_body_c = original_body.clone();
     let client = client.clone();
     let engine_port_owned = engine_port;
@@ -1407,7 +1475,14 @@ pub async fn proxy_stream_with_thinking_budget(
             }
         };
 
-        let (reasoning_buf, content_buf_call1, completion_id, model_name, finish_reason) = call1_res;
+        let Collected {
+            reasoning: reasoning_buf,
+            content: content_buf_call1,
+            id: completion_id,
+            model: model_name,
+            finish_reason,
+            usage: call1_usage,
+        } = call1_res;
 
         debug!(
             reasoning_len = reasoning_buf.len(),
@@ -1442,6 +1517,9 @@ pub async fn proxy_stream_with_thinking_budget(
             // finish_reason on the terminal chunk.
             let fr_out = finish_reason.clone().unwrap_or_else(|| "stop".to_string());
             yield Ok(terminal_finish_chunk(&completion_id, &model_name, &fr_out));
+            if let Some(usage) = call1_usage.as_ref().filter(|_| wants_usage) {
+                yield Ok(usage_chunk(&completion_id, &model_name, usage));
+            }
             yield Ok(Bytes::from("data: [DONE]\n\n"));
             return;
         }
@@ -1471,6 +1549,9 @@ pub async fn proxy_stream_with_thinking_budget(
                 yield Ok(Bytes::from(format!("data: {}\n\n", serde_json::to_string(&chunk).unwrap_or_default())));
             }
             yield Ok(terminal_finish_chunk(&completion_id, &model_name, "length"));
+            if let Some(usage) = call1_usage.as_ref().filter(|_| wants_usage) {
+                yield Ok(usage_chunk(&completion_id, &model_name, usage));
+            }
             yield Ok(Bytes::from("data: [DONE]\n\n"));
             return;
         }
@@ -1567,6 +1648,7 @@ pub async fn proxy_stream_with_thinking_budget(
         // (§1.1: always a terminal chunk before [DONE]) requires synthesising
         // one, mirroring the Call-1 natural-finish normalisation above.
         let mut call2_finish_reason: Option<String> = None;
+        let mut call2_usage = None;
 
         loop {
             let next = match tokio::time::timeout(STREAM_IDLE_TIMEOUT, call2_stream.next()).await {
@@ -1628,6 +1710,10 @@ pub async fn proxy_stream_with_thinking_budget(
                     if call2_finish_reason.is_none() {
                         yield Ok(terminal_finish_chunk(&completion_id_inner, &model_name_inner, "stop"));
                     }
+                    let usage = usage_of_both(call1_usage.as_ref(), call2_usage.as_ref());
+                    if let Some(usage) = usage.filter(|_| wants_usage) {
+                        yield Ok(usage_chunk(&completion_id_inner, &model_name_inner, &usage));
+                    }
                     yield Ok::<Bytes, std::io::Error>(Bytes::from("data: [DONE]\n\n"));
                     return;
                 }
@@ -1639,6 +1725,13 @@ pub async fn proxy_stream_with_thinking_budget(
                     if let Some(obj) = val.as_object_mut() {
                         obj.insert("id".to_string(), serde_json::Value::String(completion_id_inner.clone()));
                         obj.insert("model".to_string(), serde_json::Value::String(model_name_inner.clone()));
+                        // These are the counts of this call only; the sum follows at the end.
+                        if let Some(usage) = obj.remove("usage").filter(|usage| usage.is_object()) {
+                            call2_usage = Some(usage);
+                            if val["choices"].as_array().is_none_or(Vec::is_empty) {
+                                continue;
+                            }
+                        }
                     }
                     let mut delta_emptied = false;
                     if let Some(choices) = val.get_mut("choices").and_then(|c| c.as_array_mut())
@@ -1738,7 +1831,7 @@ pub async fn proxy_nonstream_with_thinking_budget(
     client: &Client,
     engine_port: u16,
     path: &str,
-    original_body: serde_json::Value,
+    mut original_body: serde_json::Value,
     original_max_tokens: u32,
     thinking_budget: u32,
     inline_think: bool,
@@ -1751,6 +1844,9 @@ pub async fn proxy_nonstream_with_thinking_budget(
     } else {
         thinking_budget
     };
+
+    // Both calls are streams, and streams have token counts only when asked.
+    original_body["stream_options"] = serde_json::json!({ "include_usage": true });
 
     // Call 1: thinking phase
     let mut body1 = original_body.clone();
@@ -1782,75 +1878,44 @@ pub async fn proxy_nonstream_with_thinking_budget(
         return Err((status, resp1.text().await.unwrap_or_default()));
     }
 
-    let (reasoning_buf, content_buf_call1, completion_id, model_name, finish_reason) =
-        stream_call1_accumulate(
-            resp1,
-            thinking_budget,
-            None,
-            inline_think,
-            Some(THINKING_TIME_LIMIT),
-        )
-        .await
-        .map_err(|e| (500u16, e))?;
+    let first = stream_call1_accumulate(
+        resp1,
+        thinking_budget,
+        None,
+        inline_think,
+        Some(THINKING_TIME_LIMIT),
+    )
+    .await
+    .map_err(|e| (500u16, e))?;
 
     // Natural finish — assemble from call-1 only
-    if finish_reason.as_deref() != Some("length") {
+    if first.finish_reason.as_deref() != Some("length") {
         info!(
-            finish = ?finish_reason,
-            reasoning_len = reasoning_buf.len(),
-            content_len = content_buf_call1.len(),
+            finish = ?first.finish_reason,
+            reasoning_len = first.reasoning.len(),
+            content_len = first.content.len(),
             "Call-1 (non-stream) finished naturally; assembling from Call-1 only"
         );
-        let assembled = serde_json::json!({
-            "id": completion_id,
-            "object": "chat.completion",
-            "model": model_name,
-            "choices": [{
-                "index": 0,
-                "message": {
-                    "role": "assistant",
-                    "reasoning_content": if reasoning_buf.is_empty() { serde_json::Value::Null } else { serde_json::Value::String(reasoning_buf) },
-                    "content": content_buf_call1,
-                    "refusal": serde_json::Value::Null
-                },
-                "logprobs": serde_json::Value::Null,
-                "finish_reason": finish_reason.unwrap_or_else(|| "stop".to_string())
-            }]
-        });
-        return Ok((200, serde_json::to_string(&assembled).unwrap_or_default()));
+        let finish = first.finish_reason.clone();
+        let finish = finish.unwrap_or_else(|| "stop".to_string());
+        return Ok((200, first.into_completion(finish)));
     }
 
     // Budget exhausted — Call 2 (Fix #2 empty-guard, three sub-cases mirroring
     // the streaming path).
     //
     //   b. reasoning empty, content present → return the content as the answer.
-    if reasoning_buf.is_empty() && !content_buf_call1.is_empty() {
+    if first.reasoning.is_empty() && !first.content.is_empty() {
         info!(
-            content_len = content_buf_call1.len(),
+            content_len = first.content.len(),
             "Call-1 (non-stream) budget exhausted, no reasoning but content present; returning content"
         );
-        let assembled = serde_json::json!({
-            "id": completion_id,
-            "object": "chat.completion",
-            "model": model_name,
-            "choices": [{
-                "index": 0,
-                "message": {
-                    "role": "assistant",
-                    "reasoning_content": serde_json::Value::Null,
-                    "content": content_buf_call1,
-                    "refusal": serde_json::Value::Null
-                },
-                "logprobs": serde_json::Value::Null,
-                "finish_reason": "length"
-            }]
-        });
-        return Ok((200, serde_json::to_string(&assembled).unwrap_or_default()));
+        return Ok((200, first.into_completion("length".to_string())));
     }
 
     //   a. reasoning present → Call-2 (reasoning prefill + answer).
     //   c. reasoning empty, content empty → plain-answer fallback.
-    let is_fallback = reasoning_buf.is_empty();
+    let is_fallback = first.reasoning.is_empty();
     let body2 = if is_fallback {
         warn!(
             "Call-1 produced neither reasoning nor content; issuing plain-answer fallback (Fix #2)"
@@ -1862,11 +1927,11 @@ pub async fn proxy_nonstream_with_thinking_budget(
             .max(MIN_ANSWER_TOKENS);
         info!(
             thinking_budget,
-            reasoning_len = reasoning_buf.len(),
+            reasoning_len = first.reasoning.len(),
             remaining_tokens = remaining,
             "Call-1 (non-stream) budget exhausted; executing Call-2"
         );
-        build_call2_body(&original_body, &reasoning_buf, remaining, inline_think)
+        build_call2_body(&original_body, &first.reasoning, remaining, inline_think)
     };
 
     let resp2 = send_call2(
@@ -1888,14 +1953,13 @@ pub async fn proxy_nonstream_with_thinking_budget(
 
     // Accumulate Call 2 content. Call-2 runs with enable_thinking:false so it
     // should emit plain answer content; inline_think is harmless (no tags to split).
-    let (_, content_buf_call2, comp_id2, model2, finish2) =
-        stream_call1_accumulate(resp2, u32::MAX, None, inline_think, None)
-            .await
-            .map_err(|e| (500u16, e))?;
+    let second = stream_call1_accumulate(resp2, u32::MAX, None, inline_think, None)
+        .await
+        .map_err(|e| (500u16, e))?;
 
     // Fix #2: if the plain-answer fallback ALSO produced nothing, surface a
     // structured error rather than a 200 with a blank answer.
-    if is_fallback && content_buf_call2.trim().is_empty() {
+    if is_fallback && second.content.trim().is_empty() {
         warn!("Plain-answer fallback produced no content; returning structured error");
         return Err((
             502u16,
@@ -1903,35 +1967,17 @@ pub async fn proxy_nonstream_with_thinking_budget(
         ));
     }
 
-    let final_id = if completion_id.is_empty() {
-        comp_id2
-    } else {
-        completion_id
+    let pick = |first: String, second: String| if first.is_empty() { second } else { first };
+    let answer = Collected {
+        usage: usage_of_both(first.usage.as_ref(), second.usage.as_ref()),
+        reasoning: first.reasoning,
+        content: second.content,
+        id: pick(first.id, second.id),
+        model: pick(first.model, second.model),
+        finish_reason: None,
     };
-    let final_model = if model_name.is_empty() {
-        model2
-    } else {
-        model_name
-    };
-
-    let assembled = serde_json::json!({
-        "id": final_id,
-        "object": "chat.completion",
-        "model": final_model,
-        "choices": [{
-            "index": 0,
-            "message": {
-                "role": "assistant",
-                "reasoning_content": if reasoning_buf.is_empty() { serde_json::Value::Null } else { serde_json::Value::String(reasoning_buf) },
-                "content": content_buf_call2,
-                "refusal": serde_json::Value::Null
-            },
-            "logprobs": serde_json::Value::Null,
-            "finish_reason": finish2.unwrap_or_else(|| "stop".to_string())
-        }]
-    });
-
-    Ok((200, serde_json::to_string(&assembled).unwrap_or_default()))
+    let finish = second.finish_reason.unwrap_or_else(|| "stop".to_string());
+    Ok((200, answer.into_completion(finish)))
 }
 
 // =============================================================================
@@ -2505,13 +2551,12 @@ mod tests {
         let thought = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm \"}}]}\n\n";
         let resp = spawn_sse(thought, thought).await;
         let limit = Some(std::time::Duration::from_millis(20));
-        let (reasoning, content, _, _, finish) =
-            stream_call1_accumulate(resp, 2048, None, true, limit)
-                .await
-                .unwrap();
-        assert!(reasoning.starts_with("hm "));
-        assert_eq!(content, "");
-        assert_eq!(finish.as_deref(), Some("length"));
+        let call = stream_call1_accumulate(resp, 2048, None, true, limit)
+            .await
+            .unwrap();
+        assert!(call.reasoning.starts_with("hm "));
+        assert_eq!(call.content, "");
+        assert_eq!(call.finish_reason.as_deref(), Some("length"));
     }
 
     #[tokio::test]
@@ -2527,11 +2572,30 @@ mod tests {
         )
         .await;
         let limit = Some(std::time::Duration::ZERO);
-        let (_, content, _, _, finish) = stream_call1_accumulate(resp, 2048, None, true, limit)
+        let call = stream_call1_accumulate(resp, 2048, None, true, limit)
             .await
             .unwrap();
-        assert_eq!(content, "five cents");
-        assert_eq!(finish.as_deref(), Some("stop"));
+        assert_eq!(call.content, "five cents");
+        assert_eq!(call.finish_reason.as_deref(), Some("stop"));
+    }
+
+    // ── usage_of_both ────────────────────────────────────────────────────────
+    #[test]
+    fn two_calls_count_the_clients_prompt_once_and_everything_generated() {
+        let first = serde_json::json!({ "prompt_tokens": 42, "completion_tokens": 100 });
+        let second = serde_json::json!({ "prompt_tokens": 148, "completion_tokens": 7 });
+        let both = usage_of_both(Some(&first), Some(&second)).unwrap();
+        assert_eq!(
+            both,
+            serde_json::json!({ "prompt_tokens": 42, "completion_tokens": 107, "total_tokens": 149 })
+        );
+    }
+
+    #[test]
+    fn half_a_sum_is_not_reported() {
+        let counts = serde_json::json!({ "prompt_tokens": 42, "completion_tokens": 100 });
+        assert_eq!(usage_of_both(None, Some(&counts)), None);
+        assert_eq!(usage_of_both(Some(&counts), None), None);
     }
 
     // ── thinking_budget_for_context ──────────────────────────────────────────

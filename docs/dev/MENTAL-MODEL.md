@@ -641,7 +641,8 @@ finds it there.
 | After an upgrade the browser shows the new dashboard | `an_unchanged_file_is_not_sent_again` (every page is checked by `ETag`; only files with a hash in their name are kept) |
 | `lmforge stop` lasts although a service is installed, and `lmforge start` works after it, on Windows in a pipe as well | steps "stop lasts" and "start again" in `scripts/util/e2e-core.{sh,ps1}` |
 | Another program on the port is not taken for the daemon | `only_an_lmforge_daemon_counts_as_an_answer` (`src/cli/service.rs`) |
-| Ollama clients get Ollama's answers: streamed by default, one last line, the name they asked for, engine errors as errors | `tests/ollama_api.rs` |
+| Ollama clients get Ollama's answers: streamed by default, one last line, the name they asked for, engine errors as errors and as text | `tests/ollama_api.rs` |
+| Token counts of an answer with a thinking budget cover both engine calls and the client's prompt once | `an_answer_from_two_calls_has_the_counts_of_both`, `a_stream_from_two_calls_ends_with_the_counts_of_both_when_asked` (`tests/thinking_budget_context.rs`) |
 | Unloading frees a model in oMLX too, and `keep_alive` counts per request there | `unloading_a_model_frees_it_in_omlx_under_its_own_name`, `idle_models_go_by_the_keep_alive_of_their_last_request_and_busy_ones_stay` (`src/engine/shared_server.rs`) |
 | A model that the engine silently serves from the CPU is reported | `a_model_the_engine_serves_from_the_cpu_is_noticed_for_this_start_only` (`src/engine/process_pool.rs`) |
 | No dependency has a known vulnerability | CI job "Known vulnerabilities" (`cargo audit`, `npm audit` for what ships) |
@@ -725,6 +726,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2027-01-01 | PR-26 | Answers with a thinking budget have `usage`, in streams too when asked; errors of `/api/chat` and `/api/generate` are a text, as Ollama's |
 | 2026-12-31 | PR-25 | UI on SvelteKit 3, Vite 8 and TypeScript 6; its settings are in `ui/vite.config.js`, and shared code is imported as `#lib/<file>` with the file's extension |
 | 2026-12-31 | PR-24 | `/api/generate` applies the chat template and answers in Ollama's format; `/api/chat` streams when `stream` is absent; whole numbers such as `300.0` are accepted as `keep_alive` |
 | 2026-12-31 | PR-23 | Unloading and per-request `keep_alive` work with oMLX; a model that runs on the CPU although there is a GPU is reported; dependencies without known vulnerabilities, checked in CI |

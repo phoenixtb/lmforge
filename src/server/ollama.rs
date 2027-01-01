@@ -87,13 +87,54 @@ fn json_response(status: StatusCode, body: String) -> axum::response::Response {
         .expect("a status and a static header are valid")
 }
 
-fn bad_request(message: &str) -> axum::response::Response {
+fn error_response(status: StatusCode, message: &str) -> axum::response::Response {
     let body = serde_json::json!({ "error": message });
-    json_response(StatusCode::BAD_REQUEST, body.to_string())
+    json_response(status, body.to_string())
 }
 
+fn bad_request(message: &str) -> axum::response::Response {
+    error_response(StatusCode::BAD_REQUEST, message)
+}
+
+/// The text of an error body, whoever wrote it: the engine and the rest of the
+/// daemon send `{"error": {"message": …}}`, Ollama's clients print `error` as it is.
+fn error_text(body: &str) -> String {
+    let parsed = serde_json::from_str::<serde_json::Value>(body).unwrap_or_default();
+    let error = &parsed["error"];
+    let text = error["message"].as_str().or_else(|| error.as_str());
+    text.unwrap_or(body).to_string()
+}
+
+/// Every refusal of these routes passes here, so none keeps OpenAI's form.
+async fn with_ollama_error(response: axum::response::Response) -> axum::response::Response {
+    if response.status().is_success() {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let body = axum::body::to_bytes(body, MAX_ERROR_BYTES).await;
+    let text = error_text(&String::from_utf8_lossy(&body.unwrap_or_default()));
+    parts.headers.remove(header::CONTENT_LENGTH);
+    parts.headers.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("application/json"),
+    );
+    let body = serde_json::json!({ "error": text }).to_string();
+    Response::from_parts(parts, Body::from(body))
+}
+
+const MAX_ERROR_BYTES: usize = 1024 * 1024;
+
 /// `POST /api/chat`
-pub async fn chat(State(state): State<AppState>, body: Bytes) -> axum::response::Response {
+pub async fn chat(state: State<AppState>, body: Bytes) -> axum::response::Response {
+    with_ollama_error(answer_chat(state, body).await).await
+}
+
+/// `POST /api/generate` — a chat with one message, unless `raw` is set.
+pub async fn generate(state: State<AppState>, body: Bytes) -> axum::response::Response {
+    with_ollama_error(answer_generate(state, body).await).await
+}
+
+async fn answer_chat(State(state): State<AppState>, body: Bytes) -> axum::response::Response {
     let request: serde_json::Value = match serde_json::from_slice(&body) {
         Ok(request) => request,
         Err(e) => return bad_request(&format!("Invalid JSON: {e}")),
@@ -105,8 +146,7 @@ pub async fn chat(State(state): State<AppState>, body: Bytes) -> axum::response:
     answer(&state, &request, Shape::Chat).await
 }
 
-/// `POST /api/generate` — a chat with one message, unless `raw` is set.
-pub async fn generate(State(state): State<AppState>, body: Bytes) -> axum::response::Response {
+async fn answer_generate(State(state): State<AppState>, body: Bytes) -> axum::response::Response {
     let request: serde_json::Value = match serde_json::from_slice(&body) {
         Ok(request) => request,
         Err(e) => return bad_request(&format!("Invalid JSON: {e}")),
@@ -422,13 +462,10 @@ async fn answer(
         .await
         {
             Ok(answer) => ollama_answer(answer, model_id, shape, started.elapsed()),
-            Err(_elapsed) => Response::builder()
-                .status(StatusCode::GATEWAY_TIMEOUT)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    r#"{"error":{"message":"Inference timed out after 300 seconds","type":"server_error"}}"#,
-                ))
-                .unwrap(),
+            Err(_elapsed) => error_response(
+                StatusCode::GATEWAY_TIMEOUT,
+                "Inference timed out after 300 seconds",
+            ),
         }
     } else {
         let answer = proxy::proxy_request(
@@ -680,6 +717,13 @@ fn translate_openai_stream_to_ollama_ndjson(openai: Body, model: &str, shape: Sh
                 let payload = payload.trim();
 
                 let Ok(val) = serde_json::from_str::<serde_json::Value>(payload) else { continue; };
+                // Like Ollama: the error is the last line. A `done` after it would
+                // make half an answer look whole.
+                if val.get("error").is_some_and(|error| !error.is_null()) {
+                    let error = serde_json::json!({ "error": error_text(payload) });
+                    yield Ok(Bytes::from(format!("{error}\n")));
+                    return;
+                }
                 if let Some(usage) = val.get("usage").filter(|usage| usage.is_object()) {
                     end.usage = Some(usage.clone());
                 }

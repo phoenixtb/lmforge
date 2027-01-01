@@ -330,14 +330,54 @@ async fn what_cannot_be_done_is_refused_and_an_engine_error_stays_one() {
             .as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
-        let (status, _) = ask(&engine, "/api/generate", request).await;
+        let (status, lines) = ask(&engine, "/api/generate", request).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{extra}");
+        assert!(lines[0]["error"].is_string(), "{lines:?}");
     }
     assert!(asked(&engine).await.is_empty(), "refused before the engine");
     for stream in [true, false] {
         let request = json!({ "model": "asked:for", "prompt": "Hi", "stream": stream });
         let (status, lines) = ask(&engine, "/api/generate", request).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(lines[0]["error"]["message"], "too long");
+        assert_eq!(lines, [json!({ "error": "too long" })]);
     }
+}
+
+#[tokio::test]
+async fn every_refusal_is_a_text_as_ollama_sends_it() {
+    let engine = engine().await;
+    let image =
+        json!({ "model": "asked:for", "prompt": "What is it?", "images": ["iVBORw0KGgo="] });
+    let keep_alive = json!({ "model": "asked:for", "prompt": "Hi", "keep_alive": "soon" });
+    for (route, request) in [
+        ("/api/generate", &image),
+        ("/api/generate", &keep_alive),
+        (
+            "/api/chat",
+            &json!({ "model": "asked:for", "messages": [], "keep_alive": "soon" }),
+        ),
+    ] {
+        let (status, lines) = ask(&engine, route, request.clone()).await;
+        assert!(status.is_client_error(), "{request}: {status}");
+        assert!(lines[0]["error"].is_string(), "{request}: {lines:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_error_within_a_stream_is_its_last_line() {
+    let engine = MockServer::start().await;
+    let stream = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n",
+        "data: {\"error\":{\"message\":\"out of memory\"}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(stream))
+        .mount(&engine)
+        .await;
+    let request = json!({ "model": "asked:for", "prompt": "Hi" });
+    let (_, lines) = ask(&engine, "/api/generate", request).await;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0]["response"], "Hel");
+    assert_eq!(lines[1], json!({ "error": "out of memory" }));
 }
