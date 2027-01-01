@@ -128,6 +128,8 @@ Notes / overrides:
    two commits ago".
 6. Working tree clean: `git status` shows nothing, `git log origin/main..main`
    shows nothing.
+7. Optional, for tests on real machines before the tag: `gh workflow run release.yml --ref main` builds the same files and
+   runs the same gate without a release. Fetch them with `gh run download <run id>`.
 
 ## 2. Cut the release
 
