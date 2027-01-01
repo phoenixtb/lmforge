@@ -726,6 +726,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2027-01-01 | PR-27 | Desktop app on Tauri 2.13; the bundle formats are listed in `ui/src-tauri/tauri.conf.json` instead of "all" |
 | 2027-01-01 | PR-26 | Answers with a thinking budget have `usage`, in streams too when asked; errors of `/api/chat` and `/api/generate` are a text, as Ollama's |
 | 2026-12-31 | PR-25 | UI on SvelteKit 3, Vite 8 and TypeScript 6; its settings are in `ui/vite.config.js`, and shared code is imported as `#lib/<file>` with the file's extension |
 | 2026-12-31 | PR-24 | `/api/generate` applies the chat template and answers in Ollama's format; `/api/chat` streams when `stream` is absent; whole numbers such as `300.0` are accepted as `keep_alive` |
