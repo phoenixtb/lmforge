@@ -15,10 +15,10 @@
 //! deliberate code change so the version cannot drift via "latest" tags.
 
 use anyhow::{Context, Result, bail};
-use sha2::{Digest, Sha256};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use tracing::{debug, info, warn};
+
+use crate::util::fetch;
 
 /// Pinned uv release. Update intentionally; release notes:
 /// https://github.com/astral-sh/uv/releases
@@ -90,20 +90,27 @@ pub async fn ensure_uv(data_dir: &Path) -> Result<PathBuf> {
     debug!(url = %archive_url, "Fetching uv archive");
 
     let client = crate::util::net::internet_client(
-        reqwest::Client::builder().timeout(std::time::Duration::from_secs(300)),
+        reqwest::Client::builder().timeout(std::time::Duration::from_secs(30)),
     )?;
 
     // Download companion checksum first so we know what to expect.
     let expected_hash = fetch_expected_sha256(&client, &sha_url, &archive_name).await?;
     debug!(hash = %expected_hash, "Got expected sha256");
 
-    // Stream the archive into a temp file (avoids holding 25 MB in memory).
     let tmp_dir = bin_dir.join(".uv-download-tmp");
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir)?;
     let archive_path = tmp_dir.join(&archive_name);
 
-    download_and_hash(&client, &archive_url, &archive_path, &expected_hash).await?;
+    fetch::archive("uv", &archive_url, &archive_path).await?;
+    let actual_hash = fetch::sha256_file(&archive_path)?;
+    if actual_hash != expected_hash {
+        let _ = std::fs::remove_file(&archive_path);
+        bail!(
+            "Checksum mismatch for uv archive — refusing to install.\n  \
+             expected: {expected_hash}\n  actual:   {actual_hash}"
+        );
+    }
 
     // Extract — uv archives contain a single top-level directory with `uv`/`uvx`.
     println!("  ⚙ Extracting uv to {}...", bin_dir.display());
@@ -185,62 +192,6 @@ async fn fetch_expected_sha256(
         );
     }
     Ok(hash)
-}
-
-/// Stream the archive into `dest`, computing sha256 as we go.
-/// Errors out if the computed hash mismatches `expected_hex`.
-async fn download_and_hash(
-    client: &reqwest::Client,
-    url: &str,
-    dest: &Path,
-    expected_hex: &str,
-) -> Result<()> {
-    use futures::StreamExt;
-
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .with_context(|| format!("Failed to start uv download from {}", url))?;
-    if !resp.status().is_success() {
-        bail!("Download failed: HTTP {}", resp.status());
-    }
-    let total = resp.content_length().unwrap_or(0);
-
-    let pb = indicatif::ProgressBar::new(total);
-    pb.set_style(
-        indicatif::ProgressStyle::default_bar()
-            .template("    [{bar:40.cyan/blue}] {bytes}/{total_bytes} ({eta})")
-            .unwrap()
-            .progress_chars("█▓░"),
-    );
-
-    let mut file =
-        std::fs::File::create(dest).with_context(|| format!("Cannot create {}", dest.display()))?;
-    let mut stream = resp.bytes_stream();
-    let mut hasher = Sha256::new();
-    let mut got: u64 = 0;
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.context("Network error mid-download")?;
-        hasher.update(&bytes);
-        file.write_all(&bytes)?;
-        got += bytes.len() as u64;
-        pb.set_position(got);
-    }
-    pb.finish_and_clear();
-
-    let actual_hex = format!("{:x}", hasher.finalize());
-    if actual_hex != expected_hex {
-        let _ = std::fs::remove_file(dest);
-        bail!(
-            "Checksum mismatch for uv archive — refusing to install.\n  \
-             expected: {}\n  actual:   {}",
-            expected_hex,
-            actual_hex
-        );
-    }
-    debug!(hex = %actual_hex, bytes = got, "uv archive integrity verified");
-    Ok(())
 }
 
 /// Extract uv archive into `dest_dir`. Supports `.tar.gz` (Unix) and `.zip` (Windows).

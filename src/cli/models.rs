@@ -609,10 +609,12 @@ mod tests {
     }
 
     /// Two quantizations as v0.3.0 pulled them, and a port that no daemon uses.
-    async fn mixed_folder(dir: &std::path::Path) -> (LmForgeConfig, tokio::net::TcpListener) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    /// The socket holds the daemon's port, and refuses connections until it listens.
+    fn mixed_folder(dir: &std::path::Path) -> (LmForgeConfig, tokio::net::TcpSocket) {
+        let port = tokio::net::TcpSocket::new_v4().unwrap();
+        port.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let mut config = LmForgeConfig::default();
-        config.port = listener.local_addr().unwrap().port();
+        config.port = port.local_addr().unwrap().port();
         config.data_dir = Some(dir.to_string_lossy().into_owned());
         config.models_dir = Some(dir.join("models").to_string_lossy().into_owned());
         let folder = config.models_dir().join("qwen3-0.6b-gguf");
@@ -626,13 +628,13 @@ mod tests {
             idx.add(entry);
         }
         idx.save(dir, &config.models_dir()).unwrap();
-        (config, listener)
+        (config, port)
     }
 
     #[tokio::test]
     async fn an_empty_index_is_filled_at_start_and_other_folders_are_left_out() {
         let dir = tempfile::tempdir().unwrap();
-        let (config, _port) = mixed_folder(dir.path()).await;
+        let (config, _port) = mixed_folder(dir.path());
         let index = |config: &LmForgeConfig| {
             ModelIndex::load(&config.data_dir(), &config.models_dir()).unwrap()
         };
@@ -664,8 +666,7 @@ mod tests {
     #[tokio::test]
     async fn scan_separates_quantizations_that_share_a_folder() {
         let dir = tempfile::tempdir().unwrap();
-        let (config, listener) = mixed_folder(dir.path()).await;
-        drop(listener); // no daemon
+        let (config, _no_daemon) = mixed_folder(dir.path());
         let notice = mixed_folders_notice(&config).unwrap();
         assert!(notice.contains("qwen3-0.6b-gguf"), "{notice}");
         let apart = [
@@ -690,8 +691,7 @@ mod tests {
     #[tokio::test]
     async fn another_machine_with_the_same_models_folder_finds_them_by_a_scan() {
         let dir = tempfile::tempdir().unwrap();
-        let (config, listener) = mixed_folder(dir.path()).await;
-        drop(listener);
+        let (config, _no_daemon) = mixed_folder(dir.path());
         let mut other = config.clone();
         other.data_dir = Some(dir.path().join("other").to_string_lossy().into_owned());
         std::fs::create_dir_all(other.data_dir()).unwrap();
@@ -710,8 +710,7 @@ mod tests {
     #[tokio::test]
     async fn scan_gives_separated_models_without_a_name_their_shortcuts() {
         let dir = tempfile::tempdir().unwrap();
-        let (config, listener) = mixed_folder(dir.path()).await;
-        drop(listener);
+        let (config, _no_daemon) = mixed_folder(dir.path());
         let mut idx = ModelIndex::load(dir.path(), &config.models_dir()).unwrap();
         idx.models.truncate(1);
         idx.models[0].id = "qwen3-0.6b-gguf".to_string();
@@ -743,7 +742,8 @@ mod tests {
             (loaded("another"), true),
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let (config, listener) = mixed_folder(dir.path()).await;
+            let (config, port) = mixed_folder(dir.path());
+            let listener = port.listen(16).unwrap();
             let server = tokio::spawn(async { axum::serve(listener, daemon).await });
             let scan = ModelsAction::Scan { prune: false };
             run(&config, scan).await.unwrap();
