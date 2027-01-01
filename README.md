@@ -415,6 +415,8 @@ For tools that target Ollama (Open WebUI, Continue, etc.):
 As in Ollama, answers are streamed unless `"stream": false`, a request without a prompt or messages loads the model
 (or unloads it with `"keep_alive": 0`), and `/api/generate` applies the model's chat template unless `"raw": true`.
 `suffix` and `template` are refused with 400, and `context` is ignored: use `/api/chat` for conversations.
+An error is a text (`{"error": "…"}`), within a stream the last line; only a refusal for a missing or wrong key has the
+[form of the other routes](docs/contracts/http-auth.md).
 
 ### LMForge-native (`/lf/*`)
 
@@ -731,6 +733,10 @@ The `lmforge.status = "call2_prefill"` event marks the start of the KV-cache pre
 gap (typically 5–15 seconds for 4B models with a 4096-token budget). Clients can use
 this to show a "Generating answer…" indicator. Standard OpenAI clients ignore the
 `lmforge` extension field — it is fully backward-compatible.
+
+`usage` counts both calls: `prompt_tokens` is the prompt you sent, `completion_tokens` the thinking and the answer. It is
+missing when thinking was stopped after 90 s, because the engine then reports no count. A stream has it when you send
+`"stream_options": {"include_usage": true}`.
 
 > **Note:** The two-call orchestrator runs on the thinking engines that respond to
 > `enable_thinking` — oMLX (native `reasoning_content`) and llama.cpp / SGLang
