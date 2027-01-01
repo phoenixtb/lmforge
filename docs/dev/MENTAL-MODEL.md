@@ -728,6 +728,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2027-01-01 | PR-29a | The install lifecycle is tested on ARM Linux, in CI and with the file of a release |
 | 2027-01-01 | PR-29 | Downloads of models and engines continue after a dropped connection, and have no time limit as a whole |
 | 2027-01-01 | PR-28 | UI without deprecated Svelte syntax: runes in every component, `class={[…]}`, `{const …}`, `{@render}`, `{@attach}`; a warning of `svelte-check` fails CI |
 | 2027-01-01 | PR-27 | Desktop app on Tauri 2.13; the bundle formats are listed in `ui/src-tauri/tauri.conf.json` instead of "all" |

@@ -397,6 +397,8 @@ jobs:
         include:
           - os: ubuntu-latest
             asset: lmforge-linux-x86_64
+          - os: ubuntu-24.04-arm
+            asset: lmforge-linux-arm64
           # macos-15+: the jundot/omlx Homebrew formula requires Sequoia
           # ("does not run on macOS versions older than Sequoia" — broke the
           # v0.1.8 gate on macos-14). Build jobs pin MACOSX_DEPLOYMENT_TARGET=14.0

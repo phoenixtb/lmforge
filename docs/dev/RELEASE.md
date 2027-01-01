@@ -140,7 +140,7 @@ git push origin vX.Y.Z
 
 1. Builds core binaries (macos-arm64, linux-x86_64, linux-arm64, windows-x86_64)
    and UI bundles (macOS DMG; Linux `.deb` + `.rpm` + `.AppImage`; Windows NSIS exe).
-2. **e2e-gate**: runs the full install lifecycle on ubuntu/macos/windows using
+2. **e2e-gate**: runs the full install lifecycle on Linux (x86_64, arm64), macOS and Windows using
    the artifacts that will ship. If any platform fails, **no release is
    created** — fix, delete the tag (`git push origin :refs/tags/vX.Y.Z`,
    `git tag -d vX.Y.Z`), and retag once main is green again. Never reuse a
