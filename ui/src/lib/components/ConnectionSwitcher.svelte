@@ -84,7 +84,7 @@
 <div class="switcher">
   <div class="labels">
     <span class="label">Select engine</span>
-    <span class="kind mono" class:local={isLocal}><span class="dot"></span>{isLocal ? 'local' : 'remote'}</span>
+    <span class={['kind mono', { local: isLocal }]}><span class="dot"></span>{isLocal ? 'local' : 'remote'}</span>
   </div>
   <button
     type="button"
@@ -104,7 +104,7 @@
 {#if open}
   <div class="menu" role="menu" tabindex="-1" aria-label="Engine" style={place} bind:this={menu} onkeydown={move}>
     {#each connections.all as { name, address } (address)}
-      {@const active = address === connections.active.address}
+      {const active = $derived(address === connections.active.address)}
       <button type="button" class="item" role="menuitemradio" aria-checked={active} tabindex="-1" onclick={() => choose(address)}>
         {@render icon(address)}
         <span class="text">

@@ -64,7 +64,7 @@
 </script>
 
 {#snippet field(kind: 'gpu' | 'system', label: string, what: Memory | undefined, limit: number | null | undefined)}
-  {@const id = `${kind}-limit`}
+  {const id = $derived(`${kind}-limit`)}
   <div class="row">
     <div class="labels">
       <label for={id}>{label}</label>
@@ -77,7 +77,7 @@
       />
       <span aria-hidden="true">GB</span>
     </div>
-    <p id="{id}-note" class="note" class:wrong={limit === undefined} role="status">
+    <p id="{id}-note" class={['note', { wrong: limit === undefined }]} role="status">
       {#if limit === undefined}
         Enter a number above 0, or nothing for no limit.
       {:else if limit !== null && what && limit >= what.total}

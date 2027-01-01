@@ -3,29 +3,29 @@
   import { fmtUptime } from '#lib/api.ts';
 
   // Derive display values from the reactive store
-  $: status    = $statusStore.overall_status;
-  $: engineId  = $statusStore.engine_id;
-  $: metrics   = $statusStore.metrics;
-  $: models    = Object.values($statusStore.running_models);
-  $: ttft      = metrics.ttft_avg_ms > 0 ? `${Math.round(metrics.ttft_avg_ms)} ms` : '—';
-  $: uptime    = metrics.uptime_secs > 0 ? fmtUptime(metrics.uptime_secs) : '—';
-  $: model     = models.length > 0 ? models[0].model_id : '—';
+  let status    = $derived($statusStore.overall_status);
+  let engineId  = $derived($statusStore.engine_id);
+  let metrics   = $derived($statusStore.metrics);
+  let models    = $derived(Object.values($statusStore.running_models));
+  let ttft      = $derived(metrics.ttft_avg_ms > 0 ? `${Math.round(metrics.ttft_avg_ms)} ms` : '—');
+  let uptime    = $derived(metrics.uptime_secs > 0 ? fmtUptime(metrics.uptime_secs) : '—');
+  let model     = $derived(models.length > 0 ? models[0].model_id : '—');
 
-  $: dotClass = {
+  let dotClass = $derived({
     ready:    'dot dot--ready',
     degraded: 'dot dot--degraded',
     error:    'dot dot--error',
     starting: 'dot dot--starting',
     stopped:  'dot dot--offline',
-  }[status] ?? 'dot dot--offline';
+  }[status] ?? 'dot dot--offline');
 
-  $: statusLabel = {
+  let statusLabel = $derived({
     ready:    'Ready',
     degraded: 'Degraded',
     error:    'Error',
     starting: 'Starting',
     stopped:  'Offline',
-  }[status] ?? 'Offline';
+  }[status] ?? 'Offline');
 </script>
 
 <!--
@@ -37,7 +37,7 @@
   <!-- Status indicator -->
   <div class="statusbar-group">
     <span class={dotClass}></span>
-    <span class="statusbar-label" class:muted={status === 'stopped'}>{statusLabel}</span>
+    <span class={['statusbar-label', { muted: status === 'stopped' }]}>{statusLabel}</span>
   </div>
 
   {#if $isOnline}

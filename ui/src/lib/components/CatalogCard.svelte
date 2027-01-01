@@ -1,83 +1,41 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { pullModel, fmtBytes, type CatalogEntry, type PullProgress } from '#lib/api.ts';
   import { toast } from '#lib/stores/toasts.ts';
   import { statusStore, activePull } from '#lib/stores/status.ts';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 
-  export let entry: CatalogEntry;
-  /** Set of installed catalog shortcuts (model ids) — for "Already installed" indicator */
-  export let installedIds: Set<string> = new Set();
-  /** Called after a successful pull so the parent can refresh the installed list */
-  export let onPulled: () => void = () => {};
-  /** When true (Discover tab), show a link to open the model page on HuggingFace */
-  export let showHfLink = false;
-
-  // ── Pull state ──────────────────────────────────────────────────────────────
-  let pulling    = false;
-  let progress: PullProgress | null = null;
-  let cancelFn: (() => void) | null = null;
-  let pullError: string | null = null;
-
-  $: installed = installedIds.has(entry.shortcut);
-
-  // ── Global pull reflection ────────────────────────────────────────────────
-  // The daemon publishes the in-flight pull in /lf/status (→ statusStore).
-  // When THIS card's model is the one being pulled but this instance doesn't
-  // own the live SSE stream (e.g. after navigating away and back, or it was
-  // started elsewhere), mirror that progress so the tile still shows the
-  // pulling state instead of a dead "Pull" button.
-  $: globalPull = (!pulling && !installed
-      && $activePull && $activePull.model === entry.shortcut)
-    ? $activePull
-    : null;
-
-  // Effective progress: local live stream when we own it, else the global snapshot.
-  $: effProgress = pulling
-    ? progress
-    : (globalPull
-        ? {
-            file: globalPull.error ? `✕ ${globalPull.error}` : globalPull.file,
-            downloaded_bytes: globalPull.downloaded_bytes,
-            total_bytes: globalPull.total_bytes,
-            speed_bps: 0,
-            done: globalPull.done,
-          }
-        : null);
-  $: showPulling = pulling || !!globalPull;
-
-  $: pct = effProgress && effProgress.total_bytes > 0
-    ? Math.round((effProgress.downloaded_bytes / effProgress.total_bytes) * 100)
-    : 0;
-  $: speed = (pulling && progress?.speed_bps) ? `${fmtBytes(progress.speed_bps)}/s` : '';
-
-  // When a global pull for THIS model finishes (snapshot disappears), refresh the
-  // installed list so the tile flips to "Installed" without a manual reload.
-  let wasGlobalPulling = false;
-  $: {
-    const now = !!globalPull;
-    if (wasGlobalPulling && !now) onPulled();
-    wasGlobalPulling = now;
+  interface Props {
+    entry: CatalogEntry;
+    /** Set of installed catalog shortcuts (model ids) — for "Already installed" indicator */
+    installedIds?: Set<string>;
+    /** Called after a successful pull so the parent can refresh the installed list */
+    onPulled?: () => void;
+    /** When true (Discover tab), show a link to open the model page on HuggingFace */
+    showHfLink?: boolean;
+    /**
+     * Real size in bytes from HuggingFace:
+     *   undefined = batch fetch still in flight → show loading skeleton
+     *   null      = HF returned no size data   → show nothing
+     *   number    = real bytes                 → show formatted size
+     */
+    sizeBytes?: number | null;
   }
 
-  /**
-   * Real size in bytes from HuggingFace:
-   *   undefined = batch fetch still in flight → show loading skeleton
-   *   null      = HF returned no size data   → show nothing
-   *   number    = real bytes                 → show formatted size
-   */
-  export let sizeBytes: number | null | undefined = undefined;
-  $: sizeLabel = (sizeBytes != null && sizeBytes > 0) ? fmtBytes(sizeBytes) : null;
+  let {
+    entry,
+    installedIds = new Set(),
+    onPulled = () => {},
+    showHfLink = false,
+    sizeBytes,
+  }: Props = $props();
 
-  // ── Engine compatibility ──────────────────────────────────────────────────────
-  $: requiredFormat = (() => {
-    const id = ($statusStore.engine_id ?? '').toLowerCase();
-    if (id.includes('mlx') || id === 'omlx')                  return 'mlx';
-    if (id.includes('sglang') || id.includes('safetensors'))  return 'safetensors';
-    if (id.includes('llama') || id.includes('gguf'))          return 'gguf';
-    return null;
-  })();
-  $: incompatible = !!requiredFormat && !!entry.format && entry.format !== requiredFormat;
-  let showIncompatWarning = false;
+  // ── Pull state ──────────────────────────────────────────────────────────────
+  let pulling    = $state(false);
+  let progress = $state<PullProgress | null>(null);
+  let cancelFn: (() => void) | null = null;
+  let pullError: string | null = $state(null);
+  let showIncompatWarning = $state(false);
 
   // ── Role → badge colour ──────────────────────────────────────────────────────
   const ROLE_CLS: Record<string, string> = {
@@ -131,6 +89,54 @@
     pulling  = false;
     progress = null;
   }
+
+  let installed = $derived(installedIds.has(entry.shortcut));
+  // ── Global pull reflection ────────────────────────────────────────────────
+  // The daemon publishes the in-flight pull in /lf/status (→ statusStore).
+  // When THIS card's model is the one being pulled but this instance doesn't
+  // own the live SSE stream (e.g. after navigating away and back, or it was
+  // started elsewhere), mirror that progress so the tile still shows the
+  // pulling state instead of a dead "Pull" button.
+  let globalPull = $derived((!pulling && !installed
+      && $activePull && $activePull.model === entry.shortcut)
+    ? $activePull
+    : null);
+  // Effective progress: local live stream when we own it, else the global snapshot.
+  let effProgress = $derived(pulling
+    ? progress
+    : (globalPull
+        ? {
+            file: globalPull.error ? `✕ ${globalPull.error}` : globalPull.file,
+            downloaded_bytes: globalPull.downloaded_bytes,
+            total_bytes: globalPull.total_bytes,
+            speed_bps: 0,
+            done: globalPull.done,
+          }
+        : null));
+  let showPulling = $derived(pulling || !!globalPull);
+  let pct = $derived(effProgress && effProgress.total_bytes > 0
+    ? Math.round((effProgress.downloaded_bytes / effProgress.total_bytes) * 100)
+    : 0);
+  let speed = $derived((pulling && progress?.speed_bps) ? `${fmtBytes(progress.speed_bps)}/s` : '');
+  // When a global pull for THIS model finishes (snapshot disappears), refresh the
+  // installed list so the tile flips to "Installed" without a manual reload.
+  let wasGlobalPulling = false;
+  $effect(() => {
+    const now = !!globalPull;
+    if (wasGlobalPulling && !now) untrack(onPulled);
+    wasGlobalPulling = now;
+  });
+
+  let sizeLabel = $derived((sizeBytes != null && sizeBytes > 0) ? fmtBytes(sizeBytes) : null);
+  // ── Engine compatibility ──────────────────────────────────────────────────────
+  let requiredFormat = $derived.by(() => {
+    const id = ($statusStore.engine_id ?? '').toLowerCase();
+    if (id.includes('mlx') || id === 'omlx')                  return 'mlx';
+    if (id.includes('sglang') || id.includes('safetensors'))  return 'safetensors';
+    if (id.includes('llama') || id.includes('gguf'))          return 'gguf';
+    return null;
+  });
+  let incompatible = $derived(!!requiredFormat && !!entry.format && entry.format !== requiredFormat);
 </script>
 
 <ConfirmDialog
@@ -144,7 +150,7 @@
   oncancel={() => showIncompatWarning = false}
 />
 
-<div class="cat-card" class:pulling={showPulling} class:installed class:incompatible>
+<div class={['cat-card', { pulling: showPulling, installed, incompatible }]}>
   <!-- ── Header ── -->
   <div class="cat-top">
     <div class="cat-id-row">

@@ -135,9 +135,9 @@
   <!-- Global in-flight download (driven by /lf/status; visible even if the
        originating stream was lost). Hidden while THIS panel owns a live pull. -->
   {#if $activePull && !pulling}
-    {@const gpPct = $activePull.total_bytes > 0
+    {const gpPct = $derived($activePull.total_bytes > 0
       ? Math.round(($activePull.downloaded_bytes / $activePull.total_bytes) * 100)
-      : 0}
+      : 0)}
     <div class="global-pull" role="status" aria-live="polite">
       <span class="gp-spinner"></span>
       <div class="gp-body">
@@ -157,7 +157,7 @@
   {/if}
 
   <!-- Input card -->
-  <div class="ap-card" class:pulling class:succeeded>
+  <div class={['ap-card', { pulling, succeeded }]}>
     <div class="input-row">
       <div class="input-wrap">
         <input
@@ -170,7 +170,7 @@
           onkeydown={(e) => e.key === 'Enter' && startPull()}
         />
         {#if inputType !== 'empty' && !pulling}
-          <span class="input-type-badge" class:local={inputType === 'local'} class:shortcut={inputType === 'shortcut'}>
+          <span class={['input-type-badge', { local: inputType === 'local', shortcut: inputType === 'shortcut' }]}>
             {inputType === 'hf-repo' ? 'HF repo' : inputType === 'local' ? 'local path' : 'shortcut'}
           </span>
         {/if}

@@ -58,7 +58,7 @@
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_interactive_supports_focus -->
   <div class="dialog-backdrop" onclick={handleBackdrop} role="dialog" aria-modal="true" aria-labelledby="dlg-title" tabindex="-1">
-    <div class="dialog" class:danger>
+    <div class={['dialog', { danger }]}>
       <div class="dlg-header">
         {#if danger}<span class="dlg-icon">⚠</span>{/if}
         <h3 id="dlg-title" class="dlg-title">{title}</h3>
@@ -70,9 +70,7 @@
         <button class="btn btn--ghost btn--sm" onclick={handleCancel}>{cancelLabel}</button>
         <!-- svelte-ignore a11y_autofocus -->
         <button
-          class="btn btn--sm"
-          class:btn--danger={danger}
-          class:btn--primary={!danger}
+          class={['btn btn--sm', { 'btn--danger': danger, 'btn--primary': !danger }]}
           onclick={handleConfirm}
           autofocus
         >
