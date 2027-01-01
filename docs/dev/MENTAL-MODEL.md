@@ -697,7 +697,7 @@ finds it there.
 | `swiftc` ignores `MACOSX_DEPLOYMENT_TARGET` | it targets the build host's OS unless given `-target`, so the GPU probe silently required the build machine's macOS | `build.rs` derives `-target` from the variable (default 12.0, the probe's API floor); check with `vtool -show-build` |
 | A headless Linux host has no API after reboot | the user unit runs only while the user's service manager does, which needs a login session unless linger is on | `lmforge service status` shows `Linger`; run the printed `sudo loginctl enable-linger <user>` |
 | A container exits right after "LMForge started" | `lmforge start` detaches, and a container ends with its first process | always pass `--foreground` when overriding the image's command |
-| A container stops with "Permission denied" after an upgrade | the image runs as user 10001; volumes of images up to v0.3.2 belong to root | hand the volume over once (README, "Docker") |
+| A container stops with "Permission denied" after an upgrade | the image runs as user 10001; volumes of images up to v0.3.2 belong to root | hand the volume over once (README, "Container image") |
 | `lmforge start \| Out-Null` never returns on Windows | a pipe ends when its last holder closes it, and `Command::spawn` gives a child every inheritable handle, so the daemon held the pipe. Up to v0.3.2 | start detached processes through `spawn_detached` (`src/util/subprocess.rs`) |
 | "No CA certificates were loaded from the system" | the TLS library refuses to build a client without them, even for plain HTTP | install `ca-certificates`. In code: `local_client` for this machine, `internet_client` for downloads (`src/util/net.rs`) |
 | An old binary gives `api_key` full rights again | v0.3.0 and earlier do not know `admin_key` and ignore it | change `api_key` before a downgrade |
@@ -728,6 +728,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2027-01-01 | PR-30 | v0.3.3: version, release text, and a trial run of the release workflow without a tag |
 | 2027-01-01 | PR-29a | The install lifecycle is tested on ARM Linux, in CI and with the file of a release |
 | 2027-01-01 | PR-29 | Downloads of models and engines continue after a dropped connection, and have no time limit as a whole |
 | 2027-01-01 | PR-28 | UI without deprecated Svelte syntax: runes in every component, `class={[…]}`, `{const …}`, `{@render}`, `{@attach}`; a warning of `svelte-check` fails CI |

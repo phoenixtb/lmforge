@@ -22,6 +22,8 @@ on:
   push:
     tags:
       - "v*"
+  # A trial run: the same files and the same gate, but no release.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -42,7 +44,10 @@ jobs:
 
       # Here, so that a release without its text fails in the first minute.
       - name: Check the release notes
-        run: scripts/util/release-notes.sh "$GITHUB_REF_NAME" > /dev/null
+        run: |
+          version="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          [ "$GITHUB_REF_TYPE" = tag ] && version="$GITHUB_REF_NAME"
+          scripts/util/release-notes.sh "$version" > /dev/null
 
       - uses: actions/setup-node@v6
         with:
@@ -464,6 +469,7 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────────
   release:
     name: Draft Release
+    if: github.ref_type == 'tag'
     needs: [build-core, build-ui, e2e-gate]
     runs-on: ubuntu-22.04
 
