@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use futures::StreamExt;
 use reqwest::{Client, StatusCode, header};
 use sha2::{Digest, Sha256};
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 /// So long without a byte means the connection is gone. There is no limit on the
 /// whole download: that would only refuse large files on slow lines.
@@ -209,7 +209,7 @@ impl Fetch<'_> {
                 bail!("The server sent {size} bytes for a file of {total}; removed it.")
             }
             _ => {
-                info!(url = self.url, bytes = size, "Download complete");
+                debug!(url = self.url, bytes = size, "Download complete");
                 Ok(Ended::Complete(size))
             }
         }

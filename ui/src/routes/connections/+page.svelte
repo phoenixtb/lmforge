@@ -44,6 +44,7 @@
   async function test(connection: Connection) {
     const { address } = connection;
     testing = address;
+    delete results[address]; // a certificate must not be trusted on an old result
     results[address] = await probe(connection, null);
     testing = null;
   }
@@ -60,9 +61,13 @@
 
   async function testForm() {
     if (!form) return;
+    const { address, certificate, key } = form;
     busy = true;
-    formResult = await probe(form, form.key.trim() || null);
+    formResult = null;
+    const result = await probe({ address, certificate }, key.trim() || null);
     busy = false;
+    // The user may have typed on meanwhile, or closed the form.
+    if (form?.address === address && form.certificate === certificate) formResult = result;
   }
 
   /** Engines found on the network that are not in the list; null before a search. */
