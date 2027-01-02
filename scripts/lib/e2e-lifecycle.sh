@@ -275,6 +275,24 @@ e2e_service_status_ok() {
     [[ "$out" == *"reachable at http"* ]]
 }
 
+# Each upgrade must fail and leave the daemon that runs, not one that was started
+# again: a file that is missing, one that is no program, a download that fails.
+e2e_failed_upgrade_changes_nothing() {
+    local before after bad dir
+    before=$(pgrep -x lmforge | sort | tr '\n' ' ')
+    dir=$(mktemp -d); echo "not a program" > "$dir/text"
+    for bad in "LMFORGE_LOCAL_BIN=$dir/missing" "LMFORGE_LOCAL_BIN=$dir/text" "LMFORGE_VERSION=v0.0.0"; do
+        if env -u LMFORGE_LOCAL_BIN LMFORGE_UPGRADE=1 "$bad" bash "$E2E_REPO_ROOT/scripts/install-core.sh" >"$dir/log" 2>&1; then
+            cat "$dir/log"; echo "the upgrade with $bad did not fail"; return 1
+        fi
+        tail -2 "$dir/log"
+    done
+    rm -rf "$dir"
+    after=$(pgrep -x lmforge | sort | tr '\n' ' ')
+    [[ -n "$before" && "$before" == "$after" ]] || { echo "processes before: $before, after: $after"; return 1; }
+    e2e_health_ok
+}
+
 # The service manager restarts a daemon that crashed, not one that was stopped.
 e2e_stop_lasts() {
     "$E2E_BIN" stop

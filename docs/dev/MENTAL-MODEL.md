@@ -641,6 +641,7 @@ finds it there.
 | Other sites cannot put the dashboard in a frame; a missing script is a 404, not a page | `a_folder_serves_the_dashboard`, `the_binary_serves_the_dashboard` |
 | Every install has the dashboard, from the binary alone | step "dashboard" in `scripts/util/e2e-core.{sh,ps1}`; the E2E workflow deletes the bundle folder first |
 | After an upgrade the browser shows the new dashboard | `an_unchanged_file_is_not_sent_again` (every page is checked by `ETag`; only files with a hash in their name are kept) |
+| A failed upgrade changes nothing: the engine that runs stays up until the new file is there and is a program | step "failed upgrade" in `scripts/util/e2e-core.{sh,ps1}`: a missing file, a text file, a version that does not exist |
 | `lmforge stop` lasts although a service is installed, and `lmforge start` works after it, on Windows in a pipe as well | steps "stop lasts" and "start again" in `scripts/util/e2e-core.{sh,ps1}` |
 | Another program on the port is not taken for the daemon | `only_an_lmforge_daemon_counts_as_an_answer` (`src/cli/service.rs`) |
 | Ollama clients get Ollama's answers: streamed by default, one last line, the name they asked for, engine errors as errors and as text | `tests/ollama_api.rs` |
@@ -729,6 +730,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2027-01-02 | PR-33 | `install-core.*` gets and checks the new file before it stops the engine; a failed upgrade changes nothing |
 | 2027-01-02 | PR-32 | A file is called `<name>.part` until its download is complete and checked; `models scan` leaves out models whose download did not end |
 | 2027-01-01 | PR-31 | The Engines page offers no certificate to trust while a test runs, and drops the result of a test when the address has changed |
 | 2027-01-01 | PR-30 | v0.3.3: version, release text, and a trial run of the release workflow without a tag |

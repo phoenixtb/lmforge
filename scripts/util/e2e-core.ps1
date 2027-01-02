@@ -32,6 +32,7 @@ E2eStep "sysinfo"              { E2eSysinfoOk }
 E2eStep "dashboard"            { E2eDashboardOk }
 E2eStep "service status"       { E2eServiceStatusOk }
 E2eStep "autostart registered" { E2eAutostartRegistered }
+E2eStep "failed upgrade"       { E2eFailedUpgradeChangesNothing }
 E2eStep "stop lasts"           { E2eStopLasts }
 E2eStep "start again"          { E2eStartAgain }
 E2eStep "uninstall-core"       { E2eUninstallCore }
