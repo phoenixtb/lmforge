@@ -341,6 +341,12 @@ fn translate_request(req: &Value) -> Result<TranslatedRequest, ApiError> {
             chat.insert(k.into(), v.clone());
         }
     }
+    // The same switch under the name other servers use.
+    if !chat.contains_key("think")
+        && let Some(v) = obj.get("enable_thinking").filter(|v| v.is_boolean())
+    {
+        chat.insert("think".into(), v.clone());
+    }
 
     let stream = obj.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
     chat.insert("stream".into(), json!(stream));

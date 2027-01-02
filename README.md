@@ -696,7 +696,7 @@ that support optional reasoning without being dedicated reasoning builds.
 
 | Parameter | Type | Description |
 |---|---|---|
-| `think` | bool | Enable thinking mode. Required for the budget path. |
+| `think` | bool | Enable thinking mode. Required for the budget path. `enable_thinking`, the name other servers use, is read as `think` when that is missing. |
 | `thinking_budget` | int | Max reasoning tokens (Call 1 cap). Triggers the two-call path when set. |
 | `stream_reasoning_deltas` | bool | Forward live reasoning tokens to the client during Call 1. |
 | `stream` | bool | Must be `true` for the two-call path. |
