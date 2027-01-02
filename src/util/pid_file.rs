@@ -89,13 +89,14 @@ pub(crate) mod test_support {
         #[cfg(unix)]
         pub fn with_argument(arg: &std::path::Path) -> Self {
             let mut cmd = Command::new("sh");
-            cmd.args(["-c", "sleep 60; :"]).arg(arg);
+            // Waits itself, as a child of the shell would outlive it.
+            cmd.args(["-c", "read _"]).arg(arg);
             Self::spawn(cmd)
         }
 
         fn spawn(mut cmd: Command) -> Self {
             Self(
-                cmd.stdin(Stdio::null())
+                cmd.stdin(Stdio::piped())
                     .stdout(Stdio::null())
                     .spawn()
                     .unwrap(),

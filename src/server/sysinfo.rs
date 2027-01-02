@@ -57,20 +57,18 @@ struct ProbeOutput {
 // ── CPU + system memory sampling ──────────────────────────────────────────────
 
 fn sample_sys() -> (f32, Vec<f32>, f32, f32, f32, f32) {
-    use sysinfo::{CpuRefreshKind, MemoryRefreshKind, System};
+    use crate::hardware::ram;
+    use sysinfo::{CpuRefreshKind, System};
 
     let mut sys = System::new();
     sys.refresh_cpu_specifics(CpuRefreshKind::nothing().with_cpu_usage());
     std::thread::sleep(std::time::Duration::from_millis(100));
     sys.refresh_cpu_specifics(CpuRefreshKind::nothing().with_cpu_usage());
-    sys.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
 
     let cpu_pct = sys.global_cpu_usage();
     let cores: Vec<f32> = sys.cpus().iter().take(32).map(|c| c.cpu_usage()).collect();
-    let b2g = |b: u64| b as f32 / 1_073_741_824.0;
-    let total = b2g(sys.total_memory());
-    let used = b2g(sys.used_memory());
-    let avail = b2g(sys.available_memory());
+    let ram = ram::now();
+    let [total, used, avail] = [ram.total, ram.used, ram.available].map(ram::gb);
     let pct = if total > 0.0 {
         (used / total * 100.0).clamp(0.0, 100.0)
     } else {

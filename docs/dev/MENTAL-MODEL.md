@@ -644,6 +644,8 @@ finds it there.
 | A failed upgrade changes nothing: the engine that runs stays up until the new file is there and is a program | step "failed upgrade" in `scripts/util/e2e-core.{sh,ps1}`: a missing file, a text file, a version that does not exist |
 | `enable_thinking`, the switch of other servers, does the same as `think` on every engine | `enable_thinking_means_the_same_as_think_on_every_engine`, `think_and_the_template_kwargs_win_over_enable_thinking` |
 | A rerank answer never names a document that was not sent, and long documents are tokenised in parallel | `a_result_for_a_document_that_was_not_sent_is_refused`, `long_documents_are_fitted_at_the_same_time_and_keep_their_places` |
+| In a container or a systemd unit with a memory limit, the limit counts, and the page cache in it as available | `hardware::ram` tests; step "counts the memory limit" in `scripts/util/test-docker-image.sh` |
+| `lmforge pull` before `lmforge init` picks the format for the hardware (MLX on a Mac) | `without_usable_hardware_json_the_format_follows_the_hardware_found_now` |
 | `lmforge stop` lasts although a service is installed, and `lmforge start` works after it, on Windows in a pipe as well | steps "stop lasts" and "start again" in `scripts/util/e2e-core.{sh,ps1}` |
 | Another program on the port is not taken for the daemon | `only_an_lmforge_daemon_counts_as_an_answer` (`src/cli/service.rs`) |
 | Ollama clients get Ollama's answers: streamed by default, one last line, the name they asked for, engine errors as errors and as text | `tests/ollama_api.rs` |
@@ -732,6 +734,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2027-01-02 | PR-35 | RAM is what the cgroup allows; `pull` works before `init` on a Mac; the app names the firewall when a found engine does not answer |
 | 2027-01-02 | PR-34 | `enable_thinking` is read as `think`; rerank tokenises four documents at a time and refuses an index the engine made up |
 | 2027-01-02 | PR-33 | `install-core.*` gets and checks the new file before it stops the engine; a failed upgrade changes nothing |
 | 2027-01-02 | PR-32 | A file is called `<name>.part` until its download is complete and checked; `models scan` leaves out models whose download did not end |

@@ -165,6 +165,20 @@ it('fills in an engine found on the network, and offers no known one', async () 
   expect(screen.getByText('AB:CD')).toBeInTheDocument();
 });
 
+it('names the firewall when a found engine does not answer, but not for an address the user typed', async () => {
+  probe = { result: 'unreachable', reason: 'timed out' };
+  found = [{ name: 'workshop', address: 'http://192.168.1.30:11430' }];
+  show();
+  await click('Add an engine…');
+  await click('Find engines on this network');
+  await user.click(screen.getByRole('button', { name: /workshop/ }));
+  expect(screen.getByText(/firewall/)).toBeInTheDocument();
+  await user.type(screen.getByLabelText('Address'), '1');
+  await click('Test connection');
+  expect(screen.queryByText(/firewall/)).not.toBeInTheDocument();
+  expect(screen.getByText(/Nothing answers at this address/)).toBeInTheDocument();
+});
+
 it('says what to do when no engine is found', async () => {
   found = [];
   show();

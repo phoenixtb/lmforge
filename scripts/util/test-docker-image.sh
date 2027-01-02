@@ -53,6 +53,13 @@ wait_healthy
 expect 404 "http://$(docker port "$NAME" 11430/tcp)/ui/"
 docker rm -f -v "$NAME" >/dev/null
 
+step "counts the memory limit of the container, not the RAM of its host"
+docker run -d --name "$NAME" --memory 2g -p 127.0.0.1::11430 "$IMAGE" >/dev/null
+wait_healthy
+ram=$(curl -s -m 10 "http://$(docker port "$NAME" 11430/tcp)/lf/sysinfo")
+[[ "$ram" == *'"mem_total_gb":2.0,'* ]] || fail "sysinfo: $ram"
+docker rm -f -v "$NAME" >/dev/null
+
 step "starts with a volume and a published port"
 docker run -d --name "$NAME" -p 127.0.0.1::11430 -v "$NAME:/root/.lmforge" -e LMFORGE_API_KEY="$KEY" "$IMAGE" >/dev/null
 wait_healthy

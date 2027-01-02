@@ -74,8 +74,11 @@ export function startOver(): void {
   window.location.assign('/');
 }
 
-/** What to tell the user. `appVersion` adds a hint when the engine is of another version. */
-export function describeProbe(probe: Probe, appVersion = ''): { ok: boolean; text: string; fingerprint?: string | null } {
+/**
+ * What to tell the user. `appVersion` adds a hint when the engine is of another version.
+ * `announced`: the address came from a search, so an engine is there and open to the network.
+ */
+export function describeProbe(probe: Probe, appVersion = '', announced = false): { ok: boolean; text: string; fingerprint?: string | null } {
   const mismatch = 'version' in probe && versionMismatch(appVersion, probe.version);
   const hint = mismatch
     ? ` It is ${mismatch === 'engine_older' ? 'older' : 'newer'} than this app (${appVersion}); update the older one if something does not work.`
@@ -107,6 +110,7 @@ export function describeProbe(probe: Probe, appVersion = ''): { ok: boolean; tex
     case 'engine_behind_proxy_down':
       return fails('A proxy answers at this address, but it does not reach the engine. Is the engine running?');
     case 'unreachable':
+      if (announced) return fails(`An engine announces itself at this address, but nothing answers. Most likely the firewall of its machine blocks the port: allow incoming TCP connections to it there. (${probe.reason})`);
       return fails(`Nothing answers at this address. The engine must be running and open to the network: "enabled = true" under [tls], or bind_address = "0.0.0.0", in its config.toml. (${probe.reason})`);
     case 'unclear':
       return fails(`The engine gave an unexpected answer: HTTP ${probe.status}.`);
