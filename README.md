@@ -145,7 +145,7 @@ variant is installed. Run `lmforge doctor` to see installed variants and which i
 
 To pin a specific version:
 ```bash
-curl -fsSL https://github.com/phoenixtb/lmforge/releases/latest/download/install-core.sh | LMFORGE_VERSION=v0.3.3 bash
+curl -fsSL https://github.com/phoenixtb/lmforge/releases/latest/download/install-core.sh | LMFORGE_VERSION=v0.3.4 bash
 ```
 
 ### Desktop UI (optional)
