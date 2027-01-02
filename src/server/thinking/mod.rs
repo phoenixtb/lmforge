@@ -60,6 +60,7 @@ pub fn prepare_request(
     model_caps: Option<&ModelCapabilities>,
 ) -> ThinkingContext {
     // 1. Extract intent fields before any mutation (apply_think_for_engine removes them).
+    enable_thinking_as_think(body);
     let has_think = request_has_think(body);
 
     let original_max_tokens: u32 = body
@@ -413,6 +414,25 @@ pub fn inject_reasoning_content_delta(sse_line: &str) -> String {
         "data: {}",
         serde_json::to_string(&value).unwrap_or_else(|_| data.to_string())
     )
+}
+
+/// Read a top-level `enable_thinking`, the field of other servers, as `think`.
+/// It never reaches an engine: llama.cpp ignores it, and oMLX answers 400 when
+/// `chat_template_kwargs` says it as well. `think` and the kwargs win over it.
+fn enable_thinking_as_think(body: &mut serde_json::Value) {
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+    let Some(wanted) = obj.remove("enable_thinking").filter(|v| v.is_boolean()) else {
+        return;
+    };
+    let said = obj
+        .get("chat_template_kwargs")
+        .is_some_and(|k| k.get("enable_thinking").is_some())
+        || obj.get("think").is_some_and(|v| !v.is_null());
+    if !said {
+        obj.insert("think".into(), wanted);
+    }
 }
 
 /// Check if the effective thinking mode is enabled, considering both
@@ -824,6 +844,41 @@ mod tests {
         // chat_template_kwargs takes precedence over think
         let body = serde_json::json!({"model": "test", "think": false, "chat_template_kwargs": {"enable_thinking": true}});
         assert!(request_has_think(&body));
+    }
+
+    #[test]
+    fn enable_thinking_means_the_same_as_think_on_every_engine() {
+        for engine in ["llamacpp", "omlx", "sglang"] {
+            for wanted in [true, false] {
+                let base = serde_json::json!({"model": "test", "messages": []});
+                let (mut theirs, mut ours) = (base.clone(), base);
+                theirs["enable_thinking"] = wanted.into();
+                ours["think"] = wanted.into();
+                let a = prepare_request(&mut theirs, engine, Some(&thinking_caps()));
+                let b = prepare_request(&mut ours, engine, Some(&thinking_caps()));
+                assert_eq!(a.has_think, wanted, "{engine}");
+                assert_eq!(a.can_use_budget, b.can_use_budget, "{engine}");
+                assert_eq!(theirs, ours, "{engine}");
+                assert!(theirs.get("enable_thinking").is_none(), "{engine}");
+            }
+        }
+    }
+
+    #[test]
+    fn think_and_the_template_kwargs_win_over_enable_thinking() {
+        for (said, expected) in [
+            (serde_json::json!({"think": false}), false),
+            (
+                serde_json::json!({"chat_template_kwargs": {"enable_thinking": false}}),
+                false,
+            ),
+            (serde_json::json!({"think": null}), true),
+        ] {
+            let mut body = said.clone();
+            body["enable_thinking"] = true.into();
+            let ctx = prepare_request(&mut body, "llamacpp", Some(&thinking_caps()));
+            assert_eq!(ctx.has_think, expected, "{said}");
+        }
     }
 
     fn thinking_caps() -> ModelCapabilities {

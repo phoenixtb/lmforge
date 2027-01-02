@@ -3,6 +3,7 @@ use axum::extract::State;
 use axum::http::{Response, StatusCode, header};
 use axum::response::IntoResponse;
 use bytes::Bytes;
+use futures::{StreamExt, TryStreamExt};
 use serde_json::{Value, json};
 use tracing::{debug, warn};
 
@@ -416,6 +417,10 @@ const UNTEMPLATED_PAIR_SPECIALS: usize = 4;
 /// Smallest document budget worth scoring; a query leaving less is rejected.
 const MIN_DOC_TOKENS: usize = 32;
 
+/// Documents tokenised at the same time. llama-server does this on its HTTP
+/// threads, not in a slot; what finds no free thread waits there.
+const FIT_AT_ONCE: usize = 4;
+
 #[derive(Debug, PartialEq)]
 enum FitError {
     QueryTooLong { query_tokens: usize, window: usize },
@@ -482,12 +487,26 @@ async fn fit_documents(
         },
     )?;
 
+    let cuts: Vec<(usize, Option<String>)> = futures::stream::iter(candidates)
+        .map(|i| async move {
+            let tokens = tokenize(client, port, &documents[i]).await?;
+            let cut = match tokens.get(..budget) {
+                Some(kept) if kept.len() < tokens.len() => {
+                    Some(detokenize(client, port, kept).await?)
+                }
+                _ => None,
+            };
+            Ok::<_, FitError>((i, cut))
+        })
+        .buffered(FIT_AT_ONCE)
+        .try_collect()
+        .await?;
+
     let mut fitted = documents.to_vec();
     let mut truncated = Vec::new();
-    for i in candidates {
-        let tokens = tokenize(client, port, &documents[i]).await?;
-        if tokens.len() > budget {
-            fitted[i] = detokenize(client, port, &tokens[..budget]).await?;
+    for (i, cut) in cuts {
+        if let Some(text) = cut {
+            fitted[i] = text;
             truncated.push(i);
         }
     }
@@ -549,6 +568,7 @@ async fn detokenize(
 
 /// Normalize an engine `/v1/rerank` response into the Cohere-compatible format.
 ///
+/// - Refuses an index that is not one of `documents`.
 /// - Maps each raw score to a probability per `score_kind` (sigmoid for
 ///   logits, pass-through for probabilities).
 /// - Sorts results by `relevance_score` descending (Cohere convention).
@@ -570,20 +590,34 @@ fn normalize_rerank_response(
         .as_array()
         .ok_or("Missing 'results' array in engine response")?;
 
-    let mut scored: Vec<(usize, f64)> = results
-        .iter()
-        .filter_map(|r| {
-            let idx = r["index"].as_u64()? as usize;
-            let raw = r["relevance_score"].as_f64()?;
-            if score_kind == ScoreKind::Probability && !(-1e-6..=1.0 + 1e-6).contains(&raw) {
-                warn!(
-                    index = idx,
-                    raw, "Engine probability outside [0, 1]; clamping"
-                );
-            }
-            Some((idx, score_kind.to_probability(raw)))
-        })
-        .collect();
+    let mut scored: Vec<(usize, f64)> = Vec::with_capacity(results.len());
+    for r in results {
+        let idx = r["index"]
+            .as_u64()
+            .ok_or_else(|| format!("a result has no index: {r}"))? as usize;
+        if idx >= documents.len() {
+            return Err(format!(
+                "a result for document {idx}, but only {} were sent",
+                documents.len()
+            ));
+        }
+        // JSON has no NaN: an engine that could not score a pair writes null.
+        let Some(raw) = r["relevance_score"].as_f64() else {
+            warn!(
+                index = idx,
+                model = model_id,
+                "Engine gave no score; document left out"
+            );
+            continue;
+        };
+        if score_kind == ScoreKind::Probability && !(-1e-6..=1.0 + 1e-6).contains(&raw) {
+            warn!(
+                index = idx,
+                raw, "Engine probability outside [0, 1]; clamping"
+            );
+        }
+        scored.push((idx, score_kind.to_probability(raw)));
+    }
 
     // Sort descending by relevance score (Cohere convention)
     scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -599,8 +633,8 @@ fn normalize_rerank_response(
                 "index": idx,
                 "relevance_score": score,
             });
-            if return_documents && let Some(text) = documents.get(*idx) {
-                item["document"] = json!({ "text": text });
+            if return_documents {
+                item["document"] = json!({ "text": documents[*idx] });
             }
             item
         })
@@ -719,6 +753,96 @@ mod tests {
         for kind in [ScoreKind::Logit, ScoreKind::Probability] {
             for (_, s) in scores(&normalize(raw, &["a", "b"], kind)) {
                 assert!((0.0..=1.0).contains(&s), "{kind:?}: {s}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_result_for_a_document_that_was_not_sent_is_refused() {
+        for raw in [
+            r#"{"results":[{"index":0,"relevance_score":0.1},{"index":1,"relevance_score":0.9}]}"#,
+            r#"{"results":[{"relevance_score":0.9}]}"#,
+            r#"{"results":[{"index":-1,"relevance_score":0.9}]}"#,
+        ] {
+            let docs = ["only one".to_string()];
+            let out = normalize_rerank_response(
+                raw,
+                "m",
+                &docs,
+                None,
+                false,
+                ScoreKind::Probability,
+                &[],
+            );
+            assert!(out.is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_document_without_a_score_is_left_out() {
+        let raw =
+            r#"{"results":[{"index":0,"relevance_score":null},{"index":1,"relevance_score":0.9}]}"#;
+        let v = normalize(raw, &["a", "b"], ScoreKind::Probability);
+        assert_eq!(scores(&v), vec![(1, 0.9)]);
+    }
+
+    /// One token per word. A document waits until `FIT_AT_ONCE` of them are
+    /// being tokenised, so the test ends only when they really overlap.
+    #[tokio::test]
+    async fn long_documents_are_fitted_at_the_same_time_and_keep_their_places() {
+        use axum::{Json, Router, routing::post};
+        let together = std::sync::Arc::new(tokio::sync::Barrier::new(FIT_AT_ONCE));
+        let app = Router::new()
+            .route(
+                "/tokenize",
+                post(move |Json(v): Json<Value>| async move {
+                    let text = v["content"].as_str().unwrap().to_string();
+                    if text.starts_with("doc") {
+                        together.wait().await;
+                    }
+                    Json(json!({"tokens": text.split(' ').collect::<Vec<_>>()}))
+                }),
+            )
+            .route(
+                "/detokenize",
+                post(|Json(v): Json<Value>| async move {
+                    let words: Vec<_> = v["tokens"].as_array().unwrap().iter().collect();
+                    let words: Vec<_> = words.iter().map(|w| w.as_str().unwrap()).collect();
+                    Json(json!({"content": words.join(" ")}))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        // Even ones have far too many words, odd ones few but long words.
+        let docs: Vec<String> = (0..2 * FIT_AT_ONCE)
+            .map(|i| match i % 2 {
+                0 => format!("doc{i}{}", " w".repeat(500)),
+                _ => format!("doc{i} {}", "x".repeat(500)),
+            })
+            .chain(["short".to_string()])
+            .collect();
+        let profile = GgufRerankProfile {
+            score_kind: ScoreKind::Logit,
+            rerank_template: None,
+            context_length: None,
+        };
+        let client = reqwest::Client::new();
+        let fit = fit_documents(&client, port, "query", &docs, &profile, 100);
+        let (fitted, truncated) = tokio::time::timeout(std::time::Duration::from_secs(30), fit)
+            .await
+            .expect("documents are tokenised one after the other")
+            .unwrap();
+
+        assert_eq!(truncated, vec![0, 2, 4, 6]);
+        let budget = doc_token_budget(100, UNTEMPLATED_PAIR_SPECIALS + 1).unwrap();
+        for (i, doc) in docs.iter().enumerate() {
+            if truncated.contains(&i) {
+                assert!(fitted[i].starts_with(&format!("doc{i} w")));
+                assert_eq!(fitted[i].split(' ').count(), budget);
+            } else {
+                assert_eq!(&fitted[i], doc);
             }
         }
     }
