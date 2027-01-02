@@ -734,6 +734,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2027-01-02 | PR-36 | v0.3.4: version and release text |
 | 2027-01-02 | PR-35 | RAM is what the cgroup allows; `pull` works before `init` on a Mac; the app names the firewall when a found engine does not answer |
 | 2027-01-02 | PR-34 | `enable_thinking` is read as `think`; rerank tokenises four documents at a time and refuses an index the engine made up |
 | 2027-01-02 | PR-33 | `install-core.*` gets and checks the new file before it stops the engine; a failed upgrade changes nothing |
