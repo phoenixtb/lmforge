@@ -596,6 +596,7 @@ finds it there.
 | The config template lists every setting with its real default | `default_config_template_documents_every_setting_with_its_default`, `default_config_template_parses_to_the_built_in_defaults` |
 | A damaged download of the right size is refused and removed, also a resumed one | `a_damaged_download_of_the_right_size_is_refused_and_removed`, `a_resumed_download_is_checked_from_its_first_byte` (`downloader.rs`) |
 | A broken download continues where it stopped, and gives up when nothing comes any more | `a_broken_download_continues_where_it_stopped`, `a_server_that_ignores_the_range_does_not_double_the_beginning`, `it_gives_up_after_tries_without_a_byte_and_keeps_what_came` (`fetch.rs`) |
+| A model whose download did not end is not listed, also when an older version left it under its final name | `an_unfinished_file_does_not_have_the_name_of_the_model`, `a_complete_file_is_not_downloaded_again_and_another_version_is_replaced` (`downloader.rs`), `a_file_that_an_older_version_left_cut_off_is_recognised`, `a_split_model_needs_all_its_files` (`unfinished.rs`), `scan_leaves_out_a_model_whose_download_did_not_end` (`src/cli/models.rs`) |
 | A draft model is never paired with a vision model, with itself or with a model of about its own size | `a_vision_model_never_gets_a_draft_model` (`speculative.rs`), `a_model_is_never_its_own_draft`, `a_draft_of_more_than_half_the_targets_size_is_not_used` (`draft_pairs.rs`) |
 | `[speculative]` is honoured when the config file is outside the data dir | `speculative_settings_come_from_the_loaded_config_not_the_data_dir` |
 | Startup, engine spawn and `lmforge stop` never kill a process a stale PID file names by accident | `startup_leaves_a_foreign_process_named_by_a_stale_pid_file_running`, `a_process_started_after_the_file_was_written_is_not_owned`, `the_calling_process_is_never_returned` |
@@ -728,6 +729,7 @@ finds it there.
 
 | Date | PR | Change |
 |---|---|---|
+| 2027-01-02 | PR-32 | A file is called `<name>.part` until its download is complete and checked; `models scan` leaves out models whose download did not end |
 | 2027-01-01 | PR-31 | The Engines page offers no certificate to trust while a test runs, and drops the result of a test when the address has changed |
 | 2027-01-01 | PR-30 | v0.3.3: version, release text, and a trial run of the release workflow without a tag |
 | 2027-01-01 | PR-29a | The install lifecycle is tested on ARM Linux, in CI and with the file of a release |

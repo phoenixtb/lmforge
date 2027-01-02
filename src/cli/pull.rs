@@ -317,7 +317,7 @@ pub async fn run(
     Ok(())
 }
 
-/// Download any resolved files that are not yet present under `model_dir`.
+/// Download any resolved files that are missing under `model_dir` or cut off.
 /// Returns `true` when at least one file was fetched (sidecar backfill).
 async fn download_missing_files(
     hf_repo: &str,
@@ -326,7 +326,10 @@ async fn download_missing_files(
 ) -> Result<bool> {
     let missing: Vec<String> = files
         .iter()
-        .filter(|f| !model_dir.join(f).exists())
+        .filter(|f| {
+            let file = model_dir.join(f);
+            !file.exists() || crate::model::unfinished::is_cut_off(&file)
+        })
         .cloned()
         .collect();
 

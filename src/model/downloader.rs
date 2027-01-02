@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
@@ -31,7 +33,7 @@ pub enum DownloadProgress {
 pub async fn download_model(
     hf_repo: &str,
     files: &[String],
-    dest_dir: &std::path::Path,
+    dest_dir: &Path,
     progress_tx: Option<mpsc::Sender<DownloadProgress>>,
 ) -> Result<u64> {
     std::fs::create_dir_all(dest_dir)?;
@@ -225,12 +227,42 @@ fn explain_refusal(error: anyhow::Error, url: &str) -> anyhow::Error {
     }
 }
 
+/// Where a file is until it is complete and checked. Under its own name it would
+/// pass for a model.
+fn part_of(dest: &Path) -> PathBuf {
+    let mut name = dest.as_os_str().to_owned();
+    name.push(PART_SUFFIX);
+    name.into()
+}
+
+/// The end of the names of unfinished files.
+pub const PART_SUFFIX: &str = ".part";
+
+/// Which file to work on: `dest` when it is complete, else its part.
+///
+/// Up to v0.3.3 unfinished files had the name of the complete one. Such a
+/// beginning becomes the part. A longer file is another version: it stays until
+/// the new one is there.
+async fn file_to_fill(fetch: &fetch::Fetch<'_>, dest: &Path) -> Result<PathBuf> {
+    let part = part_of(dest);
+    let existing = match dest.metadata() {
+        Ok(metadata) if metadata.len() > 0 && !part.exists() => metadata.len(),
+        _ => return Ok(part),
+    };
+    match fetch.remote_size(existing).await? {
+        Some(size) if size == existing => return Ok(dest.to_path_buf()),
+        Some(size) if size > existing => std::fs::rename(dest, &part)?,
+        _ => {}
+    }
+    Ok(part)
+}
+
 /// Download a single file, or the rest of it, and check its content.
 async fn download_file(
     client: &reqwest::Client,
     url: &str,
     file_name: &str,
-    dest: &std::path::Path,
+    dest: &Path,
     progress_tx: Option<mpsc::Sender<DownloadProgress>>,
     hf_token: Option<&str>,
 ) -> Result<u64> {
@@ -254,10 +286,9 @@ async fn download_file(
         token: hf_token,
         retry: fetch::Retry::default(),
     };
-    let downloaded = fetch
-        .to_file(dest, on_progress)
-        .await
-        .map_err(|e| explain_refusal(e, url))?;
+    let explain = |e| explain_refusal(e, url);
+    let file = file_to_fill(&fetch, dest).await.map_err(explain)?;
+    let downloaded = fetch.to_file(&file, on_progress).await.map_err(explain)?;
 
     let expected = published_sha256(url, hf_token).await.unwrap_or_else(|e| {
         warn!(file = file_name, error = %e, "No checksum from the server; only the size was checked");
@@ -265,11 +296,11 @@ async fn download_file(
     });
     // The whole file is read again, so that a resumed download is covered too.
     if let Some(expected) = expected {
-        let path = dest.to_path_buf();
+        let path = file.clone();
         let actual = tokio::task::spawn_blocking(move || fetch::sha256_file(&path)).await??;
         if actual != expected {
             // Damaged weights give nonsense without any error.
-            let _ = std::fs::remove_file(dest);
+            let _ = std::fs::remove_file(&file);
             anyhow::bail!(
                 "sha256 mismatch for {file_name}: expected {expected}, got {actual}. \
                  Removed corrupt file. Re-run `lmforge pull` to retry."
@@ -279,6 +310,10 @@ async fn download_file(
             file = file_name,
             "sha256 verified against HuggingFace LFS metadata"
         );
+    }
+    if file != dest {
+        std::fs::rename(&file, dest)
+            .with_context(|| format!("Cannot rename the finished {}", file.display()))?;
     }
 
     Ok(downloaded)
@@ -356,6 +391,10 @@ mod tests {
             self.dir.path().join("m.gguf")
         }
 
+        fn part(&self) -> std::path::PathBuf {
+            part_of(&self.dest())
+        }
+
         async fn pull(&self, path: &str) -> Result<u64> {
             let (client, url) = (reqwest::Client::new(), self.hub.uri() + path);
             download_file(&client, &url, "m.gguf", &self.dest(), None, Some("token")).await
@@ -386,7 +425,31 @@ mod tests {
 
         std::fs::write(hub.dest(), b"bad!").unwrap();
         assert!(hub.pull(FILE).await.is_err());
-        assert!(!hub.dest().exists());
+        assert!(!hub.dest().exists() && !hub.part().exists());
+    }
+
+    #[tokio::test]
+    async fn an_unfinished_file_does_not_have_the_name_of_the_model() {
+        let hub = MockServer::start().await; // knows no file: every request gets 404
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("m.gguf");
+        std::fs::write(part_of(&dest), &WEIGHTS[..4]).unwrap();
+        let (client, url) = (reqwest::Client::new(), hub.uri() + FILE);
+        let failed = download_file(&client, &url, "m.gguf", &dest, None, None).await;
+        assert!(failed.is_err() && !dest.exists());
+        assert_eq!(std::fs::read(part_of(&dest)).unwrap(), &WEIGHTS[..4]);
+    }
+
+    #[tokio::test]
+    async fn a_complete_file_is_not_downloaded_again_and_another_version_is_replaced() {
+        let hub = Hub::start(Some(WEIGHTS), WEIGHTS).await;
+        std::fs::write(hub.dest(), WEIGHTS).unwrap();
+        hub.pull(FILE).await.unwrap();
+        assert!(!hub.part().exists());
+
+        std::fs::write(hub.dest(), b"weights of an older, longer version").unwrap();
+        hub.pull(FILE).await.unwrap();
+        assert_eq!(std::fs::read(hub.dest()).unwrap(), WEIGHTS);
     }
 
     #[tokio::test]

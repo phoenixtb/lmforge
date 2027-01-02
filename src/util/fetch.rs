@@ -72,6 +72,12 @@ pub struct Fetch<'a> {
     pub retry: Retry,
 }
 
+enum Asked {
+    Answer(reqwest::Response),
+    /// Worth another try.
+    Nothing(anyhow::Error),
+}
+
 enum Ended {
     /// The whole file is there, with this size.
     Complete(u64),
@@ -118,12 +124,26 @@ impl Fetch<'_> {
         }
     }
 
-    async fn attempt(
-        &self,
-        dest: &Path,
-        existing: u64,
-        on_progress: &mut impl FnMut(u64, u64),
-    ) -> Result<Ended> {
+    /// The size of the file on the server, if it says so. `existing` bytes are
+    /// not asked for again, and the rest is not read.
+    pub async fn remote_size(&self, existing: u64) -> Result<Option<u64>> {
+        let mut failures = 0;
+        loop {
+            let cause = match self.ask(existing).await? {
+                Asked::Answer(response) => return Ok(size_on_server(&response, existing)),
+                Asked::Nothing(cause) => cause,
+            };
+            failures += 1;
+            if failures >= self.retry.tries_at_start {
+                return Err(cause);
+            }
+            tokio::time::sleep(self.retry.wait(failures)).await;
+        }
+    }
+
+    /// Ask for what follows the first `existing` bytes. An answer is a success or
+    /// `RANGE_NOT_SATISFIABLE`; a refusal is an error.
+    async fn ask(&self, existing: u64) -> Result<Asked> {
         let mut request = self.client.get(self.url);
         if let Some(token) = self.token {
             request = request.bearer_auth(token);
@@ -136,14 +156,44 @@ impl Fetch<'_> {
             Ok(response) => response,
             Err(e) => {
                 let error = super::net::explain_send_error(e, self.what, self.url);
-                return Ok(Ended::Broken(error));
+                return Ok(Asked::Nothing(error));
             }
         };
 
         let status = response.status();
-        if status == StatusCode::RANGE_NOT_SATISFIABLE {
+        if status.is_server_error()
+            || matches!(
+                status,
+                StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
+            )
+        {
+            return Ok(Asked::Nothing(anyhow::anyhow!(
+                "Download failed: HTTP {status} from {}",
+                self.url
+            )));
+        }
+        if !status.is_success() && status != StatusCode::RANGE_NOT_SATISFIABLE {
+            let body = response.text().await.unwrap_or_default();
+            return Err(anyhow::Error::new(Refused { status, body })
+                .context(format!("Download failed: HTTP {status} from {}", self.url)));
+        }
+        Ok(Asked::Answer(response))
+    }
+
+    async fn attempt(
+        &self,
+        dest: &Path,
+        existing: u64,
+        on_progress: &mut impl FnMut(u64, u64),
+    ) -> Result<Ended> {
+        let response = match self.ask(existing).await? {
+            Asked::Answer(response) => response,
+            Asked::Nothing(cause) => return Ok(Ended::Broken(cause)),
+        };
+        let total = size_on_server(&response, existing);
+        if response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
             // Nothing after what is there: the file is complete, or it is another one.
-            return match whole_size(&response) {
+            return match total {
                 Some(size) if size != existing => {
                     std::fs::remove_file(dest)?;
                     Ok(Ended::Broken(anyhow::anyhow!(
@@ -153,30 +203,10 @@ impl Fetch<'_> {
                 _ => Ok(Ended::Complete(existing)),
             };
         }
-        if status.is_server_error()
-            || matches!(
-                status,
-                StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
-            )
-        {
-            return Ok(Ended::Broken(anyhow::anyhow!(
-                "Download failed: HTTP {status} from {}",
-                self.url
-            )));
-        }
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(anyhow::Error::new(Refused { status, body })
-                .context(format!("Download failed: HTTP {status} from {}", self.url)));
-        }
 
         // A server may ignore the range and send the whole file.
-        let resumed = status == StatusCode::PARTIAL_CONTENT;
+        let resumed = response.status() == StatusCode::PARTIAL_CONTENT;
         let mut size = if resumed { existing } else { 0 };
-        let total = match resumed {
-            true => whole_size(&response).or(response.content_length().map(|rest| size + rest)),
-            false => response.content_length(),
-        };
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .write(true)
@@ -275,6 +305,18 @@ fn size_of(path: &Path) -> Result<u64> {
         Ok(metadata) => Ok(metadata.len()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
         Err(e) => Err(e).with_context(|| format!("Cannot read {}", path.display())),
+    }
+}
+
+/// The whole size of the file that `response` belongs to, `existing` bytes of
+/// which were not asked for.
+fn size_on_server(response: &reqwest::Response, existing: u64) -> Option<u64> {
+    match response.status() {
+        StatusCode::RANGE_NOT_SATISFIABLE => whole_size(response),
+        StatusCode::PARTIAL_CONTENT => {
+            whole_size(response).or(response.content_length().map(|rest| existing + rest))
+        }
+        _ => response.content_length(),
     }
 }
 
