@@ -1036,6 +1036,9 @@ docker run --rm --user root --entrypoint chown \
 
 A folder of the host needs the same owner (`sudo chown -R 10001 <folder>`).
 
+With a memory limit (`docker run --memory 8g`) LMForge plans with that limit, not
+with the RAM of the host. The same goes for `MemoryMax` of a systemd unit.
+
 The dashboard is part of the `lmforge` binary and is served at
 `http://<host>:11430/ui/`. Turn it off with an empty value
 (`-e LMFORGE_UI_DIR=`).

@@ -35,9 +35,9 @@
     found = null;
   }
 
-  const probe = (at: Pick<Connection, 'address' | 'certificate'>, key: string | null): Promise<Result> =>
+  const probe = (at: Pick<Connection, 'address' | 'certificate'>, key: string | null, announced = false): Promise<Result> =>
     testConnection(at, key).then(
-      async (result) => describeProbe(result, await getVersion()),
+      async (result) => describeProbe(result, await getVersion(), announced),
       (e) => ({ ok: false, text: String(e) }),
     );
 
@@ -64,7 +64,8 @@
     const { address, certificate, key } = form;
     busy = true;
     formResult = null;
-    const result = await probe({ address, certificate }, key.trim() || null);
+    const announced = found?.some((engine) => engine.address === address);
+    const result = await probe({ address, certificate }, key.trim() || null, announced);
     busy = false;
     // The user may have typed on meanwhile, or closed the form.
     if (form?.address === address && form.certificate === certificate) formResult = result;

@@ -193,13 +193,12 @@ pub fn bundled_shortcuts(format_str: &str) -> Vec<String> {
 /// caller should resolve against on this host.
 ///
 /// Resolution order (fail-soft at every step):
-///   1. Read `<data_dir>/hardware.json` and try the registry's `select()`.
-///      Returns `selected.model_format` — the engine that *would* be picked
-///      for the current hardware, including the Phase-1 tier filter that
+///   1. The hardware in `<data_dir>/hardware.json`, or as probed now when that
+///      file is missing or unusable (`lmforge pull` before `lmforge init`).
+///   2. The registry's `select()` for it. Returns `selected.model_format` — the
+///      engine that *would* be picked, including the Phase-1 tier filter that
 ///      keeps SGLang out of consumer Blackwell's default path.
-///   2. Fall back to a kernel-level heuristic: `gpu_vendor == "apple"` ⇒ MLX.
-///   3. Final fallback: GGUF — the universal catalog used by llama.cpp,
-///      which is now the default engine on every NVIDIA / AMD / CPU host.
+///   3. Without a registry, by GPU vendor: Apple ⇒ MLX, everything else ⇒ GGUF.
 ///
 /// We deliberately default to GGUF (not safetensors) because the post-Phase-1
 /// selector picks `llamacpp` on every non-Apple host until the user opts into
@@ -207,45 +206,42 @@ pub fn bundled_shortcuts(format_str: &str) -> Vec<String> {
 /// model unloadable by the active engine — the exact mismatch the catalog
 /// flip is designed to prevent.
 pub fn detect_engine_format(data_dir: &std::path::Path) -> String {
-    // 1. Registry-aware path (preferred).
-    let hw_path = data_dir.join("hardware.json");
-    if let Ok(json) = std::fs::read_to_string(&hw_path)
-        && let Ok(profile) = serde_json::from_str::<crate::hardware::probe::HardwareProfile>(&json)
+    engine_format(data_dir, || crate::hardware::detect().unwrap_or_default())
+}
+
+fn engine_format(
+    data_dir: &std::path::Path,
+    probe: impl FnOnce() -> crate::hardware::probe::HardwareProfile,
+) -> String {
+    let recorded = std::fs::read_to_string(data_dir.join("hardware.json")).unwrap_or_default();
+    let profile = match serde_json::from_str(&recorded) {
+        Ok(profile) => profile,
+        // A file of an older version may still name the vendor.
+        Err(_) => match recorded_gpu_vendor(&recorded) {
+            Some(vendor) => return format_for_gpu_vendor(vendor),
+            None => probe(),
+        },
+    };
+    let user_override = data_dir.join("engines.toml");
+    let user_override = user_override.exists().then_some(user_override.as_path());
+    if let Ok(registry) = crate::engine::registry::EngineRegistry::load(user_override)
+        && let Ok(selected) = registry.select(&profile)
     {
-        let user_override = data_dir.join("engines.toml");
-        let override_path = if user_override.exists() {
-            Some(user_override.as_path())
-        } else {
-            None
-        };
-        if let Ok(registry) = crate::engine::registry::EngineRegistry::load(override_path)
-            && let Ok(selected) = registry.select(&profile)
-        {
-            return selected.model_format.clone();
-        }
-
-        // Registry load failed — fall back to gpu-vendor heuristic on the same profile.
-        return format_for_gpu_vendor(profile.gpu_vendor);
+        return selected.model_format.clone();
     }
+    format_for_gpu_vendor(profile.gpu_vendor)
+}
 
-    // 2. hardware.json missing OR malformed — try raw JSON for the vendor field
-    //    (handles hand-rolled or older-schema files).
-    if let Ok(json) = std::fs::read_to_string(&hw_path)
-        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&json)
-        && let Some(vendor_str) = v["gpu_vendor"].as_str()
-    {
-        let vendor = match vendor_str {
-            "apple" => crate::hardware::probe::GpuVendor::Apple,
-            "nvidia" => crate::hardware::probe::GpuVendor::Nvidia,
-            "amd" => crate::hardware::probe::GpuVendor::Amd,
-            "intel" => crate::hardware::probe::GpuVendor::Intel,
-            _ => crate::hardware::probe::GpuVendor::None,
-        };
-        return format_for_gpu_vendor(vendor);
-    }
-
-    // 3. No hardware info at all — GGUF works on every platform.
-    "gguf".to_string()
+fn recorded_gpu_vendor(json: &str) -> Option<crate::hardware::probe::GpuVendor> {
+    use crate::hardware::probe::GpuVendor;
+    let json: serde_json::Value = serde_json::from_str(json).ok()?;
+    Some(match json["gpu_vendor"].as_str()? {
+        "apple" => GpuVendor::Apple,
+        "nvidia" => GpuVendor::Nvidia,
+        "amd" => GpuVendor::Amd,
+        "intel" => GpuVendor::Intel,
+        _ => GpuVendor::None,
+    })
 }
 
 /// Pure function: GPU vendor → bundled catalog format. Used as a fallback
@@ -567,23 +563,34 @@ mod tests {
     }
 
     #[test]
-    fn detect_format_missing_hardware_json_falls_back_to_gguf() {
-        // Fresh box where `lmforge init` hasn't run yet. GGUF works on every
-        // platform, so it's the safest universal default.
-        let dir = std::env::temp_dir().join("lmforge_test_detect_no_hw");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(detect_engine_format(&dir), "gguf");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn detect_format_malformed_hardware_json_falls_back_to_gguf() {
-        let dir = std::env::temp_dir().join("lmforge_test_detect_malformed");
-        let _ = std::fs::remove_dir_all(&dir);
-        write_hw(&dir, "this is not json {{{");
-        assert_eq!(detect_engine_format(&dir), "gguf");
-        std::fs::remove_dir_all(&dir).unwrap();
+    fn without_usable_hardware_json_the_format_follows_the_hardware_found_now() {
+        use crate::hardware::probe::{Arch, GpuVendor, HardwareProfile, Os};
+        let mac = || HardwareProfile {
+            os: Os::Darwin,
+            arch: Arch::Aarch64,
+            gpu_vendor: GpuVendor::Apple,
+            unified_mem: true,
+            total_ram_gb: 16.0,
+            vram_gb: 12.0,
+            ..Default::default()
+        };
+        let linux = || HardwareProfile {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+            total_ram_gb: 16.0,
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(engine_format(dir.path(), mac), "mlx");
+        assert_eq!(engine_format(dir.path(), linux), "gguf");
+        write_hw(dir.path(), "this is not json {{{");
+        assert_eq!(engine_format(dir.path(), mac), "mlx");
+        write_hw(dir.path(), r#"{"gpu_vendor": "apple"}"#);
+        assert_eq!(
+            engine_format(dir.path(), linux),
+            "mlx",
+            "what is recorded wins"
+        );
     }
 
     #[test]

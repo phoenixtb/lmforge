@@ -100,6 +100,13 @@ it('describes every test result, and only working ones as good', () => {
   expect(new Set(texts).size).toBe(texts.length);
 });
 
+it('names the firewall when an engine that announces itself does not answer', () => {
+  const text = (announced: boolean) => describeProbe({ result: 'unreachable', reason: 'timed out' }, '', announced).text;
+  expect(text(true)).toContain('firewall');
+  expect(text(true)).toContain('(timed out)');
+  expect(text(false)).toContain('bind_address');
+});
+
 it('adds to a test result that the engine is of another version', () => {
   const text = (version: string) => describeProbe({ result: 'manages', version }, '0.3.1').text;
   expect(text('0.3.2')).not.toContain('this app');

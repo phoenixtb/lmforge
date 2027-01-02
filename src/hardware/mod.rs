@@ -1,4 +1,5 @@
 pub mod probe;
+pub mod ram;
 pub mod state;
 pub mod vram;
 

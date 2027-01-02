@@ -3,6 +3,7 @@ use std::time::Duration;
 use tracing::{debug, info};
 
 use super::probe::{GpuVendor, HardwareProfile};
+use super::ram;
 
 /// Estimate usable VRAM based on hardware profile and platform heuristics.
 ///
@@ -286,20 +287,14 @@ pub fn free_within_limit(free_gb: f32, limit: Option<f32>, used_gb: f32) -> f32 
     limit.map_or(free_gb, |limit| free_gb.min((limit - used_gb).max(0.0)))
 }
 
-/// Installed system RAM in GB, as the OS sees it now.
+/// System RAM in GB that this process may use, as of now.
 pub fn total_system_ram_gb() -> f32 {
-    let mut sys = sysinfo::System::new();
-    sys.refresh_memory();
-    sys.total_memory() as f32 / (1024.0 * 1024.0 * 1024.0)
+    ram::gb(ram::now().total)
 }
 
-/// Live free system RAM in GB. Memory-only refresh (not `new_all`, which also
-/// enumerates every process) since this runs in the cold-load eviction loop.
+/// Live free system RAM in GB.
 pub fn free_system_ram_gb() -> f32 {
-    use sysinfo::System;
-    let mut sys = System::new();
-    sys.refresh_memory();
-    sys.available_memory() as f32 / (1024.0 * 1024.0 * 1024.0)
+    ram::gb(ram::now().available)
 }
 
 /// Apple Silicon: unified memory architecture.
@@ -311,12 +306,8 @@ fn estimate_apple_vram(profile: &HardwareProfile) -> f32 {
 
 /// Apple Silicon Free memory
 fn get_free_apple_vram() -> f32 {
-    use sysinfo::System;
-    let mut sys = System::new_all();
-    sys.refresh_memory();
-
     // On Mac, we just report fully available memory since unified handles it.
-    sys.available_memory() as f32 / (1024.0 * 1024.0 * 1024.0)
+    free_system_ram_gb()
 }
 
 /// NVIDIA: parse nvidia-smi for total GPU memory.
@@ -458,10 +449,7 @@ fn estimate_intel_vram(profile: &HardwareProfile) -> f32 {
 /// Intel iGPU free memory — same heuristic as the total estimate, scaled
 /// by currently-free system RAM rather than total.
 fn get_free_intel_vram(profile: &HardwareProfile) -> f32 {
-    use sysinfo::System;
-    let mut sys = System::new_all();
-    sys.refresh_memory();
-    let free_ram_gb = sys.available_memory() as f32 / (1024.0 * 1024.0 * 1024.0);
+    let free_ram_gb = free_system_ram_gb();
     const INTEL_SHARED_FRACTION: f32 = 0.5;
     let cap = profile.total_ram_gb * INTEL_SHARED_FRACTION;
     free_ram_gb.min(cap).max(0.0)

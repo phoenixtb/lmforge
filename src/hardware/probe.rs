@@ -421,7 +421,7 @@ fn detect_system_info() -> (f32, usize, String) {
     let mut sys = System::new_all();
     sys.refresh_all();
 
-    let total_ram_gb = sys.total_memory() as f32 / (1024.0 * 1024.0 * 1024.0);
+    let total_ram_gb = super::vram::total_system_ram_gb();
     let cpu_cores = sys.cpus().len();
 
     let cpu_model = sys
