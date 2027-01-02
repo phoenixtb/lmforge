@@ -421,8 +421,43 @@ fn read_string_array<R: Read>(r: &mut R) -> Result<Vec<String>, String> {
 /// generic string so the caller can log without depending on `io::Error`.
 pub fn read_tensor_names(gguf_path: &Path) -> Result<Vec<String>, String> {
     let f = File::open(gguf_path).map_err(|e| format!("open: {e}"))?;
-    let mut r = BufReader::new(f);
+    let tensors = read_tensors(&mut BufReader::new(f))?;
+    Ok(tensors.into_iter().map(|(name, _)| name).collect())
+}
 
+/// Whether a GGUF file ends before the data of its last tensor begins, as a
+/// download does that broke off. What is missing of the last tensor itself is not
+/// seen; files that are no GGUF are not judged.
+pub fn is_cut_off(gguf_path: &Path) -> bool {
+    let Ok(f) = File::open(gguf_path) else {
+        return false;
+    };
+    let Ok(size) = f.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    let mut r = BufReader::new(f);
+    let mut magic = [0u8; 4];
+    if read_exact(&mut r, &mut magic).is_err() || magic != GGUF_MAGIC || r.rewind().is_err() {
+        return false;
+    }
+    let tensors = read_tensors(&mut r);
+    let Ok(header_end) = r.stream_position() else {
+        return false;
+    };
+    match tensors {
+        // The header says more than the file holds.
+        Err(_) => header_end >= size,
+        Ok(tensors) => tensors
+            .iter()
+            .map(|(_, offset)| offset)
+            .max()
+            .is_some_and(|last| *last > 0 && header_end.saturating_add(*last) >= size),
+    }
+}
+
+/// Name and offset (from the start of the data) of each tensor. Afterwards `r`
+/// stands behind the header.
+fn read_tensors<R: Read + Seek>(mut r: &mut R) -> Result<Vec<(String, u64)>, String> {
     // Header.
     let mut magic = [0u8; 4];
     read_exact(&mut r, &mut magic)?;
@@ -452,7 +487,7 @@ pub fn read_tensor_names(gguf_path: &Path) -> Result<Vec<String>, String> {
     }
 
     // Tensor info section.
-    let mut names = Vec::with_capacity(tensor_count.min(2048) as usize);
+    let mut tensors = Vec::with_capacity(tensor_count.min(2048) as usize);
     for _ in 0..tensor_count {
         let name = read_string(&mut r)?;
         let n_dims = read_u32(&mut r)?;
@@ -464,11 +499,11 @@ pub fn read_tensor_names(gguf_path: &Path) -> Result<Vec<String>, String> {
             let _dim = read_u64(&mut r)?;
         }
         let _ggml_type = read_u32(&mut r)?; // intentionally not decoded
-        let _offset = read_u64(&mut r)?;
-        names.push(name);
+        let offset = read_u64(&mut r)?;
+        tensors.push((name, offset));
     }
 
-    Ok(names)
+    Ok(tensors)
 }
 
 /// Match the tensor-naming conventions used by llama.cpp for speculative-

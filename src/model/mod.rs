@@ -6,4 +6,5 @@ pub mod index;
 pub mod migration;
 pub mod rerank_head;
 pub mod resolver;
+pub mod unfinished;
 pub mod weights;

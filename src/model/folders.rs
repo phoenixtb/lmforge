@@ -354,6 +354,7 @@ fn companions_in(dir: &Path) -> Vec<PathBuf> {
     entries(dir, false)
         .into_iter()
         .filter(|(name, _)| !name.ends_with(".gguf") || is_mmproj_sidecar(name))
+        .filter(|(name, _)| !name.ends_with(super::downloader::PART_SUFFIX))
         .map(|(name, _)| PathBuf::from(name))
         .collect()
 }

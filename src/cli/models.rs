@@ -276,6 +276,12 @@ pub(crate) fn scan(
         found_dirs.insert(dir_name.clone());
 
         let mut prior = existing.get(&dir_name);
+        if prior.is_none()
+            && let Some(reason) = crate::model::unfinished::reason(&path)
+        {
+            println!("  ! {dir_name} left out: {reason}. Pull the model again to finish it.");
+            continue;
+        }
         if prior.is_none() && !holds_weights(&path) {
             continue; // `lost+found`, an emptied folder, something of another program
         }
@@ -686,6 +692,30 @@ mod tests {
         let scan = ModelsAction::Scan { prune: false };
         run(&config, scan).await.unwrap();
         assert_eq!(folders_of_models(&config), apart);
+    }
+
+    #[test]
+    fn scan_leaves_out_a_model_whose_download_did_not_end() {
+        let dir = tmp_dir("scan_unfinished");
+        let models = dir.join("models");
+        for (folder, file) in [
+            ("half", "w.gguf.part"),
+            ("half", "v.gguf"),
+            ("whole", "w.gguf"),
+        ] {
+            std::fs::create_dir_all(models.join(folder)).unwrap();
+            std::fs::write(models.join(folder).join(file), b"fake-weights").unwrap();
+        }
+        scan(&dir, &models, None, false).unwrap();
+        let ids = |dir: &std::path::Path| -> Vec<String> {
+            let index = ModelIndex::load(dir, &models).unwrap();
+            index.list().iter().map(|m| m.id.clone()).collect()
+        };
+        assert_eq!(ids(&dir), ["whole"]);
+
+        std::fs::rename(models.join("half/w.gguf.part"), models.join("half/w.gguf")).unwrap();
+        scan(&dir, &models, None, false).unwrap();
+        assert_eq!(ids(&dir).len(), 2);
     }
 
     #[tokio::test]
