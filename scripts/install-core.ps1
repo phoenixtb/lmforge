@@ -120,6 +120,20 @@ function Stop-LmforgeForInstall {
     Start-Sleep -Seconds 1
 }
 
+# Stop what runs and put the new file in its place. Nothing is stopped before the
+# file is here and looks like a program: a failed upgrade changes nothing.
+# It is not started for a test: security software dislikes programs in TEMP.
+function Update-LmforgeBinary {
+    param([string]$Source)
+    $Stream = [IO.File]::OpenRead((Resolve-Path $Source).ProviderPath)
+    try { $IsProgram = ($Stream.ReadByte() -eq 0x4D) -and ($Stream.ReadByte() -eq 0x5A) } finally { $Stream.Dispose() }
+    if (-not $IsProgram) { Err "$Source is not a Windows program, nothing was changed." }
+
+    if ($LegacyPresent) { Stop-LmforgeForInstall "$LegacyInstallDir\$Binary" }
+    if ($AlreadyInstalled) { Stop-LmforgeForInstall $CoreBin }
+    Install-LmforgeBinary $Source "$InstallDir\$Binary"
+}
+
 # Place $Source at $Target, surviving a locked or AV-blocked existing file.
 # A plain `Copy-Item -Force` onto a quarantined/blocked exe throws
 # UnauthorizedAccessException even when writing a NEW file to the same folder
@@ -206,7 +220,6 @@ Show-SecuritySoftwareNotice "$env:USERPROFILE\.lmforge"
 $LegacyPresent = Test-Path "$LegacyInstallDir\$Binary"
 if ($LegacyPresent) {
     Info "Found existing install at old location ($LegacyInstallDir) - migrating to $InstallDir"
-    Stop-LmforgeForInstall "$LegacyInstallDir\$Binary"
 }
 
 # --- Idempotency check ---
@@ -257,7 +270,6 @@ if ($AlreadyInstalled -and ($IsLocal -or $IsUpgrade)) {
     $CoreBin = if ($LmforgeCmd) { $LmforgeCmd.Source } else { "$InstallDir\$Binary" }
     if ($IsLocal) { Info "Local build - reinstalling over existing install..." }
     else          { Info "Upgrading existing install..." }
-    Stop-LmforgeForInstall $CoreBin
 }
 
 # --- Resolve download URL ---
@@ -266,7 +278,7 @@ if ($env:LMFORGE_LOCAL_BIN) {
         Err "LMFORGE_LOCAL_BIN set but not found: $env:LMFORGE_LOCAL_BIN"
     }
     Info "Using local binary: $env:LMFORGE_LOCAL_BIN"
-    Install-LmforgeBinary $env:LMFORGE_LOCAL_BIN "$InstallDir\$Binary"
+    Update-LmforgeBinary $env:LMFORGE_LOCAL_BIN
     $Version = "local"
 } else {
 if ($Version -eq "latest") {
@@ -292,7 +304,7 @@ try {
     Err "Download failed from $DownloadUrl`n  Check https://github.com/$Repo/releases for available versions."
 }
 
-Install-LmforgeBinary $TmpExe "$InstallDir\$Binary"
+Update-LmforgeBinary $TmpExe
 Remove-Item $TmpExe -ErrorAction SilentlyContinue
 }
 Success "Binary installed to $InstallDir\$Binary"

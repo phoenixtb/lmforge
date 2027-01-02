@@ -37,6 +37,7 @@ e2e_step "sysinfo"              e2e_sysinfo_ok
 e2e_step "dashboard"            e2e_dashboard_ok
 e2e_step "service status"       e2e_service_status_ok
 e2e_step "autostart registered" e2e_autostart_registered
+e2e_step "failed upgrade"       e2e_failed_upgrade_changes_nothing
 e2e_step "stop lasts"           e2e_stop_lasts
 e2e_step "start again"          e2e_start_again
 e2e_step "uninstall-core"       e2e_uninstall_core

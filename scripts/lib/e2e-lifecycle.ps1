@@ -215,6 +215,31 @@ function E2eServiceStatusOk {
     if ($out -notmatch "reachable at http") { throw "daemon not reachable per service status" }
 }
 
+# Each upgrade must fail and leave the daemon that runs, not one that was started
+# again: a file that is missing, one that is no program, a download that fails.
+function E2eFailedUpgradeChangesNothing {
+    $ids = { (Get-Process lmforge -ErrorAction SilentlyContinue | Sort-Object Id | ForEach-Object Id) -join " " }
+    $before = & $ids
+    $text = Join-Path $env:TEMP "lmforge-e2e-not-a-program.exe"
+    Set-Content $text "not a program"
+    $saved = $env:LMFORGE_LOCAL_BIN, $env:LMFORGE_VERSION, $env:LMFORGE_UPGRADE
+    try {
+        $env:LMFORGE_UPGRADE = "1"
+        foreach ($bad in @("$text.missing", $null), @($text, $null), @($null, "v0.0.0")) {
+            $env:LMFORGE_LOCAL_BIN, $env:LMFORGE_VERSION = $bad
+            $failed = $false
+            try { Invoke-LmforgeScript "install-core.ps1" } catch { $failed = $true; Write-Host $_ }
+            if (-not $failed) { throw "the upgrade with '$bad' did not fail" }
+        }
+    } finally {
+        $env:LMFORGE_LOCAL_BIN, $env:LMFORGE_VERSION, $env:LMFORGE_UPGRADE = $saved
+        Remove-Item $text -Force -ErrorAction SilentlyContinue
+    }
+    $after = & $ids
+    if (-not $before -or $before -ne $after) { throw "processes before: $before, after: $after" }
+    E2eHealthOk
+}
+
 function E2eStopLasts {
     & $E2E_Bin stop
     Start-Sleep 6

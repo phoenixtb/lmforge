@@ -134,7 +134,6 @@ if [[ -x "$TARGET_BIN" ]] && [[ "${LMFORGE_UPGRADE:-0}" != "1" ]] && [[ -z "${LM
 fi
 if [[ -x "$TARGET_BIN" ]] && { [[ "${LMFORGE_UPGRADE:-0}" == "1" ]] || [[ -n "${LMFORGE_LOCAL_BIN:-}" ]]; }; then
     section "$([[ -n "${LMFORGE_LOCAL_BIN:-}" ]] && echo "Reinstalling lmforge (local build)..." || echo "Upgrading lmforge...")"
-    stop_running_lmforge_for_install
 fi
 
 # ── Prerequisites ─────────────────────────────────────────────────────────────
@@ -153,11 +152,13 @@ fi
 info "Install dir: $INSTALL_DIR"
 
 # ── Download ──────────────────────────────────────────────────────────────────
+# The engine keeps running until the new file is here and runs: a failed upgrade
+# changes nothing. The file lies next to its target, so that a rename replaces it.
+TMP_BIN=$(mktemp "$INSTALL_DIR/.$BINARY_NAME.XXXXXX")
+trap 'rm -f "$TMP_BIN"' EXIT
 if [[ -n "${LMFORGE_LOCAL_BIN:-}" ]]; then
     section "Using local binary..."
     [[ -f "$LMFORGE_LOCAL_BIN" ]] || error "LMFORGE_LOCAL_BIN set but not found: $LMFORGE_LOCAL_BIN"
-    TMP_BIN=$(mktemp)
-    trap 'rm -f "$TMP_BIN"' EXIT
     cp "$LMFORGE_LOCAL_BIN" "$TMP_BIN"
     info "Using $LMFORGE_LOCAL_BIN"
 else
@@ -170,9 +171,6 @@ else
     echo    "  URL:    $URL"
     echo ""
 
-    TMP_BIN=$(mktemp)
-    trap 'rm -f "$TMP_BIN"' EXIT
-
     if ! curl -fSL --progress-bar "$URL" -o "$TMP_BIN"; then
         error "Download failed from $URL\n  Check https://github.com/$REPO/releases for available versions."
     fi
@@ -182,21 +180,28 @@ fi
 # ── Install ───────────────────────────────────────────────────────────────────
 section "Installing..."
 
-chmod +x "$TMP_BIN"
-if [[ -e "$TARGET_BIN" ]] || pgrep -x "$BINARY_NAME" &>/dev/null; then
-    stop_running_lmforge_for_install
-fi
-# Remove first so the copy lands on a fresh inode. Overwriting in place keeps the
-# old inode and, on macOS, the stale code-signature → the kernel SIGKILLs the
-# binary on exec ("Killed: 9"). Also sidesteps ETXTBSY if a process lingers.
-rm -f "$TARGET_BIN"
-cp "$TMP_BIN" "$TARGET_BIN"
+chmod 755 "$TMP_BIN"
 # Local builds aren't notarised/signed; macOS refuses to run a binary whose
 # signature doesn't match. Ad-hoc re-sign so the dev build runs. (Release
 # installs keep their official signature — only re-sign for local builds.)
 if [[ -n "${LMFORGE_LOCAL_BIN:-}" ]] && [[ "$(uname -s)" == "Darwin" ]] && command -v codesign &>/dev/null; then
-    codesign --force --sign - "$TARGET_BIN" 2>/dev/null || true
+    codesign --force --identifier "$BINARY_NAME" --sign - "$TMP_BIN" 2>/dev/null || true
 fi
+# First the kind of file (ELF, Mach-O): a shell would run a text as a script.
+case "$(head -c 4 "$TMP_BIN" | od -An -tx1 | tr -d ' \n')" in
+    7f454c46|cffaedfe) ;;
+    *) error "The new file is not a program, nothing was changed." ;;
+esac
+if ! PROBE=$("$TMP_BIN" --version 2>&1); then
+    error "The new lmforge does not run on this machine, nothing was changed:\n  $(head -3 <<<"$PROBE")"
+fi
+if [[ -e "$TARGET_BIN" ]] || pgrep -x "$BINARY_NAME" &>/dev/null; then
+    stop_running_lmforge_for_install
+fi
+# A rename gives the target a fresh inode. Overwriting in place keeps the old one
+# and, on macOS, the stale code-signature → the kernel SIGKILLs the binary on
+# exec ("Killed: 9"). Also sidesteps ETXTBSY if a process lingers.
+mv -f "$TMP_BIN" "$TARGET_BIN"
 info "Installed $TARGET_BIN"
 
 # ── PATH injection ────────────────────────────────────────────────────────────
